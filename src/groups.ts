@@ -1,0 +1,15 @@
+// Rapier collision groups: (membership << 16) | filter.
+const TERRAIN = 1, VEHICLE = 2, PARTICLE = 4, PROP = 8, TOOL = 16;
+const g = (member: number, filter: number) => ((member << 16) | filter) >>> 0;
+
+export const GROUPS = {
+  vehicle: g(VEHICLE, TERRAIN | PARTICLE | PROP | VEHICLE),
+  tool: g(TOOL, PARTICLE | PROP),
+  /** Ray queries for track/tyre contact: hit ground and props, not dirt particles. */
+  groundQuery: g(VEHICLE, TERRAIN | PROP),
+};
+export const GROUPS_EXTRA = {
+  particle: g(PARTICLE, 0xffff),
+  prop: g(PROP, 0xffff),
+  terrain: g(TERRAIN, 0xffff),
+};

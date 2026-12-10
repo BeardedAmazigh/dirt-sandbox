@@ -1,0 +1,74 @@
+import type { ExcavatorInput } from './excavator';
+
+type Action = 'reset' | 'help' | 'mute';
+
+/** Keyboard + mouse + gamepad. Gamepad uses the common ISO excavator layout. */
+export class Input {
+  private keys = new Set<string>();
+  private pressed = new Set<Action>();
+  private drag = { active: false, x: 0, y: 0, dx: 0, dy: 0, wheel: 0 };
+
+  constructor(el: HTMLElement) {
+    window.addEventListener('keydown', (e) => {
+      this.keys.add(e.code);
+      if (e.code === 'KeyR') this.pressed.add('reset');
+      if (e.code === 'KeyH') this.pressed.add('help');
+      if (e.code === 'KeyM') this.pressed.add('mute');
+    });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('blur', () => this.keys.clear());
+    el.addEventListener('pointerdown', (e) => {
+      this.drag.active = true; this.drag.x = e.clientX; this.drag.y = e.clientY;
+      el.setPointerCapture(e.pointerId);
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!this.drag.active) return;
+      this.drag.dx += e.clientX - this.drag.x; this.drag.dy += e.clientY - this.drag.y;
+      this.drag.x = e.clientX; this.drag.y = e.clientY;
+    });
+    el.addEventListener('pointerup', () => { this.drag.active = false; });
+    el.addEventListener('wheel', (e) => { this.drag.wheel += e.deltaY; e.preventDefault(); }, { passive: false });
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  private axis(neg: string, pos: string) {
+    return (this.keys.has(pos) ? 1 : 0) - (this.keys.has(neg) ? 1 : 0);
+  }
+
+  read(out: ExcavatorInput) {
+    out.throttle = this.axis('KeyS', 'KeyW');
+    out.steer = this.axis('KeyA', 'KeyD');
+    out.swing = this.axis('KeyE', 'KeyQ');
+    out.boom = this.axis('KeyK', 'KeyI');
+    out.stick = this.axis('KeyJ', 'KeyL');
+    out.bucket = this.axis('KeyU', 'KeyO');
+
+    const pad = navigator.getGamepads?.().find((p) => p && p.connected);
+    if (pad) {
+      const dz = (v: number) => (Math.abs(v) < 0.15 ? 0 : v);
+      const [lx, ly, rx, ry] = [0, 1, 2, 3].map((i) => dz(pad.axes[i] ?? 0));
+      // ISO: left stick X = swing, left Y = stick; right Y = boom, right X = bucket.
+      if (lx) out.swing = -lx;
+      if (ly) out.stick = -ly;
+      if (ry) out.boom = -ry;
+      if (rx) out.bucket = rx;
+      const rt = pad.buttons[7]?.value ?? 0, lt = pad.buttons[6]?.value ?? 0;
+      if (rt || lt) out.throttle = rt - lt;
+      const rb = pad.buttons[5]?.pressed ? 1 : 0, lb = pad.buttons[4]?.pressed ? 1 : 0;
+      if (rb || lb) out.steer = rb - lb;
+      if (pad.buttons[3]?.pressed) this.pressed.add('reset');
+    }
+  }
+
+  consume(a: Action) {
+    const had = this.pressed.has(a);
+    this.pressed.delete(a);
+    return had;
+  }
+
+  orbit() {
+    const o = { dx: this.drag.dx, dy: this.drag.dy, wheel: this.drag.wheel };
+    this.drag.dx = 0; this.drag.dy = 0; this.drag.wheel = 0;
+    return o;
+  }
+}

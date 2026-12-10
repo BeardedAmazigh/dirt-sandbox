@@ -1,0 +1,160 @@
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { Renderer } from './render';
+import { Terrain, HALF } from './terrain';
+import { createSky, createLights, createFarTerrain, Forest, Grass, Boulders } from './scenery';
+import { DirtParticles, Clods } from './dirt';
+import { Excavator, ExcavatorInput } from './excavator';
+import { Input } from './input';
+import { Hud } from './hud';
+import { EngineAudio } from './audio';
+
+const PHYSICS_DT = 1 / 60;
+const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
+
+async function main() {
+  await RAPIER.init();
+  const app = document.getElementById('app')!;
+  const renderer = new Renderer(app);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 1000);
+
+  const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+  world.timestep = PHYSICS_DT;
+
+  createSky(scene);
+  const sun = createLights(scene);
+  createFarTerrain(scene);
+
+  const terrain = new Terrain(world);
+  scene.add(terrain.mesh);
+  const forest = new Forest(scene, world, terrain);
+  const grass = new Grass(scene, terrain);
+  const clods = new Clods(scene, terrain);
+  const dirt = new DirtParticles(scene, world, terrain, clods);
+  const boulders = new Boulders(scene, world, terrain);
+  terrain.onSurfaceChanged = (x0, z0, x1, z1) => {
+    grass.onSurfaceChanged(x0, z0, x1, z1);
+    clods.onSurfaceChanged(x0, z0, x1, z1);
+    forest.onSurfaceChanged(terrain, x0, z0, x1, z1);
+  };
+
+  // Invisible walls at the plot boundary.
+  const walls = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+  for (const [x, z, hx, hz] of [[HALF, 0, 0.5, HALF], [-HALF, 0, 0.5, HALF], [0, HALF, HALF, 0.5], [0, -HALF, HALF, 0.5]]) {
+    world.createCollider(RAPIER.ColliderDesc.cuboid(hx, 40, hz).setTranslation(x, 0, z), walls);
+  }
+
+  const excavator = new Excavator(scene, world, terrain, dirt, 4, 6, Math.PI * 0.85);
+
+  const input = new Input(renderer.gl.domElement);
+  const hud = new Hud();
+  const audio = new EngineAudio();
+
+  // Camera orbit state
+  const cam = { yaw: Math.PI * 0.85 + Math.PI, pitch: 0.42, dist: 15, target: new THREE.Vector3() };
+  excavator.root.getWorldPosition(cam.target);
+
+  const resize = () => {
+    renderer.resize(window.innerWidth, window.innerHeight);
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+  };
+  window.addEventListener('resize', resize);
+  resize();
+
+  let acc = 0;
+  let last = performance.now();
+  let fpsSmooth = 60;
+  const totalAtStart = terrain.totalMaterial();
+  const ctl: ExcavatorInput = { throttle: 0, steer: 0, swing: 0, boom: 0, stick: 0, bucket: 0 };
+
+  // Expose for automated tests / debugging.
+  (window as unknown as { __game: unknown }).__game = {
+    excavator, terrain, dirt, ctl, world, cam,
+    overrideInput: null as null | Partial<ExcavatorInput>,
+    stepFixed: (n: number) => { for (let i = 0; i < n; i++) physicsStep(); },
+    materialDrift: () => terrain.totalMaterial() + excavator.load + dirt.inFlight - totalAtStart,
+  };
+  const game = (window as unknown as { __game: { overrideInput: null | Partial<ExcavatorInput> } }).__game;
+
+  function physicsStep() {
+    input.read(ctl);
+    if (game.overrideInput) Object.assign(ctl, game.overrideInput);
+    if (input.consume('reset')) resetMachine();
+    excavator.step(PHYSICS_DT, ctl);
+    world.step();
+    dirt.update(PHYSICS_DT);
+    terrain.relax(2);
+  }
+
+  function resetMachine() {
+    const t = excavator.body.translation();
+    const y = terrain.heightAt(t.x, t.z) + 1.5;
+    const yaw = new THREE.Euler().setFromQuaternion(excavator.root.quaternion, 'YXZ').y;
+    excavator.body.setTranslation({ x: t.x, y, z: t.z }, true);
+    excavator.body.setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), true);
+    excavator.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    excavator.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+  }
+
+  function frame(now: number) {
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    fpsSmooth += (1 / Math.max(dt, 1e-3) - fpsSmooth) * 0.05;
+
+    acc += dt;
+    let steps = 0;
+    while (acc >= PHYSICS_DT && steps < 4) {
+      physicsStep();
+      acc -= PHYSICS_DT;
+      steps++;
+    }
+    if (steps === 4) acc = 0;
+
+    terrain.update(dt);
+    grass.update(dt);
+    boulders.sync();
+    dirt.sync();
+    excavator.updateVisual();
+
+    // Camera
+    const o = input.orbit();
+    cam.yaw -= o.dx * 0.005;
+    cam.pitch = THREE.MathUtils.clamp(cam.pitch + o.dy * 0.004, 0.05, 1.35);
+    cam.dist = THREE.MathUtils.clamp(cam.dist * Math.pow(1.0015, o.wheel), 5, 45);
+    const tgt = excavator.root.position.clone().add(new THREE.Vector3(0, 2.2, 0));
+    cam.target.lerp(tgt, 1 - Math.exp(-dt * 6));
+    const off = new THREE.Vector3(
+      Math.sin(cam.yaw) * Math.cos(cam.pitch), Math.sin(cam.pitch), Math.cos(cam.yaw) * Math.cos(cam.pitch),
+    ).multiplyScalar(cam.dist);
+    camera.position.copy(cam.target).add(off);
+    const groundBelow = terrain.inBounds(camera.position.x, camera.position.z, 0)
+      ? terrain.heightAt(camera.position.x, camera.position.z) : -1e9;
+    if (camera.position.y < groundBelow + 0.8) camera.position.y = groundBelow + 0.8;
+    camera.lookAt(cam.target);
+
+    // Shadow frustum follows the action.
+    sun.target.position.copy(cam.target);
+    sun.position.copy(cam.target).add(SUN_OFFSET);
+
+    audio.update(excavator, ctl);
+    if (input.consume('mute')) audio.toggleMute();
+    if (input.consume('help')) hud.toggleHelp();
+    hud.update(excavator, dirt.count, fpsSmooth, audio.muted);
+
+    renderer.render(scene, camera);
+    requestAnimationFrame(frame);
+  }
+
+  window.addEventListener('keydown', () => audio.start(), { once: true });
+  window.addEventListener('pointerdown', () => audio.start(), { once: true });
+  document.getElementById('loading')?.remove();
+  requestAnimationFrame(frame);
+}
+
+main().catch((e) => {
+  console.error(e);
+  const el = document.getElementById('loading');
+  if (el) el.textContent = 'Failed to start: ' + (e as Error).message;
+});
