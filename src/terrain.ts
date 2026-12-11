@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { fbm, hash2 } from './noise';
-import { surfaceAt, landAt, finishSurface, outcrop, soilNoise, soilDepthAt, waterAt } from './mapgen';
+import { surfaceAt, landAt, finishSurface, outcrop, soilNoise, soilDepthAt, waterAt, roadAt, padAt, fieldAt, ROAD_HALF, riverAt } from './mapgen';
 import { GROUPS_EXTRA } from './groups';
 
 /**
@@ -33,19 +33,30 @@ const TAN_COMPACT = Math.tan((72 * Math.PI) / 180);
 
 export { surfaceAt };
 
-const COL_GRASS_A = new THREE.Color('#4c8733');
-const COL_GRASS_B = new THREE.Color('#72a245');
+const COL_GRASS_A = new THREE.Color('#4f7a30');
+const COL_GRASS_B = new THREE.Color('#7b9a42');
+const COL_GRASS_DRY = new THREE.Color('#a39c58');
+const COL_GRASS_LUSH = new THREE.Color('#3d6a2a');
+const COL_GRAVEL = new THREE.Color('#a59c88');
+const COL_GRAVEL_D = new THREE.Color('#857c6a');
+const COL_YARD = new THREE.Color('#9a927f');
+const COL_FARMYARD = new THREE.Color('#a18c68');
+const COL_FURROW = new THREE.Color('#6e4e33');
+const COL_FURROW_L = new THREE.Color('#8b6844');
+const COL_STUBBLE = new THREE.Color('#b9a05e');
 const COL_DIRT_A = new THREE.Color('#a85f37');
 const COL_DIRT_B = new THREE.Color('#8a4a2a');
 const COL_CUT = new THREE.Color('#6a3920');
 const COL_PILE = new THREE.Color('#99522e');
-const COL_ROCK = new THREE.Color('#b9b5ab');
-const COL_ROCK_DARK = new THREE.Color('#8f8b83');
-const COL_TOPSOIL = new THREE.Color('#c97a3e');
+const COL_ROCK = new THREE.Color('#aaa294');
+const COL_ROCK_DARK = new THREE.Color('#7b746a');
+const COL_ROCK_WARM = new THREE.Color('#a8927a');
+const COL_MOSS = new THREE.Color('#6f7f4a');
+const COL_TOPSOIL = new THREE.Color('#9a6a42');
 const COL_WET = new THREE.Color('#6d5a44');
 const COL_DEEP = new THREE.Color('#4f5a4c');
 const COL_SAND = new THREE.Color('#c4a979');
-const COL_ROCK_HIGH = new THREE.Color('#cfccc4');
+const COL_ROCK_HIGH = new THREE.Color('#cbc7bd');
 
 export class Terrain {
   rock = new Float32Array(V * V);
@@ -58,6 +69,10 @@ export class Terrain {
 
   /** Water surface height per vertex (-Infinity where dry). */
   water = new Float32Array(V * V);
+  /** What people made of the ground here: 0 wild, 1 road, 2 yard, 3 farmyard, 4 corn field, 5 wheat field. */
+  paved = new Uint8Array(V * V);
+  /** How far into the made ground (0 at its edge … 255 well inside), and the road's wheel ruts. */
+  pavedK = new Uint8Array(V * V);
 
   /** All terrain chunk meshes. */
   readonly mesh = new THREE.Group();
@@ -98,6 +113,20 @@ export class Terrain {
       const x = ix * CELL - HALF, z = iz * CELL - HALF, i = iz * V + ix;
       surf[i] = finishSurface(x, z, lerpC(land, ix, iz));
       this.water[i] = waterAt(x, z);
+      const road = roadAt(x, z);
+      if (road.d < ROAD_HALF + 1.2) {
+        this.paved[i] = 1;
+        // 255 at the centre line falling to 0 at the soft edge; ruts where the wheels run.
+        this.pavedK[i] = Math.round(255 * (1 - THREE.MathUtils.smoothstep(road.d, ROAD_HALF - 0.6, ROAD_HALF + 1.2)));
+        const rut = Math.abs(road.d - 1.15) < 0.32 ? 1 : 0;
+        if (rut && this.pavedK[i] > 250) this.pavedK[i] = 254 - Math.round(hash2(ix, iz) * 2);
+        if (!rut && this.pavedK[i] === 255) this.pavedK[i] = 255;
+      } else {
+        const pad = padAt(x, z, 0.8);
+        const f = fieldAt(x, z);
+        if (pad) { this.paved[i] = pad.kind === 'yard' ? 2 : 3; this.pavedK[i] = 255; }
+        else if (f && Math.abs(riverAt(x, z).sd) > 12) { this.paved[i] = f.crop === 'corn' ? 4 : 5; this.pavedK[i] = 255; }
+      }
     }
     for (let iz = 0; iz < V; iz++) for (let ix = 0; ix < V; ix++) {
       const i = iz * V + ix;
@@ -109,31 +138,7 @@ export class Terrain {
     }
     this.loose.fill(0);
 
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
-    this.mat = mat;
-    // Fine-scale procedural detail so the 0.5 m colour grid never reads as squares.
-    mat.onBeforeCompile = (sh) => {
-      sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
-        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-      sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', `#include <common>
-          varying vec3 vWPos;
-          float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-          float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-            return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }`)
-        .replace('#include <color_fragment>', `#include <color_fragment>
-          float dn = vn(vWPos.xz * 2.7) * 0.6 + vn(vWPos.xz * 9.0) * 0.4;
-          float isDirt = smoothstep(0.05, 0.2, diffuseColor.r - diffuseColor.g);
-          // Dirt: clumpy light/dark speckle. Grass: soft mottling.
-          diffuseColor.rgb *= mix(0.9 + dn * 0.2, 0.78 + step(0.62, vn(vWPos.xz * 6.0)) * 0.18 + dn * 0.12, isDirt);
-          // Rock: layered strata and blocky fractures that read on cliffs and mountain faces.
-          float grey = abs(diffuseColor.r - diffuseColor.g) + abs(diffuseColor.g - diffuseColor.b);
-          float isRock = 1.0 - smoothstep(0.03, 0.09, grey);
-          float strata = vn(vec2((vWPos.x + vWPos.z) * 0.08, vWPos.y * 0.9));
-          float blocks = step(0.55, vn(vec2(vWPos.x * 0.35 - vWPos.z * 0.2, vWPos.y * 0.6)));
-          diffuseColor.rgb *= mix(1.0, 0.74 + strata * 0.3 + blocks * 0.08 + dn * 0.06, isRock);`);
-    };
+    const mat = groundMaterial();
     this.mat = mat;
     for (let l = 0; l < LOD_STEPS.length; l++) this.lodIndex.push(chunkIndex(CH / LOD_STEPS[l]));
     for (let c = 0; c < CHUNKS * CHUNKS; c++) {
@@ -330,6 +335,8 @@ export class Terrain {
     const ix = Math.round(this.toGrid(x)), iz = Math.round(this.toGrid(z));
     if (ix < 1 || iz < 1 || ix > N - 1 || iz > N - 1) return;
     const i = iz * V + ix;
+    // Gravel roads and yards take traffic without tearing up; meadows and crops do not.
+    if (this.paved[i] >= 1 && this.paved[i] <= 3 && this.pavedK[i] > 120) return;
     if (this.disturbed[i] < 255) this.disturb(ix, iz, 255, 90);
   }
 
@@ -426,6 +433,7 @@ export class Terrain {
     const ox = (c % CHUNKS) * CH, oz = ((c / CHUNKS) | 0) * CH;
     const total = gv + 4 * row;
     const pos = new Float32Array(total * 3), col = new Float32Array(total * 3), nrm = new Float32Array(total * 3);
+    const rk = new Float32Array(total);
     const tmp = TMP2;
     for (let j = 0; j <= n; j++) {
       for (let k = 0; k <= n; k++) {
@@ -433,6 +441,7 @@ export class Terrain {
         pos[v] = ix * CELL - HALF; pos[v + 1] = this.height(i); pos[v + 2] = iz * CELL - HALF;
         this.colorFor(i, ix, iz, tmp);
         col[v] = tmp.r; col[v + 1] = tmp.g; col[v + 2] = tmp.b;
+        rk[v / 3] = this.rocky;
         const hl = this.height(iz * V + Math.max(0, ix - s)), hr = this.height(iz * V + Math.min(N, ix + s));
         const hd = this.height(Math.max(0, iz - s) * V + ix), hu = this.height(Math.min(N, iz + s) * V + ix);
         const nx = hl - hr, ny = 2 * s * CELL, nz = hd - hu, l = Math.hypot(nx, ny, nz);
@@ -446,6 +455,7 @@ export class Terrain {
         const g = skirtGrid(side, t, n) * 3, v = (gv + side * row + t) * 3;
         pos[v] = pos[g]; pos[v + 1] = pos[g + 1] - drop; pos[v + 2] = pos[g + 2];
         col[v] = col[g]; col[v + 1] = col[g + 1]; col[v + 2] = col[g + 2];
+        rk[v / 3] = rk[g / 3];
         nrm[v] = nrm[g]; nrm[v + 1] = nrm[g + 1]; nrm[v + 2] = nrm[g + 2];
       }
     }
@@ -454,6 +464,7 @@ export class Terrain {
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    geo.setAttribute('rocky', new THREE.BufferAttribute(rk, 1));
     geo.setIndex(this.lodIndex[lod]);
     geo.computeBoundingSphere();
     this.chunks[c].mesh.geometry = geo;
@@ -467,18 +478,21 @@ export class Terrain {
     return this.water[iz * V + ix];
   }
 
+  /** Set by colorFor: whether the vertex is bare rock. */
+  private rocky = 0;
   private colorFor(i: number, ix: number, iz: number, out: THREE.Color) {
     const n = hash2(ix * 7, iz * 13);
     const cover = this.soil[i] + this.loose[i];
     const h = this.height(i);
     if (cover < 0.06) {
-      // Exposed rock: streaky grey, paler on the heights.
-      const streak = hash2(ix * 3, Math.floor(iz / 12)) * 0.6 + n * 0.4;
-      const patch = hash2(Math.floor(ix / 20), Math.floor(iz / 20) + 911);
-      out.copy(COL_ROCK).lerp(COL_ROCK_DARK, streak * 0.45 + (patch > 0.6 ? 0.35 : 0));
-      if (h > 30) out.lerp(COL_ROCK_HIGH, THREE.MathUtils.smoothstep(h, 30, 60) * 0.7);
+      // Exposed rock: the shader draws the stone itself (in world space, so it stays crisp on
+      // steep faces); the vertex colour is what shows between the stones: scrubby moss and grit.
+      this.rocky = 1;
+      out.copy(COL_MOSS).lerp(COL_TOPSOIL, 0.35 + n * 0.3);
+      if (h > 30) out.lerp(COL_ROCK_HIGH, THREE.MathUtils.smoothstep(h, 30, 60) * 0.4);
       return;
     }
+    this.rocky = 0;
     const wl = this.water[i];
     if (h < wl - 0.02) {
       // River bed: wet earth, greener and darker with depth.
@@ -506,15 +520,44 @@ export class Terrain {
     if (d >= 1) { out.copy(dirt).multiplyScalar(ao); return; }
 
     // Meadow, with an orange topsoil band where the slope is steep (cut edges, cliff tops).
+    const made = this.paved[i];
     if (slope > 1.4) {
       out.copy(COL_TOPSOIL).lerp(COL_DIRT_B, n * 0.5);
-    } else if (h < wl + 0.7) {
+    } else if (h < wl + 0.7 && made !== 1) {
       out.copy(COL_SAND).lerp(COL_DIRT_A, n * 0.35); // gravelly bank at the water's edge
     } else {
-      const patch = fbmCache(ix, iz);
-      out.copy(COL_GRASS_A).lerp(COL_GRASS_B, THREE.MathUtils.clamp(patch * 0.8 + n * 0.3, 0, 1));
+      this.grassColor(ix, iz, h, wl, n, out);
+    }
+    if (made) {
+      const k = this.pavedK[i] / 255;
+      const g = TMP3.copy(COL_GRASS_A);
+      if (made === 1) {
+        g.copy(COL_GRAVEL).lerp(COL_GRAVEL_D, n * 0.5);
+        if (this.pavedK[i] > 250 && this.pavedK[i] < 255) g.lerp(COL_GRAVEL_D, 0.75); // wheel ruts
+        else if (k > 0.98) g.lerp(COL_GRASS_DRY, (fbmCache(ix, iz) > 0.62 ? 0.25 : 0)); // weeds down the middle
+      } else if (made === 2) {
+        g.copy(COL_YARD).lerp(COL_GRAVEL_D, n * 0.4 + (fbmCache(ix, iz) > 0.6 ? 0.25 : 0));
+      } else if (made === 3) {
+        g.copy(COL_FARMYARD).lerp(COL_GRAVEL_D, n * 0.35);
+      } else {
+        // Furrows run along x every 0.75 m.
+        const row = Math.abs(((iz * CELL) / 0.75) % 1 - 0.5) * 2;
+        if (made === 4) g.copy(COL_FURROW).lerp(COL_FURROW_L, row * 0.8 + n * 0.2);
+        else g.copy(COL_STUBBLE).lerp(COL_FURROW_L, (1 - row) * 0.35 + n * 0.15);
+      }
+      out.lerp(g, k);
     }
     out.lerp(dirt, d).multiplyScalar(ao);
+  }
+
+  /** Meadow: patchy, drier on rises and lusher near water. */
+  private grassColor(ix: number, iz: number, h: number, wl: number, n: number, out: THREE.Color) {
+    const patch = fbmCache(ix, iz);
+    out.copy(COL_GRASS_A).lerp(COL_GRASS_B, THREE.MathUtils.clamp(patch * 0.8 + n * 0.3, 0, 1));
+    const dry = dryCache(ix, iz);
+    out.lerp(COL_GRASS_DRY, THREE.MathUtils.smoothstep(dry, 0.5, 0.8) * 0.75);
+    if (wl > -1e9) out.lerp(COL_GRASS_LUSH, (1 - THREE.MathUtils.smoothstep(h - wl, 0.7, 4)) * 0.6);
+    if (h > 26) out.lerp(COL_GRASS_DRY, THREE.MathUtils.smoothstep(h, 26, 55) * 0.35);
   }
 
   private rebuildCollider() {
@@ -548,8 +591,59 @@ export class Terrain {
   }
 }
 
+
+/** The ground's material: vertex colours plus world-space detail, and the rock drawn in the shader (attribute `rocky`). */
+export function groundMaterial() {
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+  // Fine-scale procedural detail so the 0.5 m colour grid never reads as squares.
+  const rockU = {
+    uRock: { value: COL_ROCK }, uRockDark: { value: COL_ROCK_DARK }, uRockWarm: { value: COL_ROCK_WARM },
+    uRockHigh: { value: COL_ROCK_HIGH },
+  };
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, rockU);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float rocky; varying float vRocky; varying vec3 vWPos; varying vec3 vWNrm;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvRocky = rocky; vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz; vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform vec3 uRock; uniform vec3 uRockDark; uniform vec3 uRockWarm; uniform vec3 uRockHigh;
+        varying float vRocky; varying vec3 vWPos; varying vec3 vWNrm;
+        float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float dn = vn(vWPos.xz * 2.7) * 0.6 + vn(vWPos.xz * 9.0) * 0.4;
+        float isDirt = smoothstep(0.05, 0.2, diffuseColor.r - diffuseColor.g);
+        // Dirt: clumpy light/dark speckle. Grass: soft mottling.
+        diffuseColor.rgb *= mix(0.9 + dn * 0.2, 0.78 + step(0.62, vn(vWPos.xz * 6.0)) * 0.18 + dn * 0.12, isDirt);
+        // Rock, drawn in world space so it stays crisp on steep faces and far away: horizontal
+        // beds, vertical joints and gullies, cracks, iron stains and lichen. Its edge against the
+        // turf is broken up by noise rather than following the vertex grid.
+        vec3 n = normalize(vWNrm);
+        float steep = 1.0 - smoothstep(0.35, 0.8, n.y);
+        vec2 face = vec2(dot(vWPos.xz, normalize(vec2(-n.z, n.x) + 1e-4)), vWPos.y);
+        float edgeN = (vn(vec2(face.x * 0.18, face.y * 0.25) + vWPos.xz * 0.05) - 0.5) * 0.7 + (vn(vWPos.xz * 1.3 + face.y) - 0.5) * 0.25;
+        float rk = smoothstep(0.42, 0.58, vRocky + edgeN * (0.6 + steep * 0.4));
+        float beds = vn(vec2(face.x * 0.05, face.y * 0.55)) * 0.6 + vn(vec2(face.x * 0.2, face.y * 1.6)) * 0.4;
+        float joints = smoothstep(0.78, 0.92, vn(vec2(face.x * 0.45, face.y * 0.08)));
+        float gully = vn(vec2(face.x * 0.09, face.y * 0.025));
+        float cracks = smoothstep(0.83, 0.95, vn(vec2(face.x * 1.3, face.y * 0.35)));
+        vec3 rc = mix(uRock, uRockWarm, smoothstep(0.5, 0.8, vn(face * vec2(0.025, 0.05))) * 0.8);
+        rc = mix(rc, uRockDark, smoothstep(0.55, 0.85, vn(face * vec2(0.06, 0.03) + 31.0)) * 0.6);
+        rc = mix(rc, uRockHigh, smoothstep(30.0, 60.0, vWPos.y) * 0.6);
+        float tone = 0.74 + beds * 0.34 - joints * 0.24 - cracks * 0.2 + (gully - 0.5) * 0.28;
+        rc *= mix(0.96 + beds * 0.08, tone, steep);
+        float lichen = smoothstep(0.62, 0.88, vn(vWPos.xz * 0.7 + face.y * 0.3)) * (0.35 + 0.65 * (1.0 - steep));
+        rc = mix(rc, vec3(0.16, 0.19, 0.1), lichen * 0.4);
+        diffuseColor.rgb = mix(diffuseColor.rgb, rc * (0.93 + dn * 0.1), rk);`);
+  };
+  return mat;
+}
+
 const TMP = new THREE.Color();
 const TMP2 = new THREE.Color();
+const TMP3 = new THREE.Color();
 
 /** Grid vertex index of the t-th vertex along a chunk side (0: z-, 1: x+, 2: z+, 3: x-). */
 function skirtGrid(side: number, t: number, n: number) {
@@ -580,6 +674,18 @@ const NZ = [0, 0, 1, -1, 1, -1, 1, -1];
 const ND = [1, 1, 1, 1, Math.SQRT2, Math.SQRT2, Math.SQRT2, Math.SQRT2];
 
 const patchCache = new Float32Array(V * V).fill(NaN);
+const dryCacheA = new Float32Array(V * V).fill(NaN);
+/** Broad drier patches of meadow (sampled once per vertex). */
+function dryCache(ix: number, iz: number) {
+  const i = iz * V + ix;
+  let v = dryCacheA[i];
+  if (Number.isNaN(v)) {
+    v = fbm(ix * 0.0045 + 13, iz * 0.0045 - 5, 3) * 0.5 + 0.5;
+    dryCacheA[i] = v;
+  }
+  return v;
+}
+
 function fbmCache(ix: number, iz: number) {
   const i = iz * V + ix;
   let v = patchCache[i];

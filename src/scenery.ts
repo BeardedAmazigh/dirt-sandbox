@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { Terrain, HALF, N, CELL } from './terrain';
-import { surfaceAt, riverPath, waterAt, MAP_HALF, fertile, riverAt } from './mapgen';
+import { Terrain, HALF, N, CELL, groundMaterial } from './terrain';
+import { surfaceAt, riverPath, waterAt, MAP_HALF, fertile, riverAt, developed } from './mapgen';
 import { LAYER_OUTLINE } from './render';
 import { fbm, rng, hash2 } from './noise';
 import { GROUPS_EXTRA } from './groups';
@@ -10,23 +10,45 @@ import { GROUPS_EXTRA } from './groups';
 // ---------------------------------------------------------------- sky & light
 
 export function createSky(scene: THREE.Scene) {
-  const geo = new THREE.SphereGeometry(1400, 32, 16);
+  const geo = new THREE.SphereGeometry(1400, 48, 24);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
     uniforms: {
-      top: { value: new THREE.Color('#3f7fd6') },
-      horizon: { value: new THREE.Color('#cfe3f2') },
+      top: { value: new THREE.Color('#3d78c9') },
+      horizon: { value: new THREE.Color('#d3e2ec') },
+      sunDir: { value: new THREE.Vector3(-55, 48, 38).normalize() },
     },
     vertexShader: `varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `uniform vec3 top; uniform vec3 horizon; varying vec3 vP;
-      void main(){ float t = pow(clamp(vP.y, 0.0, 1.0), 0.55); gl_FragColor = vec4(mix(horizon, top, t), 1.0); }`,
+    fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDir; varying vec3 vP;
+      float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
+      float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += vn(p) * a; p = p * 2.03 + 17.1; a *= 0.5; } return s; }
+      void main(){
+        vec3 d = normalize(vP);
+        float t = pow(clamp(d.y, 0.0, 1.0), 0.5);
+        vec3 col = mix(horizon, top, t);
+        float sd = max(dot(d, sunDir), 0.0);
+        col += vec3(1.0, 0.9, 0.7) * (pow(sd, 8.0) * 0.18 + pow(sd, 90.0) * 0.5) + vec3(1.0, 0.97, 0.9) * smoothstep(0.9993, 0.9997, sd) * 2.0;
+        // Fair-weather cumulus on a flat layer: fluffy tops lit by the sun, greyer bases, thinning at the horizon.
+        if (d.y > 0.0) {
+          vec2 p = d.xz / (d.y + 0.08) * 1.6;
+          float n = fbm(p * 0.9 + vec2(3.0, 1.0));
+          float c = smoothstep(0.5, 0.7, n) * smoothstep(0.0, 0.18, d.y);
+          float shade = smoothstep(0.5, 0.85, fbm(p * 0.9 + vec2(3.0, 1.0) + sunDir.xz * 0.12));
+          vec3 cloud = mix(vec3(1.0, 0.99, 0.96), vec3(0.72, 0.76, 0.82), shade * 0.8);
+          cloud = mix(cloud, horizon, 1.0 - smoothstep(0.02, 0.25, d.y));
+          col = mix(col, cloud, c * 0.92);
+        }
+        gl_FragColor = vec4(col, 1.0);
+      }`,
   });
   const sky = new THREE.Mesh(geo, mat);
   sky.frustumCulled = false;
   scene.add(sky);
-  scene.fog = new THREE.Fog(new THREE.Color('#c4d9e8'), 160, 1100);
+  scene.fog = new THREE.Fog(new THREE.Color('#c8d9e4'), 70, 950);
   return sky;
 }
 
@@ -54,7 +76,9 @@ export function createFarTerrain(scene: THREE.Scene) {
   geo.rotateX(-Math.PI / 2);
   const pos = geo.getAttribute('position') as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
-  const a = new THREE.Color('#4c8733'), b = new THREE.Color('#72a245'), rock = new THREE.Color('#a9a49a');
+  const rocky = new Float32Array(pos.count);
+  const a = new THREE.Color('#4f7a30'), b = new THREE.Color('#7b9a42');
+  const forest = new THREE.Color('#2f5228');
   const snow = new THREE.Color('#f4f6f8'), bed = new THREE.Color('#5d6650');
   const c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
@@ -67,15 +91,20 @@ export function createFarTerrain(scene: THREE.Scene) {
     const n = fbm(x * 0.02, z * 0.02, 3) * 0.5 + 0.5;
     c.copy(a).lerp(b, n);
     const slope = Math.abs(surfaceAt(x + 3, z) - surfaceAt(x - 3, z)) + Math.abs(surfaceAt(x, z + 3) - surfaceAt(x, z - 3));
-    if (slope > 4.5) c.copy(rock);
+    // Wooded lower slopes, bare crags above.
+    const woods = THREE.MathUtils.smoothstep(fbm(x * 0.012 + 9, z * 0.012 - 4, 3), -0.1, 0.25) * (1 - THREE.MathUtils.smoothstep(y, 45, 65));
+    c.lerp(forest, woods * 0.75);
+    rocky[i] = THREE.MathUtils.smoothstep(slope, 3.2, 5.0);
+    if (slope > 4.5) c.copy(forest).lerp(a, 0.5);
     if (y > 62 + n * 14) c.copy(snow);
     else if (y > 48 && slope > 3) c.lerp(snow, 0.35);
     if (y < waterAt(x, z) - 0.05) c.copy(bed);
     colors.set([c.r, c.g, c.b], i * 3);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('rocky', new THREE.BufferAttribute(rocky, 1));
   geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true }));
+  const mesh = new THREE.Mesh(geo, groundMaterial());
   mesh.receiveShadow = true;
   scene.add(mesh);
   return mesh;
@@ -146,6 +175,9 @@ export class Grass {
   private centre = new THREE.Vector2(1e9, 1e9);
   private xs: Float32Array; private zs: Float32Array; private vi: Int32Array; private mats: Float32Array;
   private n = 0;
+  private flowers: THREE.InstancedMesh;
+  private fx: number[] = []; private fz: number[] = []; private fv: number[] = [];
+  private static readonly PETALS = ['#f4f1e6', '#f2d544', '#b98be0', '#e4574b', '#f6f0a0', '#ffffff'].map((c) => new THREE.Color(c));
   private static readonly WIN = 72;
   private static readonly STEP = 0.46;
 
@@ -168,7 +200,7 @@ export class Grass {
     }
     const geo = mergeGeometries(blades)!;
     const cols = new Float32Array(geo.getAttribute('position').count * 3);
-    const dark = new THREE.Color('#3f7a2c'), light = new THREE.Color('#86b34e');
+    const dark = new THREE.Color('#44692b'), light = new THREE.Color('#93a852');
     const pp = geo.getAttribute('position') as THREE.BufferAttribute;
     const c = new THREE.Color();
     for (let i = 0; i < pp.count; i++) {
@@ -195,6 +227,23 @@ export class Grass {
     this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;
     this.mesh.count = 0;
+    this.mesh.setColorAt(0, new THREE.Color(1, 1, 1));
+    // Wild flowers: a stalk and a small head, here and there among the tufts.
+    const stalk = new THREE.CylinderGeometry(0.008, 0.012, 0.42, 3);
+    stalk.translate(0, 0.21, 0);
+    const head = new THREE.IcosahedronGeometry(0.055, 0);
+    head.scale(1, 0.6, 1); head.translate(0, 0.43, 0);
+    const sc = new Float32Array(stalk.getAttribute('position').count * 3).fill(0);
+    for (let i = 0; i < sc.length; i += 3) { sc[i] = 0.22; sc[i + 1] = 0.38; sc[i + 2] = 0.15; }
+    stalk.setAttribute('color', new THREE.BufferAttribute(sc, 3));
+    head.setAttribute('color', new THREE.BufferAttribute(new Float32Array(head.getAttribute('position').count * 3).fill(1), 3));
+    stalk.deleteAttribute('uv'); head.deleteAttribute('uv');
+    const fgeo = mergeGeometries([stalk.toNonIndexed(), head])!;
+    this.flowers = new THREE.InstancedMesh(fgeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }), Math.ceil(cap * 0.12));
+    this.flowers.frustumCulled = false;
+    this.flowers.count = 0;
+    this.flowers.setColorAt(0, new THREE.Color(1, 1, 1));
+    scene.add(this.flowers);
     this.xs = new Float32Array(cap); this.zs = new Float32Array(cap);
     this.vi = new Int32Array(cap); this.mats = new Float32Array(cap * 16);
     scene.add(this.mesh);
@@ -205,7 +254,8 @@ export class Grass {
     this.centre.set(cx, cz);
     const T = this.terrain, V = N + 1, W = Grass.WIN / 2, sp = Grass.STEP;
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-    let k = 0;
+    let k = 0, nf = 0;
+    const tint = new THREE.Color();
     const gx0 = Math.ceil((cx - W) / sp), gx1 = Math.floor((cx + W) / sp);
     const gz0 = Math.ceil((cz - W) / sp), gz1 = Math.floor((cz + W) / sp);
     for (let gz = gz0; gz <= gz1 && k < this.cap; gz++) {
@@ -216,6 +266,7 @@ export class Grass {
         if (!T.inBounds(x, z, 1)) continue;
         const ix = Math.round(T.toGrid(x)), iz = Math.round(T.toGrid(z)), i = iz * V + ix;
         if (T.soil[i] < 0.2 || T.disturbed[i] > 100) continue;
+        if (T.paved[i] && T.pavedK[i] > 40) continue;
         const y = T.heightAt(x, z);
         if (y < T.water[i] + 0.5) continue;
         if (Math.abs(T.heightAt(x + 0.5, z) - y) + Math.abs(T.heightAt(x, z + 0.5) - y) > 0.6) continue;
@@ -227,6 +278,20 @@ export class Grass {
         m.compose(p, q, s);
         m.toArray(this.mats, k * 16);
         this.mesh.setMatrixAt(k, m);
+        // Tint: drier, straw-coloured tufts in the dry patches, a little variety everywhere.
+        const dry = THREE.MathUtils.smoothstep(fbm((x + HALF) * 0.018 + 13, (z + HALF) * 0.018 - 5, 3) * 0.5 + 0.5, 0.55, 0.85);
+        const v = 0.88 + hash2(gx * 5, gz * 3) * 0.22;
+        tint.setRGB(v * (1 + dry * 0.35), v * (1 + dry * 0.12), v * (1 - dry * 0.3));
+        this.mesh.setColorAt(k, tint);
+        if (hash2(gx * 11, gz * 17) < 0.07 && nf < this.flowers.instanceMatrix.count) {
+          const fs = 0.8 + h1 * 0.6;
+          m.compose(p.set(x + 0.08, y - 0.02, z), q, s.set(fs, fs, fs));
+          this.flowers.setMatrixAt(nf, m);
+          const patch = Math.floor(fbm(x * 0.05 + 3, z * 0.05, 2) * 3 + 3 + hash2(gx, gz * 7) * 1.4) % Grass.PETALS.length;
+          this.flowers.setColorAt(nf, Grass.PETALS[patch]);
+          this.fx[nf] = x; this.fz[nf] = z; this.fv[nf] = i;
+          nf++;
+        }
         this.xs[k] = x; this.zs[k] = z; this.vi[k] = i;
         k++;
       }
@@ -234,6 +299,10 @@ export class Grass {
     this.n = k;
     this.mesh.count = k;
     this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+    this.flowers.count = nf;
+    this.flowers.instanceMatrix.needsUpdate = true;
+    if (this.flowers.instanceColor) this.flowers.instanceColor.needsUpdate = true;
   }
 
   update(dt: number, view: THREE.Vector3) {
@@ -257,6 +326,13 @@ export class Grass {
       any = true;
     }
     if (any) this.mesh.instanceMatrix.needsUpdate = true;
+    let anyF = false;
+    for (let k = 0; k < this.flowers.count; k++) {
+      const x = this.fx[k], z = this.fz[k];
+      if (x < wx0 || x > wx1 || z < wz0 || z > wz1) continue;
+      if (this.terrain.disturbed[this.fv[k]] > 100) { this.flowers.setMatrixAt(k, zero); anyF = true; }
+    }
+    if (anyF) this.flowers.instanceMatrix.needsUpdate = true;
   }
 }
 
@@ -399,6 +475,7 @@ export class Boulders {
     for (let k = 0; k < 6000 && spots.length < 190; k++) {
       const x = (r() * 2 - 1) * (MAP_HALF - 12), z = (r() * 2 - 1) * (MAP_HALF - 12);
       if (Math.hypot(x - 4, z - 6) < 26) continue;
+      if (developed(x, z, 3)) continue;
       const y = terrain.heightAt(x, z);
       const sl = Math.hypot(terrain.heightAt(x + 2, z) - terrain.heightAt(x - 2, z), terrain.heightAt(x, z + 2) - terrain.heightAt(x, z - 2)) / 4;
       if (sl > 0.25 || y > 28) continue; // would roll away
@@ -458,6 +535,7 @@ export class Rocks {
     for (let k = 0; k < 5000 && placed < 85; k++) {
       const x = (r() * 2 - 1) * (MAP_HALF - 10), z = (r() * 2 - 1) * (MAP_HALF - 10);
       if (Math.hypot(x - 4, z - 6) < 40) continue;
+      if (developed(x, z, 2)) continue;
       if (Math.abs(riverAt(x, z).sd) < riverAt(x, z).halfW + 4) continue;
       const y = terrain.heightAt(x, z);
       const sl = Math.hypot(terrain.heightAt(x + 2, z) - terrain.heightAt(x - 2, z), terrain.heightAt(x, z + 2) - terrain.heightAt(x, z - 2)) / 4;

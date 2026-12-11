@@ -107,21 +107,37 @@ function pine(seed: number, far: boolean) {
   return g;
 }
 
-function blobs(r: () => number, count: number, cy: number, spread: number, size: number, stretch: number,
-  dark: THREE.Color, light: THREE.Color, fine: number) {
+/**
+ * A crown of many clumps of leaves: one in the middle, the rest scattered through an ellipsoid
+ * (more towards its surface), so the outline is broken and cauliflower-like, not a ball.
+ */
+function crown(r: () => number, n: number, cy: number, rx: number, ry: number, size: number, dark: THREE.Color, light: THREE.Color, fine: number, flatBottom = 0.3) {
   const parts: THREE.BufferGeometry[] = [];
-  for (let b = 0; b < count; b++) {
-    const a = (b / count) * Math.PI * 2 + r() * 0.8;
-    const rad = b === 0 ? 0 : spread * (0.6 + r() * 0.5);
-    const s = size * (b === 0 ? 1.15 : 0.75 + r() * 0.4);
-    const g = lumpy(new THREE.IcosahedronGeometry(s, b < fine ? 1 : 0), r, b < fine ? 0.14 : 0.1, 1, stretch, 1);
-    const y = cy + (b === 0 ? 0.3 : (r() - 0.35) * size * 0.9);
-    g.translate(Math.cos(a) * rad, y, Math.sin(a) * rad);
+  for (let b = 0; b < n; b++) {
+    let x = 0, y = 0, z = 0;
+    if (b > 0) {
+      const u = r() * Math.PI * 2, v = Math.acos(THREE.MathUtils.lerp(-1 + flatBottom, 1, r()));
+      const k = 0.55 + Math.sqrt(r()) * 0.45;
+      x = Math.sin(v) * Math.cos(u) * rx * k; z = Math.sin(v) * Math.sin(u) * rx * k; y = Math.cos(v) * ry * k;
+    }
+    const s = size * (b === 0 ? 1.35 : 0.7 + r() * 0.5) * (1 - Math.max(0, y / ry) * 0.25);
+    const g = lumpy(new THREE.IcosahedronGeometry(s, b < fine ? 1 : 0), r, b < fine ? 0.16 : 0.12, 1, 0.82, 1);
+    g.rotateY(r() * 3); g.translate(x, cy + y, z);
+    const shade = r() * 0.25 - 0.1;
     parts.push(paint(g, (_x, py, _z, ny, c) => {
-      c.copy(dark).lerp(light, THREE.MathUtils.clamp(0.45 + ny * 0.45 + (py - cy) * 0.08, 0, 1));
+      c.copy(dark).lerp(light, THREE.MathUtils.clamp(0.35 + ny * 0.4 + (py - cy) / (ry * 4) + shade, 0, 1));
     }));
   }
   return parts;
+}
+
+function bough(len: number, r0: number, tilt: number, yaw: number, y: number, parts: THREE.BufferGeometry[]) {
+  const b = new THREE.CylinderGeometry(r0 * 0.45, r0, len, 5);
+  b.translate(0, len / 2, 0);
+  b.rotateZ(tilt);
+  b.rotateY(yaw);
+  b.translate(0, y, 0);
+  parts.push(paint(b, (_x, py, _z, _ny, c) => c.copy(BARK).lerp(BARK_D, THREE.MathUtils.clamp(0.4 - py * 0.05, 0, 1))));
 }
 
 function broadleaf(seed: number, far: boolean) {
@@ -134,16 +150,16 @@ function broadleaf(seed: number, far: boolean) {
     parts.push(paint(g, (_x, _y, _z, ny, c) => c.copy(LEAF_D).lerp(LEAF_L, 0.4 + ny * 0.4)));
     return mergeGeometries(parts)!;
   }
-  // A few boughs splaying out of the fork.
-  for (let k = 0; k < 3; k++) {
-    const b = new THREE.CylinderGeometry(0.06, 0.13, 2.0, 5);
-    b.translate(0, 1.0, 0);
-    b.rotateZ(0.6 + r() * 0.3);
-    b.rotateY((k / 3) * Math.PI * 2 + r());
-    b.translate(0, d.trunkH - 1.2, 0);
-    parts.push(paint(b, (_x, _y, _z, _ny, c) => c.copy(BARK)));
+  // Three shapes: a broad spreading oak, a taller rounded lime, and a lopsided two-lobed one.
+  const kind = seed % 3;
+  const nb = kind === 0 ? 5 : 4;
+  for (let k = 0; k < nb; k++) bough(kind === 0 ? 2.6 : 2.0, 0.14, 0.55 + r() * 0.35, (k / nb) * Math.PI * 2 + r() * 0.6, d.trunkH - 1.6 - r() * 0.6, parts);
+  if (kind === 0) parts.push(...crown(r, 15, d.crownY - 0.2, 3.0, 1.9, 1.05, LEAF_D, LEAF_L, 3, 0.5));
+  else if (kind === 1) parts.push(...crown(r, 14, d.crownY + 0.4, 2.2, 2.6, 1.0, LEAF_D, LEAF_L, 3, 0.4));
+  else {
+    parts.push(...crown(r, 9, d.crownY + 0.3, 2.0, 1.8, 1.0, LEAF_D, LEAF_L, 2, 0.4).map((g) => g.translate(0.9, 0, 0.3)));
+    parts.push(...crown(r, 7, d.crownY - 0.5, 1.7, 1.5, 0.95, LEAF_D, LEAF_L, 1, 0.4).map((g) => g.translate(-1.2, 0, -0.5)));
   }
-  parts.push(...blobs(r, 7, d.crownY, 1.6, 1.55, 0.85, LEAF_D, LEAF_L, 2));
   return mergeGeometries(parts)!;
 }
 
@@ -164,7 +180,9 @@ function birch(seed: number, far: boolean) {
     parts.push(paint(g, (_x, _y, _z, ny, c) => c.copy(BIRCH_D).lerp(BIRCH_L, 0.4 + ny * 0.4)));
     return mergeGeometries(parts)!;
   }
-  parts.push(...blobs(r, 4, d.crownY, 0.7, 1.05, 1.45, BIRCH_D, BIRCH_L, 1));
+  // Light, open crown hanging off the upper half of the stem.
+  for (let k = 0; k < 4; k++) bough(1.5, 0.06, 0.7 + r() * 0.3, k * 1.7 + r(), d.trunkH * (0.45 + k * 0.1), parts);
+  parts.push(...crown(r, 11, d.crownY - 0.4, 1.35, 2.4, 0.72, BIRCH_D, BIRCH_L, 2, 0.2));
   return mergeGeometries(parts)!;
 }
 
@@ -221,7 +239,7 @@ export class Forest {
   constructor(scene: THREE.Scene, private world: RAPIER.World, private terrain: Terrain) {
     this.fixedBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     const r = rng(42);
-    const tints = ['#ffffff', '#e8f0e0', '#f4f8ea', '#dfe9d6', '#fffbe8'].map((c) => new THREE.Color(c));
+    const tints = ['#ffffff', '#e3efd2', '#f6f3d8', '#d3e4cc', '#fff3d6', '#e9f5e0', '#f0e6c8', '#cfdcc6'].map((c) => new THREE.Color(c));
     const add = (x: number, z: number, inMap: boolean) => {
       const surf = inMap ? terrain.heightAt(x, z) : surfaceAt(x, z);
       const e = 1.2;

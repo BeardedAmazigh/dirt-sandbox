@@ -138,7 +138,7 @@ function landform(x: number, z: number): number {
   // Ring of high mountains along the map edge; the river runs through gaps in it.
   const e = smooth(edgeDist(x, z), 145, 205);
   if (e > 0) {
-    const gapK = smooth(Math.abs(z - centreZ(x)), 18, 70);
+    const gapK = smooth(Math.abs(z - centreZ(x)), 22, 120);
     h += e * (38 + 42 * ridged(x * 0.007 + 1, z * 0.007 - 3, 5)) * gapK;
   }
   return h;
@@ -158,6 +158,7 @@ export function landAt(x: number, z: number): number {
 /** Add the fine detail, the quarry and the river channel to the large-scale land height. */
 export function finishSurface(x: number, z: number, land: number): number {
   let b = land + fbm(x * 0.06, z * 0.06, 3) * 0.35 + quarry(x, z).h;
+  b = buildUp(x, z, b);
   const r = riverAt(x, z);
   const d = Math.abs(r.sd), W = r.halfW, wl = r.level;
   if (d < W + 60) {
@@ -196,11 +197,174 @@ export function soilDepthAt(x: number, z: number, surf: number, slope: number, o
 
 /** Free of water, rock and steep ground, and away from the start site: somewhere a tree could grow. */
 export function fertile(x: number, z: number, surf: number, slope: number) {
-  if (slope > 0.6) return false;
+  // Mountain pines cling to steeper ground than the lowland trees.
+  if (slope > (surf > 14 ? 0.95 : 0.6)) return false;
+  if (developed(x, z, 4)) return false;
   const r = riverAt(x, z);
   if (Math.abs(r.sd) < r.halfW + 3) return false;
   if (outcrop(x, z) > 0.2) return false;
   const q = quarry(x, z);
   if (q.t > 0 && q.t < 1 && q.full > 0.3) return false;
-  return surf < 60;
+  return surf < 70;
+}
+
+// ------------------------------------------------------------------ roads, yards, fields
+
+/**
+ * Where people have built: a gravel road from the quarry bench past the contractor's yard,
+ * over the river on a bridge, past the farm and out down the river valley to the east.
+ */
+const ROAD_KNOTS: [number, number][] = [
+  [-64, -66], [-61, -44], [-52, -20], [-40, -2], [-31, 14], [-28, 40], [-23, 66], [-17, 92],
+  [-12, 112], [0, 125], [40, 130], [80, 124], [120, 120], [160, 112], [200, 104], [260, 100], [330, 98],
+];
+export const ROAD_HALF = 3.2;
+const ROAD_BLEND = 7;
+
+export interface Pad { cx: number; cz: number; hx: number; hz: number; y: number; kind: 'yard' | 'farm'; }
+/** Levelled gravel pads: the contractor's yard and the farmyard. */
+export const PADS: Pad[] = [
+  { cx: -50, cz: 30, hx: 16, hz: 12, y: 0, kind: 'yard' },
+  { cx: 62, cz: 145, hx: 20, hz: 11, y: 0, kind: 'farm' },
+];
+export interface Field { x0: number; z0: number; x1: number; z1: number; crop: 'corn' | 'wheat'; }
+/** Ploughed fields with their crop in rows along x. */
+export const FIELDS: Field[] = [
+  { x0: -8, z0: 136, x1: 36, z1: 160, crop: 'corn' },
+  { x0: 92, z0: 128, x1: 136, z1: 154, crop: 'wheat' },
+];
+
+export interface RoadPoint { x: number; z: number; y: number; dx: number; dz: number; s: number; }
+let roadPts: RoadPoint[] | null = null;
+const RG = 2, RG_HALF = 340, RGN = (2 * RG_HALF) / RG + 1;
+let roadDist: Float32Array | null = null;
+let roadY: Float32Array | null = null;
+
+/** The road's centre line every metre, with its smoothed grade. */
+export function roadPath(): RoadPoint[] {
+  if (roadPts) return roadPts;
+  const pts: RoadPoint[] = [];
+  const K = ROAD_KNOTS;
+  for (let i = 0; i < K.length - 1; i++) {
+    const p0 = K[Math.max(0, i - 1)], p1 = K[i], p2 = K[i + 1], p3 = K[Math.min(K.length - 1, i + 2)];
+    const len = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    const steps = Math.ceil(len);
+    for (let s = 0; s < steps; s++) {
+      const t = s / steps, t2 = t * t, t3 = t2 * t;
+      const cr = (a: number, b: number, c: number, d: number) =>
+        0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+      pts.push({ x: cr(p0[0], p1[0], p2[0], p3[0]), z: cr(p0[1], p1[1], p2[1], p3[1]), y: 0, dx: 0, dz: 0, s: 0 });
+    }
+  }
+  const last = K[K.length - 1];
+  pts.push({ x: last[0], z: last[1], y: 0, dx: 0, dz: 0, s: 0 });
+  let s = 0;
+  const raw = pts.map((p) => landform(p.x, p.z) + quarry(p.x, p.z).h);
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+    const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+    pts[i].dx = (b.x - a.x) / l; pts[i].dz = (b.z - a.z) / l;
+    if (i > 0) s += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+    pts[i].s = s;
+    // Grade: the land along the line, averaged over ±18 m so the road rides over bumps.
+    let sum = 0, n = 0;
+    for (let k = -18; k <= 18; k++) { const j = i + k; if (j >= 0 && j < pts.length) { sum += raw[j]; n++; } }
+    pts[i].y = sum / n;
+  }
+  // Where the road crosses the river it is carried on the bridge at the banks' height.
+  for (const p of pts) {
+    const r = riverAt(p.x, p.z);
+    const near = 1 - smooth(Math.abs(r.sd), r.halfW + 6, r.halfW + 26);
+    if (near > 0) p.y = THREE.MathUtils.lerp(p.y, r.level + 1.3, near);
+  }
+  roadPts = pts;
+  return pts;
+}
+
+function initRoadGrid() {
+  if (roadDist) return;
+  initRiver();
+  const pts = roadPath();
+  roadDist = new Float32Array(RGN * RGN).fill(1e9);
+  roadY = new Float32Array(RGN * RGN);
+  const R = ROAD_HALF + ROAD_BLEND + 4, rc = Math.ceil(R / RG);
+  for (const p of pts) {
+    const gx = Math.round((p.x + RG_HALF) / RG), gz = Math.round((p.z + RG_HALF) / RG);
+    for (let dz = -rc; dz <= rc; dz++) for (let dx = -rc; dx <= rc; dx++) {
+      const ix = gx + dx, iz = gz + dz;
+      if (ix < 0 || iz < 0 || ix >= RGN || iz >= RGN) continue;
+      const x = ix * RG - RG_HALF, z = iz * RG - RG_HALF;
+      // Distance across the road (perpendicular to its heading), not to the sample point.
+      const ex = x - p.x, ez = z - p.z;
+      const along = ex * p.dx + ez * p.dz;
+      if (Math.abs(along) > 0.75) continue;
+      const d = Math.abs(ex * -p.dz + ez * p.dx);
+      const k = iz * RGN + ix;
+      if (d < roadDist[k]) { roadDist[k] = d; roadY[k] = p.y; }
+    }
+  }
+}
+
+const RD = { d: 1e9, y: 0 };
+/** Distance from the road's centre line (m) and its surface height there. */
+export function roadAt(x: number, z: number) {
+  initRoadGrid();
+  const fx = (x + RG_HALF) / RG, fz = (z + RG_HALF) / RG;
+  const ix = Math.floor(fx), iz = Math.floor(fz);
+  if (ix < 0 || iz < 0 || ix >= RGN - 1 || iz >= RGN - 1) { RD.d = 1e9; return RD; }
+  const tx = fx - ix, tz = fz - iz, k = iz * RGN + ix;
+  const D = roadDist!, Y = roadY!;
+  const ks = [k, k + 1, k + RGN, k + RGN + 1], ws = [(1 - tx) * (1 - tz), tx * (1 - tz), (1 - tx) * tz, tx * tz];
+  let d = 0, y = 0, wsum = 0, far = false;
+  for (let j = 0; j < 4; j++) {
+    if (D[ks[j]] > 1e8) { far = true; continue; }
+    d += D[ks[j]] * ws[j]; y += Y[ks[j]] * ws[j]; wsum += ws[j];
+  }
+  if (wsum < 1e-6) { RD.d = 1e9; return RD; }
+  RD.d = d / wsum + (far ? 2 : 0); RD.y = y / wsum;
+  return RD;
+}
+
+function padDist(p: Pad, x: number, z: number) {
+  const dx = Math.max(0, Math.abs(x - p.cx) - p.hx), dz = Math.max(0, Math.abs(z - p.cz) - p.hz);
+  return Math.hypot(dx, dz);
+}
+let padsReady = false;
+function initPads() {
+  if (padsReady) return;
+  padsReady = true;
+  for (const p of PADS) {
+    let s = 0, n = 0;
+    for (let z = -p.hz; z <= p.hz; z += 4) for (let x = -p.hx; x <= p.hx; x += 4) { s += landform(p.cx + x, p.cz + z); n++; }
+    p.y = s / n + 0.1;
+  }
+}
+/** The pad at (x, z) if any (within `margin` m of its edge). */
+export function padAt(x: number, z: number, margin = 0): Pad | null {
+  initPads();
+  for (const p of PADS) if (padDist(p, x, z) <= margin) return p;
+  return null;
+}
+export function fieldAt(x: number, z: number, margin = 0): Field | null {
+  for (const f of FIELDS) if (x > f.x0 - margin && x < f.x1 + margin && z > f.z0 - margin && z < f.z1 + margin) return f;
+  return null;
+}
+/** Built on, farmed or driven on: no trees, shrubs or boulders here. */
+export function developed(x: number, z: number, margin = 0) {
+  return roadAt(x, z).d < ROAD_HALF + 2.5 + margin || !!padAt(x, z, 2 + margin) || !!fieldAt(x, z, 1.5 + margin);
+}
+
+/** Level the land under the road and the pads (before the river is cut in). */
+function buildUp(x: number, z: number, b: number) {
+  initPads();
+  for (const p of PADS) {
+    const d = padDist(p, x, z);
+    if (d < 9) b = THREE.MathUtils.lerp(b, p.y, 1 - smooth(d, 0, 9));
+  }
+  const r = roadAt(x, z);
+  if (r.d < ROAD_HALF + ROAD_BLEND) {
+    const crown = r.y + 0.12 - Math.min(r.d, ROAD_HALF) * 0.03;
+    b = THREE.MathUtils.lerp(b, crown, 1 - smooth(r.d, ROAD_HALF, ROAD_HALF + ROAD_BLEND));
+  }
+  return b;
 }

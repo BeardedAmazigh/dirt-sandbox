@@ -79,7 +79,7 @@ void main() {
   // --- Tone map + light grade ---
   col = aces(col * 1.05);
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col = mix(vec3(l), col, 1.04); // a touch more saturation
+  col = mix(vec3(l), col, 0.97); // a touch less saturated: natural, not candy
   vec2 q = vUv - 0.5;
   col *= 1.0 - dot(q, q) * 0.35; // soft vignette
   gl_FragColor = vec4(toSRGB(clamp(col, 0.0, 1.0)), 1.0);

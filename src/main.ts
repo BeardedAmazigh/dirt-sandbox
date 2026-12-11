@@ -4,6 +4,7 @@ import { Renderer } from './render';
 import { Terrain, HALF } from './terrain';
 import { createSky, createLights, createFarTerrain, Grass, Boulders, Bushes, Rocks, River } from './scenery';
 import { Forest } from './trees';
+import { Props } from './props';
 import { Clods } from './dirt';
 import { GranularSim } from './granular';
 import { Excavator, ExcavatorInput } from './excavator';
@@ -51,11 +52,13 @@ async function main() {
   const grains = new GranularSim(scene, terrain, clods);
   const boulders = new Boulders(scene, world, terrain);
   new Rocks(scene, world, terrain);
+  const props = new Props(scene, world, terrain);
   terrain.onSurfaceChanged = (x0, z0, x1, z1) => {
     grass.onSurfaceChanged(x0, z0, x1, z1);
     bushes.onSurfaceChanged(x0, z0, x1, z1);
     clods.onSurfaceChanged(x0, z0, x1, z1);
     forest.onSurfaceChanged(x0, z0, x1, z1);
+    props.onSurfaceChanged(x0, z0, x1, z1);
   };
 
   // Invisible walls at the plot boundary.
@@ -120,7 +123,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, grader, truck, machines, terrain, grains, boulders, forest, ctl, world, cam, renderer,
+    excavator, loader, grader, truck, machines, terrain, grains, boulders, forest, props, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -180,6 +183,7 @@ async function main() {
     grass.update(dt, cam.target);
     river.update(dt);
     boulders.sync();
+    props.sync();
     grains.sync(dt);
     for (const m of machines) m.updateVisual();
 
