@@ -44,12 +44,12 @@ const TIP_BASE = 1.45;
 const ARM_FORCE = 150000;
 /** Swing motor torque (N·m): what holds the house when the bucket is pushed sideways. */
 const SWING_TORQUE = 70000;
-/** Earth the bucket can shove aside with its back or sides before the rams stall (m³/s). */
-const PUSH_LIMIT = 0.6;
+/** Firm earth the bucket shoves aside with its back or sides (m³/s): past twice this the rams start to bear, past three times they stall. */
+const PUSH_LIMIT = 2.0;
 /** Earth the rams cut per second before they slow to half speed (m³/s). */
-const CUT_EASE = 1.6;
+const CUT_EASE = 4.0;
 /** The rams never drop below this share of full speed while cutting. */
-const CUT_MIN_SPEED = 0.45;
+const CUT_MIN_SPEED = 0.7;
 
 export class Excavator {
   readonly root = new THREE.Group();
@@ -638,10 +638,10 @@ export class Excavator {
     const probe = this.grains.excavate(false);
     const pushRate = probe.pushed / Math.max(dt, 1e-4);
     let bearing = 0;
-    if (pushRate > PUSH_LIMIT) bearing = Math.min(1, (pushRate - PUSH_LIMIT) / PUSH_LIMIT);
+    if (pushRate > 2 * PUSH_LIMIT) bearing = Math.min(1, (pushRate - 2 * PUSH_LIMIT) / PUSH_LIMIT);
     // Pulling up out of the ground breaks the earth over the bucket loose: slow, never stalled.
     if (bearing >= 1 && !liftingOut) {
-      // Twice the limit: the arm can't shove that, it stalls and bears on the ground.
+      // Three times the limit: the arm can't shove that, it stalls and bears on the ground.
       [this.swing.angle, this.boomJ.angle, this.stickJ.angle, this.bucketJ.angle] = saved;
       for (const j of [this.swing, this.boomJ, this.stickJ, this.bucketJ]) j.vel *= 0.2;
       this.syncVisual();
@@ -655,7 +655,7 @@ export class Excavator {
     const dug = this.grains.excavate(true);
     this.moved += dug.native;
     // Cutting force: the more earth moved per second, the more the rams slow.
-    const rate = (dug.cut + dug.pushed * 2) / Math.max(dt, 1e-4) + bearing;
+    const rate = (dug.cut + dug.pushed) / Math.max(dt, 1e-4) + bearing;
     this.cutResist = rate > 0.02 ? Math.max(CUT_MIN_SPEED, 1 / (1 + rate / CUT_EASE)) : 1;
     this.cutting = rate > 0.02;
 

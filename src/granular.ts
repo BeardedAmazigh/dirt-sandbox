@@ -352,7 +352,7 @@ export class GranularSim {
   private started = false;
   private mk = new THREE.Matrix4(); private mkPrev = new THREE.Matrix4(); private inv = new THREE.Matrix4();
   private qk = new THREE.Quaternion(); private pk = new THREE.Vector3(); private one = new THREE.Vector3(1, 1, 1);
-  private t1 = new THREE.Vector3(); private t2 = new THREE.Vector3(); private t3 = new THREE.Vector3();
+  private t1 = new THREE.Vector3(); private t2 = new THREE.Vector3(); private t3 = new THREE.Vector3(); private t4 = new THREE.Vector3(); private t5 = new THREE.Vector3();
   private v2 = new THREE.Vector2();
   private span: [number, number] = [0, 0];
 
@@ -415,6 +415,10 @@ export class GranularSim {
    * With `commit` false nothing changes: it only measures how much would be cut and pushed,
    * so the machine can decide whether the rams can do it. Call after the arm has moved.
    */
+  /**
+   * commit=false only measures: `pushed` is then weighted by how firm the earth is
+   * (loose fill counts a tenth), for the arm's resistance.
+   */
   excavate(commit = true): { cut: number; pushed: number; native: number } {
     const res = { cut: 0, pushed: 0, native: 0 };
     const S = this.shape, B = this.bucket, T = this.terrain;
@@ -441,6 +445,7 @@ export class GranularSim {
     if (commit) this.buildGrid(); // fresh lists for the overlap checks (grains were removed since the last substep)
     const carved = new Map<number, number>();
     const half = T.cellSize * 0.5;
+    let full = false;
     for (let iz = iz0; iz <= iz1; iz++) {
       for (let ix = ix0; ix <= ix1; ix++) {
         const wx = T.gridX(ix), wz = T.gridX(iz);
@@ -469,13 +474,24 @@ export class GranularSim {
             if (S.free(lp.x, lp.y, lp.z)) inCav++;
           }
           const vol = depth * cellA;
-          res.cut += (vol * inCav) / 6; res.pushed += (vol * (6 - inCav)) / 6;
+          // Loose fill (spoil, slumped heaps) shoves aside far more easily than native ground.
+          const looseShare = Math.min(T.loose[i], depth) / depth;
+          res.cut += (vol * inCav) / 6; res.pushed += ((vol * (6 - inCav)) / 6) * (1 - 0.9 * looseShare);
           continue;
         }
         const need = Math.ceil((this.carry + depth * cellA) / GRAIN_VOL) + 1;
-        if (this.n + need > MAX) {
+        if (this.n + need > MAX && !full) {
           this.bakeOldest(need + 40); this.buildGrid();
-          if (this.n + need > MAX) continue; // no room this step: the bucket stalls in the cut
+          full = this.n + need > MAX;
+        }
+        if (full) {
+          // No grains to spare: the earth heaves aside as ground, just clear of the bucket.
+          const vol = T.take(ix, iz, depth);
+          if (vol <= 0) continue;
+          res.native += T.lastNative;
+          res.pushed += vol;
+          this.shoveAside(wx, wz, vol, M, inv, b);
+          continue;
         }
         const vol = T.take(ix, iz, depth);
         if (vol <= 0) continue;
@@ -506,14 +522,66 @@ export class GranularSim {
     return res;
   }
 
+  /** Put `vol` of earth into the ground at the nearest column outward from the bucket that it does not overlap. */
+  private shoveAside(wx: number, wz: number, vol: number, M: THREE.Matrix4, inv: THREE.Matrix4, b: THREE.Vector3) {
+    const S = this.shape!, T = this.terrain;
+    const c = this.t4.set(S.cx, (S.y0 + S.y1) / 2, (S.z0 + S.z1) / 2).applyMatrix4(M);
+    let dx = wx - c.x, dz = wz - c.z, l = Math.hypot(dx, dz);
+    if (l < 1e-3) { const back = this.t5.set(0, 0, -1).transformDirection(M); dx = back.x; dz = back.z; l = Math.hypot(dx, dz) || 1; }
+    dx /= l; dz /= l;
+    let x = wx, z = wz;
+    const lim = T.half - 1.5;
+    for (let s = 0; s < 16; s++) {
+      x += dx * 0.25; z += dz * 0.25;
+      if (!S.clip(this.t5.set(x, 0, z).applyMatrix4(inv), b, this.steelSpan)) break;
+    }
+    // Heaved into a low berm a metre wide, not a spike that would slump straight back.
+    for (let r = 1; r <= 4; r++) for (const side of [-0.3, 0, 0.3]) {
+      const px = x + dx * 0.25 * r - dz * side, pz = z + dz * 0.25 * r + dx * side;
+      T.depositAt(Math.max(-lim, Math.min(lim, px)), Math.max(-lim, Math.min(lim, pz)), vol / 12);
+    }
+  }
+
   /** Make room: merge the longest-resting grains outside the bucket into the ground. */
   private bakeOldest(k: number) {
-    for (let r = 0; r < k; r++) {
-      let best = -1, bs = -1;
-      for (let i = 0; i < this.n; i++) if (!this.inB[i] && this.still[i] + this.age[i] * 0.01 > bs) { bs = this.still[i] + this.age[i] * 0.01; best = i; }
-      if (best < 0) return;
-      this.bake(best);
+    this.steelFrame();
+    const score = (i: number) => this.still[i] + this.age[i] * 0.01;
+    const idx: number[] = [];
+    for (let i = 0; i < this.n; i++) if (!this.inB[i]) idx.push(i);
+    idx.sort((a, b) => score(b) - score(a));
+    const pick: number[] = [];
+    for (const i of idx) {
+      if (pick.length >= k) break;
+      // Earth merged under the bucket would land in its steel and be dug straight back up.
+      if (!this.underSteel(i)) pick.push(i);
     }
+    // Highest index first: removeAt() moves the last grain into the freed slot.
+    pick.sort((a, b) => b - a);
+    for (const i of pick) this.bake(i);
+  }
+
+  private steelInv = new THREE.Matrix4();
+  private steelB = new THREE.Vector3();
+  private steelOk = false;
+  private steelA = new THREE.Vector3();
+  private steelSpan: [number, number] = [0, 0];
+  /** Snapshot the bucket's pose for underSteel(). */
+  private steelFrame() {
+    const B = this.bucket;
+    this.steelOk = !!(this.shape?.ok && B);
+    if (!this.steelOk) return;
+    B!.updateWorldMatrix(true, false);
+    this.steelInv.copy(B!.matrixWorld).invert();
+    const o = this.steelA.set(0, 0, 0).applyMatrix4(this.steelInv);
+    this.steelB.set(0, 1, 0).applyMatrix4(this.steelInv).sub(o);
+  }
+  /** Would grain i, merged into the ground where it lies, raise the ground into the bucket? */
+  private underSteel(i: number): boolean {
+    if (!this.steelOk) return false;
+    const I = i * 3, gx = this.x[I], gz = this.x[I + 2];
+    if (!this.shape!.clip(this.steelA.set(gx, 0, gz).applyMatrix4(this.steelInv), this.steelB, this.steelSpan)) return false;
+    const h = this.terrain.heightAt(gx, gz);
+    return h + 0.15 > this.steelSpan[0] && h < this.steelSpan[1] + 0.02;
   }
 
   // ---------------------------------------------------------------- spatial hash
@@ -760,6 +828,7 @@ export class GranularSim {
   private settle(dt: number) {
     const S = this.shape, T = this.terrain;
     if (S?.ok) this.inv.copy(this.m1).invert();
+    this.steelFrame();
     let inBucket = 0;
     for (let i = this.n - 1; i >= 0; i--) {
       const I = i * 3;
@@ -784,6 +853,7 @@ export class GranularSim {
       const touching = this.x[I + 1] - GRAIN_R - hgt < 0.03;
       if (this.inB[i]) continue;
       if ((touching && this.still[i] > (near ? 0.25 : 0.12)) || (!near && this.still[i] > 1.5) || this.age[i] > 40 || this.x[I + 1] < hgt - 0.5) {
+        if (near && this.x[I + 1] >= hgt - 0.5 && this.underSteel(i)) continue;
         this.bake(i);
       }
     }
