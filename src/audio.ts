@@ -1,4 +1,7 @@
-import type { Excavator, ExcavatorInput } from './excavator';
+import type { ExcavatorInput } from './excavator';
+
+/** What the sound needs from a machine. */
+export interface AudibleMachine { cutting: boolean; beltSpeeds: number[]; shoePitch: number; }
 
 /** Tiny synthesized diesel + hydraulics. Starts on first user gesture. */
 export class EngineAudio {
@@ -55,7 +58,7 @@ export class EngineAudio {
     if (this.master) this.master.gain.value = this.muted ? 0 : 0.18;
   }
 
-  update(ex: Excavator, ctl: ExcavatorInput) {
+  update(ex: AudibleMachine, ctl: ExcavatorInput) {
     if (!this.ctx) return;
     const hyd = Math.max(Math.abs(ctl.boom), Math.abs(ctl.stick), Math.abs(ctl.bucket), Math.abs(ctl.swing));
     const drive = Math.max(Math.abs(ctl.throttle), Math.abs(ctl.steer));

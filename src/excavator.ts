@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { GranularSim } from './granular';
+import { GranularSim, Bucket } from './granular';
 import { Terrain } from './terrain';
 import { LAYER_OUTLINE } from './render';
 import { GROUPS } from './groups';
@@ -52,6 +52,9 @@ const CUT_EASE = 4.0;
 const CUT_MIN_SPEED = 0.7;
 
 export class Excavator {
+  readonly name = 'EXCAVATOR';
+  readonly model = 'EX-22';
+  readonly travelLabel = 'TRACKS';
   readonly root = new THREE.Group();
   readonly body: RAPIER.RigidBody;
   private houseCollider: RAPIER.Collider;
@@ -79,7 +82,10 @@ export class Excavator {
   stickJ = joint(-118, -160, -32, 30, 90);
   bucketJ = joint(-110, -175, 12, 50, 160);
 
-  load = 0; // m³ in bucket
+  /** The bucket, as the soil grains see it. */
+  readonly bucketH: Bucket;
+  /** m³ in the bucket (as of the last grain step). */
+  get load() { return this.bucketH.load; }
   moved = 0; // total m³ dug
   cutting = false;
   private cutResist = 1;
@@ -155,9 +161,9 @@ export class Excavator {
 
     if (rig) this.root.add(rig.model);
     else this.cleats = this.buildMeshes();
-    grains.attachBucket(this.bucket);
+    this.bucketH = grains.attachBucket(this.bucket);
     // Boulders and logs meet the bucket's whole outer shell, not just a ball at its back.
-    const hull = grains.bucketHullPoints();
+    const hull = this.bucketH.hullPoints();
     const hullDesc = hull ? RAPIER.ColliderDesc.convexHull(hull) : null;
     if (hullDesc) {
       world.removeCollider(this.bucketCollider, false);
@@ -358,9 +364,7 @@ export class Excavator {
     this.bucketBody.setNextKinematicTranslation(this.v3);
     this.bucketBody.setNextKinematicRotation(this.q);
 
-    // The earth in motion: grains in and around the bucket, under gravity and friction.
-    this.grains.step(dt);
-    this.load = this.grains.bucketLoad;
+    // The grains (the earth in motion) are stepped once all machines have moved: see main.ts.
   }
 
   private driveJoint(j: Joint, cmd: number, dt: number, factor: number) {
@@ -642,7 +646,7 @@ export class Excavator {
     // The rams can cut soil into the mouth readily, but pushing earth aside with the back,
     // bottom or sides of the bucket takes far more force: much of that and the arm stalls,
     // the bucket bears on the ground and lifts the machine instead.
-    const probe = this.grains.excavate(false);
+    const probe = this.bucketH.excavate(false);
     const pushRate = probe.pushed / Math.max(dt, 1e-4);
     let bearing = 0;
     if (pushRate > 2 * PUSH_LIMIT) bearing = Math.min(1, (pushRate - 2 * PUSH_LIMIT) / PUSH_LIMIT);
@@ -659,7 +663,7 @@ export class Excavator {
       const f = this.totalMass * 9.81 * 0.45;
       if (speed > 1e-3) this.armReaction(new THREE.Vector3(-dir.x * f, -dir.y * f, -dir.z * f), at, dt);
     }
-    const dug = this.grains.excavate(true);
+    const dug = this.bucketH.excavate(true);
     this.moved += dug.native;
     // Cutting force: the more earth moved per second, the more the rams slow.
     const rate = (dug.cut + dug.pushed) / Math.max(dt, 1e-4) + bearing;
@@ -732,9 +736,9 @@ export class Excavator {
     this.cleats!.instanceMatrix.needsUpdate = true;
   }
 
-  get bucketCapacity() { return this.grains.bucketVolume || BUCKET_CAPACITY; }
+  get bucketCapacity() { return this.bucketH.volume || BUCKET_CAPACITY; }
   /** Debug/tests: fill the bucket with a settled load of soil taken from nowhere. */
-  debugFill(volume: number) { this.grains.prefill(volume); this.load = volume; }
+  debugFill(volume: number) { this.bucketH.prefill(volume); this.bucketH.load = volume; }
   /** Belt speeds (m/s), left and right. */
   get beltSpeeds() { return this.belt; }
   /** Shoe pitch (m), for the clank rate. */
@@ -748,6 +752,8 @@ export class Excavator {
   openingDir() {
     return this.openingLocal.clone().applyQuaternion(this.bucket.getWorldQuaternion(new THREE.Quaternion()));
   }
+  /** Trees: how fast the house is swinging. */
+  get swingSpeed() { return this.swing.vel; }
   get speed() {
     const v = this.body.linvel();
     return Math.hypot(v.x, v.z);

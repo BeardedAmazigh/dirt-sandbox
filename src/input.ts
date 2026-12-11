@@ -1,11 +1,12 @@
 import type { ExcavatorInput } from './excavator';
 
-type Action = 'reset' | 'help' | 'mute';
+type Action = 'reset' | 'help' | 'mute' | 'switch';
 
 /** Keyboard + mouse + gamepad. Gamepad uses the common ISO excavator layout. */
 export class Input {
   private keys = new Set<string>();
   private pressed = new Set<Action>();
+  private padSwitch = false;
   private drag = { active: false, x: 0, y: 0, dx: 0, dy: 0, wheel: 0 };
 
   constructor(el: HTMLElement) {
@@ -14,6 +15,7 @@ export class Input {
       if (e.code === 'KeyR') this.pressed.add('reset');
       if (e.code === 'KeyH') this.pressed.add('help');
       if (e.code === 'KeyM') this.pressed.add('mute');
+      if (e.code === 'KeyV' || e.code === 'Tab') { this.pressed.add('switch'); e.preventDefault(); }
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.keys.clear());
@@ -57,6 +59,10 @@ export class Input {
       const rb = pad.buttons[5]?.pressed ? 1 : 0, lb = pad.buttons[4]?.pressed ? 1 : 0;
       if (rb || lb) out.steer = rb - lb;
       if (pad.buttons[3]?.pressed) this.pressed.add('reset');
+      // View/back button: next machine (on press, not while held).
+      const sw = !!pad.buttons[8]?.pressed;
+      if (sw && !this.padSwitch) this.pressed.add('switch');
+      this.padSwitch = sw;
     }
   }
 

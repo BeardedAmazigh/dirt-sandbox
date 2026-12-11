@@ -21,7 +21,7 @@ export const GRAIN_R = 0.07; // grain radius (m)
 /** Bulk soil volume one grain stands for: its share of a packed bed. */
 export const GRAIN_VOL = (2 * GRAIN_R) ** 3;
 
-const MAX = 1500;
+const MAX = 1800;
 const MU_S = 0.85; // static friction, soil on soil / steel (~40°)
 const MU_K = 0.55; // kinetic friction
 const MU_GROUND = 0.9;
@@ -323,6 +323,74 @@ export class BucketShape {
   }
 }
 
+/** One machine's bucket, as the grains see it: its measured shape and its motion over the step. */
+export class Bucket {
+  readonly shape: BucketShape;
+  /** Volume in the bucket (m³), from the last step. */
+  load = 0;
+  /** Index + 1 of this bucket in the sim (grains in it carry this in inB). */
+  readonly id: number;
+  // pose at the start and end of the step, and per substep
+  m0 = new THREE.Matrix4(); m1 = new THREE.Matrix4();
+  pos0 = new THREE.Vector3(); pos1 = new THREE.Vector3();
+  q0 = new THREE.Quaternion(); q1 = new THREE.Quaternion();
+  mk = new THREE.Matrix4(); mkPrev = new THREE.Matrix4(); inv = new THREE.Matrix4();
+  /** World-space bounding sphere this substep (centre, radius) for a cheap reject. */
+  centre = new THREE.Vector3(); radius = 0;
+  /** Per terrain vertex: the bucket's span over it last step (world y, lo/hi at 2i, 2i+1). */
+  carved = new Map<number, number>();
+  // snapshot for underSteel() / touches()
+  steelInv = new THREE.Matrix4(); steelB = new THREE.Vector3(); steelA = new THREE.Vector3(); steelOk = false;
+
+  constructor(readonly obj: THREE.Object3D, id: number, private sim: GranularSim) {
+    this.id = id;
+    this.shape = new BucketShape(obj);
+    obj.updateWorldMatrix(true, false);
+    this.m0.copy(obj.matrixWorld); this.m0.decompose(this.pos0, this.q0, new THREE.Vector3());
+    this.m1.copy(this.m0); this.pos1.copy(this.pos0); this.q1.copy(this.q0);
+    const S = this.shape;
+    if (S.ok) {
+      const c = new THREE.Vector3(S.cx, (S.y0 + S.y1) / 2, (S.z0 + S.z1) / 2);
+      this.localCentre.copy(c);
+      this.radius = Math.hypot(S.halfW + PLATE, (S.y1 - S.y0) / 2, (S.z1 - S.z0) / 2) + 0.5;
+    }
+  }
+  localCentre = new THREE.Vector3();
+
+  get ok() { return this.shape.ok; }
+  /** Struck volume of the cavity (m³). */
+  get volume() { return this.shape.cavityVolume; }
+  /** Direction the open face points, in the bucket's frame. */
+  openingLocal(out: THREE.Vector3) { return out.set(0, this.shape.chordN.x, this.shape.chordN.y); }
+
+  /** Earth the bucket's steel now overlaps leaves the ground (see GranularSim.excavate). */
+  excavate(commit = true) { return this.sim.excavate(this, commit); }
+  /** Does the bucket's steel envelope reach into a vertical cylinder at (x, z) between heights y0 and y1? */
+  touches(x: number, z: number, r: number, y0: number, y1: number) { return this.sim.bucketTouches(this, x, z, r, y0, y1); }
+  /** The bucket's outer envelope as hull points in its local frame (x, y, z triples), for a collider. */
+  hullPoints(): Float32Array | null {
+    const S = this.shape;
+    if (!S.ok || S.hull.length < 3) return null;
+    const w = S.halfW + PLATE, out: number[] = [];
+    for (const x of [S.cx - w, S.cx + w]) for (const h of S.hull) out.push(x, h.x, h.y);
+    return new Float32Array(out);
+  }
+  /** Bucket pivot in world space. */
+  pos(out: THREE.Vector3) { return this.obj.getWorldPosition(out); }
+  /** Debug/tests: a settled load of `volume` m³ in the bucket (taken from nowhere). */
+  prefill(volume: number) { this.sim.prefill(this, volume); }
+
+  /** Snapshot the pose for steel tests. */
+  steelFrame() {
+    this.steelOk = this.shape.ok;
+    if (!this.steelOk) return;
+    this.obj.updateWorldMatrix(true, false);
+    this.steelInv.copy(this.obj.matrixWorld).invert();
+    const o = this.steelA.set(0, 0, 0).applyMatrix4(this.steelInv);
+    this.steelB.set(0, 1, 0).applyMatrix4(this.steelInv).sub(o);
+  }
+}
+
 export class GranularSim {
   readonly mesh: THREE.InstancedMesh;
   private n = 0;
@@ -331,8 +399,8 @@ export class GranularSim {
   private v = new Float32Array(MAX * 3);
   private still = new Float32Array(MAX);
   private age = new Float32Array(MAX);
-  private inB = new Uint8Array(MAX); // 1: in the bucket (cavity or heaped over it)
-  private shield = new Uint8Array(MAX); // 1: inside the bucket's envelope, so the ground surface (maybe over a buried bucket) does not apply
+  private inB = new Uint8Array(MAX); // id of the bucket the grain is in (cavity or heaped over it), 0 for none
+  private shield = new Uint8Array(MAX); // 1: inside a bucket's envelope, so the ground surface (maybe over a buried bucket) does not apply
   private rot = new Float32Array(MAX * 4);
   private size = new Float32Array(MAX);
   private tint = new Uint8Array(MAX);
@@ -344,27 +412,16 @@ export class GranularSim {
   private next = new Int32Array(MAX);
   private cell = new Int32Array(MAX * 3);
 
-  private shape: BucketShape | null = null;
-  private bucket: THREE.Object3D | null = null;
-  private m0 = new THREE.Matrix4(); private m1 = new THREE.Matrix4();
-  private pos0 = new THREE.Vector3(); private pos1 = new THREE.Vector3();
-  private q0 = new THREE.Quaternion(); private q1 = new THREE.Quaternion();
-  private started = false;
-  private mk = new THREE.Matrix4(); private mkPrev = new THREE.Matrix4(); private inv = new THREE.Matrix4();
+  private buckets: Bucket[] = [];
   private qk = new THREE.Quaternion(); private pk = new THREE.Vector3(); private one = new THREE.Vector3(1, 1, 1);
   private t1 = new THREE.Vector3(); private t2 = new THREE.Vector3(); private t3 = new THREE.Vector3(); private t4 = new THREE.Vector3(); private t5 = new THREE.Vector3();
   private v2 = new THREE.Vector2();
   private span: [number, number] = [0, 0];
+  private steelSpan: [number, number] = [0, 0];
 
-  /** Per terrain vertex: the bucket's span over it last step (world y, lo/hi at 2i, 2i+1). */
-  private carved = new Map<number, number>();
   /** Earth taken from the ground but not yet a whole grain (m³). */
   private carry = 0;
-  /** Volume in the bucket (m³). */
-  bucketLoad = 0;
-  /** Earth pushed by the back or sides of the bucket this step, rather than cut into it (m³). */
-  ploughed = 0;
-  /** Native ground the bucket has dug out (m³; re-handled loose soil not counted). */
+  /** Native ground the buckets have dug out (m³; re-handled loose soil not counted). */
   excavated = 0;
 
   constructor(scene: THREE.Scene, private terrain: Terrain, private clods: Clods) {
@@ -378,16 +435,14 @@ export class GranularSim {
   }
 
   get count() { return this.n; }
-  get bucketVolume() { return this.shape?.cavityVolume ?? 0; }
   /** All earth currently in grains, plus the part-grain carry (for conservation checks). */
   get volume() { return this.n * GRAIN_VOL + this.carry; }
 
-  attachBucket(bucket: THREE.Object3D) {
-    this.bucket = bucket;
-    this.shape = new BucketShape(bucket);
-    bucket.updateWorldMatrix(true, false);
-    this.m0.copy(bucket.matrixWorld); this.m0.decompose(this.pos0, this.q0, this.t1);
-    this.started = true;
+  /** Register a machine's bucket (the object whose children are its steel). */
+  attachBucket(obj: THREE.Object3D): Bucket {
+    const b = new Bucket(obj, this.buckets.length + 1, this);
+    this.buckets.push(b);
+    return b;
   }
 
   private add(x: number, y: number, z: number, vx: number, vy: number, vz: number): number {
@@ -413,19 +468,16 @@ export class GranularSim {
    * When a bucket is buried, the earth over it rests on it: only what it newly sweeps is cut.
    *
    * With `commit` false nothing changes: it only measures how much would be cut and pushed,
-   * so the machine can decide whether the rams can do it. Call after the arm has moved.
+   * so the machine can decide whether it can do it; `pushed` is then weighted by how firm the
+   * earth is (loose fill counts a tenth). Call after the bucket has moved.
    */
-  /**
-   * commit=false only measures: `pushed` is then weighted by how firm the earth is
-   * (loose fill counts a tenth), for the arm's resistance.
-   */
-  excavate(commit = true): { cut: number; pushed: number; native: number } {
+  excavate(bk: Bucket, commit = true): { cut: number; pushed: number; native: number } {
     const res = { cut: 0, pushed: 0, native: 0 };
-    const S = this.shape, B = this.bucket, T = this.terrain;
-    if (!S || !S.ok || !B) return res;
+    const S = bk.shape, B = bk.obj, T = this.terrain;
+    if (!S.ok) return res;
     B.updateWorldMatrix(true, false);
     const M = B.matrixWorld;
-    const inv = this.inv.copy(M).invert();
+    const inv = bk.inv.copy(M).invert();
     let wx0 = Infinity, wx1 = -Infinity, wz0 = Infinity, wz1 = -Infinity, wy0 = Infinity;
     const w = S.halfW + PLATE;
     for (const cx of [S.cx - w, S.cx + w]) for (const y of [S.y0, S.y1]) for (const z of [S.z0, S.z1]) {
@@ -434,7 +486,7 @@ export class GranularSim {
       wy0 = Math.min(wy0, c.y);
     }
     if (!T.inBounds(wx0, wz0, 2) || !T.inBounds(wx1, wz1, 2)) return res;
-    if (wy0 > T.heightAt((wx0 + wx1) / 2, (wz0 + wz1) / 2) + 2) { if (commit) this.carved.clear(); return res; }
+    if (wy0 > T.heightAt((wx0 + wx1) / 2, (wz0 + wz1) / 2) + 2) { if (commit) bk.carved.clear(); return res; }
     const cellA = T.cellArea;
     const ix0 = Math.ceil(T.toGrid(wx0)), ix1 = Math.floor(T.toGrid(wx1));
     const iz0 = Math.ceil(T.toGrid(wz0)), iz1 = Math.floor(T.toGrid(wz1));
@@ -459,7 +511,7 @@ export class GranularSim {
         if (h <= floor + 0.004) continue;
         let depth: number, s0: number, s1: number;
         if (h <= hi + 0.02) { depth = h - floor; s0 = floor; s1 = h; } else {
-          const p0 = this.carved.get(i * 2), p1 = this.carved.get(i * 2 + 1);
+          const p0 = bk.carved.get(i * 2), p1 = bk.carved.get(i * 2 + 1);
           depth = hi - floor;
           if (p0 !== undefined && p1 !== undefined) depth -= Math.max(0, Math.min(hi, p1) - Math.max(floor, p0));
           s0 = floor; s1 = hi;
@@ -490,7 +542,7 @@ export class GranularSim {
           if (vol <= 0) continue;
           res.native += T.lastNative;
           res.pushed += vol;
-          this.shoveAside(wx, wz, vol, M, inv, b);
+          this.shoveAside(bk, wx, wz, vol, M, inv, b);
           continue;
         }
         const vol = T.take(ix, iz, depth);
@@ -518,13 +570,13 @@ export class GranularSim {
         }
       }
     }
-    if (commit) { this.carved = carved; this.excavated += res.native; }
+    if (commit) { bk.carved = carved; this.excavated += res.native; }
     return res;
   }
 
   /** Put `vol` of earth into the ground at the nearest column outward from the bucket that it does not overlap. */
-  private shoveAside(wx: number, wz: number, vol: number, M: THREE.Matrix4, inv: THREE.Matrix4, b: THREE.Vector3) {
-    const S = this.shape!, T = this.terrain;
+  private shoveAside(bk: Bucket, wx: number, wz: number, vol: number, M: THREE.Matrix4, inv: THREE.Matrix4, b: THREE.Vector3) {
+    const S = bk.shape, T = this.terrain;
     const c = this.t4.set(S.cx, (S.y0 + S.y1) / 2, (S.z0 + S.z1) / 2).applyMatrix4(M);
     let dx = wx - c.x, dz = wz - c.z, l = Math.hypot(dx, dz);
     if (l < 1e-3) { const back = this.t5.set(0, 0, -1).transformDirection(M); dx = back.x; dz = back.z; l = Math.hypot(dx, dz) || 1; }
@@ -542,9 +594,9 @@ export class GranularSim {
     }
   }
 
-  /** Make room: merge the longest-resting grains outside the bucket into the ground. */
+  /** Make room: merge the longest-resting grains outside the buckets into the ground. */
   private bakeOldest(k: number) {
-    this.steelFrame();
+    for (const bk of this.buckets) bk.steelFrame();
     const score = (i: number) => this.still[i] + this.age[i] * 0.01;
     const idx: number[] = [];
     for (let i = 0; i < this.n; i++) if (!this.inB[i]) idx.push(i);
@@ -552,7 +604,7 @@ export class GranularSim {
     const pick: number[] = [];
     for (const i of idx) {
       if (pick.length >= k) break;
-      // Earth merged under the bucket would land in its steel and be dug straight back up.
+      // Earth merged under a bucket would land in its steel and be dug straight back up.
       if (!this.underSteel(i)) pick.push(i);
     }
     // Highest index first: removeAt() moves the last grain into the freed slot.
@@ -560,55 +612,27 @@ export class GranularSim {
     for (const i of pick) this.bake(i);
   }
 
-  private steelInv = new THREE.Matrix4();
-  private steelB = new THREE.Vector3();
-  private steelOk = false;
-  private steelA = new THREE.Vector3();
-  private steelSpan: [number, number] = [0, 0];
-  /** Snapshot the bucket's pose for underSteel(). */
-  private steelFrame() {
-    const B = this.bucket;
-    this.steelOk = !!(this.shape?.ok && B);
-    if (!this.steelOk) return;
-    B!.updateWorldMatrix(true, false);
-    this.steelInv.copy(B!.matrixWorld).invert();
-    const o = this.steelA.set(0, 0, 0).applyMatrix4(this.steelInv);
-    this.steelB.set(0, 1, 0).applyMatrix4(this.steelInv).sub(o);
-  }
-  /** Does the bucket's steel envelope reach into a vertical cylinder at (x, z) between heights y0 and y1? */
-  bucketTouches(x: number, z: number, r: number, y0: number, y1: number): boolean {
-    this.steelFrame();
-    if (!this.steelOk) return false;
+  bucketTouches(bk: Bucket, x: number, z: number, r: number, y0: number, y1: number): boolean {
+    bk.steelFrame();
+    if (!bk.steelOk) return false;
     const pts = [0, 0, r, 0, -r, 0, 0, r, 0, -r, r * 0.7, r * 0.7, -r * 0.7, -r * 0.7, r * 0.7, -r * 0.7, -r * 0.7, r * 0.7];
     for (let k = 0; k < pts.length; k += 2) {
-      const a = this.steelA.set(x + pts[k], 0, z + pts[k + 1]).applyMatrix4(this.steelInv);
-      if (this.shape!.clip(a, this.steelB, this.steelSpan) && this.steelSpan[1] > y0 && this.steelSpan[0] < y1) return true;
+      const a = bk.steelA.set(x + pts[k], 0, z + pts[k + 1]).applyMatrix4(bk.steelInv);
+      if (bk.shape.clip(a, bk.steelB, this.steelSpan) && this.steelSpan[1] > y0 && this.steelSpan[0] < y1) return true;
     }
     return false;
   }
 
-  /** The bucket's outer envelope as hull points in its local frame (x, y, z triples), for a collider. */
-  bucketHullPoints(): Float32Array | null {
-    const S = this.shape;
-    if (!S?.ok || S.hull.length < 3) return null;
-    const w = S.halfW + PLATE, out: number[] = [];
-    for (const x of [S.cx - w, S.cx + w]) for (const h of S.hull) out.push(x, h.x, h.y);
-    return new Float32Array(out);
-  }
-
-  /** Bucket pivot in world space. */
-  bucketPos(out: THREE.Vector3) {
-    if (!this.bucket) return out.set(0, -1e6, 0);
-    return this.bucket.getWorldPosition(out);
-  }
-
-  /** Would grain i, merged into the ground where it lies, raise the ground into the bucket? */
+  /** Would grain i, merged into the ground where it lies, raise the ground into a bucket? (after steelFrame) */
   private underSteel(i: number): boolean {
-    if (!this.steelOk) return false;
     const I = i * 3, gx = this.x[I], gz = this.x[I + 2];
-    if (!this.shape!.clip(this.steelA.set(gx, 0, gz).applyMatrix4(this.steelInv), this.steelB, this.steelSpan)) return false;
-    const h = this.terrain.heightAt(gx, gz);
-    return h + 0.15 > this.steelSpan[0] && h < this.steelSpan[1] + 0.02;
+    for (const bk of this.buckets) {
+      if (!bk.steelOk) continue;
+      if (!bk.shape.clip(bk.steelA.set(gx, 0, gz).applyMatrix4(bk.steelInv), bk.steelB, this.steelSpan)) continue;
+      const h = this.terrain.heightAt(gx, gz);
+      if (h + 0.15 > this.steelSpan[0] && h < this.steelSpan[1] + 0.02) return true;
+    }
+    return false;
   }
 
   // ---------------------------------------------------------------- spatial hash
@@ -643,10 +667,9 @@ export class GranularSim {
 
   // ---------------------------------------------------------------- stepping
 
-  /** Debug/tests: a settled load of `volume` m³ in the bucket (taken from nowhere). */
-  prefill(volume: number) {
-    const S = this.shape, B = this.bucket;
-    if (!S || !S.ok || !B) return;
+  prefill(bk: Bucket, volume: number) {
+    const S = bk.shape, B = bk.obj;
+    if (!S.ok) return;
     B.updateWorldMatrix(true, false);
     const sp = 2 * GRAIN_R * 1.02;
     const cand: { y: number; z: number; h: number }[] = [];
@@ -665,35 +688,37 @@ export class GranularSim {
         if (this.n >= MAX || added + GRAIN_VOL > volume + 1e-9) return;
         const p = this.t1.set(x, c.y, c.z).applyMatrix4(B.matrixWorld);
         const i = this.add(p.x, p.y, p.z, 0, 0, 0);
-        this.inB[i] = 1;
+        this.inB[i] = bk.id;
         added += GRAIN_VOL;
       }
     }
   }
 
-  /** Advance one physics step. The bucket has already moved to its new pose. */
+  /** Advance one physics step. Every machine has already moved its bucket to its new pose. */
   step(dt: number) {
-    const B = this.bucket;
-    if (B) {
-      B.updateWorldMatrix(true, false);
-      this.m1.copy(B.matrixWorld);
-      this.m1.decompose(this.pos1, this.q1, this.t1);
-      if (!this.started) { this.m0.copy(this.m1); this.pos0.copy(this.pos1); this.q0.copy(this.q1); this.started = true; }
+    for (const bk of this.buckets) {
+      bk.obj.updateWorldMatrix(true, false);
+      bk.m1.copy(bk.obj.matrixWorld);
+      bk.m1.decompose(bk.pos1, bk.q1, this.t1);
     }
     if (this.n > 0) {
       const h = dt / SUBSTEPS;
-      this.mkPrev.copy(this.m0);
+      for (const bk of this.buckets) bk.mkPrev.copy(bk.m0);
       for (let s = 1; s <= SUBSTEPS; s++) {
         const f = s / SUBSTEPS;
-        this.pk.lerpVectors(this.pos0, this.pos1, f);
-        this.qk.slerpQuaternions(this.q0, this.q1, f);
-        this.mk.compose(this.pk, this.qk, this.one);
+        for (const bk of this.buckets) {
+          this.pk.lerpVectors(bk.pos0, bk.pos1, f);
+          this.qk.slerpQuaternions(bk.q0, bk.q1, f);
+          bk.mk.compose(this.pk, this.qk, this.one);
+          bk.inv.copy(bk.mk).invert();
+          bk.centre.copy(bk.localCentre).applyMatrix4(bk.mk);
+        }
         this.substep(h);
-        this.mkPrev.copy(this.mk);
+        for (const bk of this.buckets) bk.mkPrev.copy(bk.mk);
       }
       this.settle(dt);
-    }
-    this.m0.copy(this.m1); this.pos0.copy(this.pos1); this.q0.copy(this.q1);
+    } else for (const bk of this.buckets) bk.load = 0;
+    for (const bk of this.buckets) { bk.m0.copy(bk.m1); bk.pos0.copy(bk.pos1); bk.q0.copy(bk.q1); }
   }
 
   private substep(h: number) {
@@ -707,10 +732,10 @@ export class GranularSim {
       x[k] += v[k] * h; x[k + 1] += v[k + 1] * h; x[k + 2] += v[k + 2] * h;
     }
     this.buildGrid();
-    this.inv.copy(this.mk).invert();
     for (let it = 0; it < ITERS; it++) {
       this.solveContacts();
-      if (this.shape?.ok) this.solveBucket();
+      this.shield.fill(0, 0, this.n);
+      for (const bk of this.buckets) if (bk.ok) this.solveBucket(bk);
       this.solveGround();
     }
     const ih = 1 / h;
@@ -759,17 +784,19 @@ export class GranularSim {
     }
   }
 
-  /** The bucket: shell (cross-section distance field), side plates and solid pockets, with friction against the moving steel. */
-  private solveBucket() {
-    const S = this.shape!;
+  /** A bucket: shell (cross-section distance field), side plates and solid pockets, with friction against the moving steel. */
+  private solveBucket(bk: Bucket) {
+    const S = bk.shape;
     const { x, p } = this;
     const R = GRAIN_R;
     const loc = this.t1, wPrev = this.t2, wNow = this.t3;
     const w = S.halfW + PLATE;
-    this.shield.fill(0, 0, this.n);
+    const c = bk.centre, r2 = bk.radius * bk.radius;
     for (let i = 0; i < this.n; i++) {
       const I = i * 3;
-      loc.set(x[I], x[I + 1], x[I + 2]).applyMatrix4(this.inv);
+      const ex = x[I] - c.x, ey = x[I + 1] - c.y, ez = x[I + 2] - c.z;
+      if (ex * ex + ey * ey + ez * ez > r2) continue;
+      loc.set(x[I], x[I + 1], x[I + 2]).applyMatrix4(bk.inv);
       const ax = Math.abs(loc.x - S.cx);
       if (ax < S.halfW && S.inHull(loc.y, loc.z)) this.shield[i] = 1;
       if (ax > w + R || loc.y < S.y0 - R || loc.y > S.y1 + R || loc.z < S.z0 - R || loc.z > S.z1 + R) continue;
@@ -809,10 +836,10 @@ export class GranularSim {
         }
       }
       if (pen <= 0) continue;
-      wNow.copy(loc).applyMatrix4(this.mk);
-      wPrev.copy(loc).applyMatrix4(this.mkPrev);
+      wNow.copy(loc).applyMatrix4(bk.mk);
+      wPrev.copy(loc).applyMatrix4(bk.mkPrev);
       x[I] = wNow.x; x[I + 1] = wNow.y; x[I + 2] = wNow.z;
-      const nn = this.t1.set(nx, ny, nz).transformDirection(this.mk);
+      const nn = this.t1.set(nx, ny, nz).transformDirection(bk.mk);
       let rx = (x[I] - p[I]) - (wNow.x - wPrev.x), ry = (x[I + 1] - p[I + 1]) - (wNow.y - wPrev.y), rz = (x[I + 2] - p[I + 2]) - (wNow.z - wPrev.z);
       const rn = rx * nn.x + ry * nn.y + rz * nn.z;
       rx -= rn * nn.x; ry -= rn * nn.y; rz -= rn * nn.z;
@@ -851,25 +878,27 @@ export class GranularSim {
     }
   }
 
-  /** Which grains are in the bucket; grains at rest on the ground merge back into it. */
+  /** Which grains are in which bucket; grains at rest on the ground merge back into it. */
   private settle(dt: number) {
-    const S = this.shape, T = this.terrain;
-    if (S?.ok) this.inv.copy(this.m1).invert();
-    this.steelFrame();
-    let inBucket = 0;
+    const T = this.terrain;
+    for (const bk of this.buckets) { bk.inv.copy(bk.m1).invert(); bk.steelFrame(); bk.load = 0; bk.centre.copy(bk.localCentre).applyMatrix4(bk.m1); }
     for (let i = this.n - 1; i >= 0; i--) {
       const I = i * 3;
       this.age[i] += dt;
       let near = false;
       this.inB[i] = 0;
-      if (S?.ok) {
-        const loc = this.t1.set(this.x[I], this.x[I + 1], this.x[I + 2]).applyMatrix4(this.inv);
+      for (const bk of this.buckets) {
+        const S = bk.shape;
+        if (!S.ok) continue;
+        const c = bk.centre;
+        if ((this.x[I] - c.x) ** 2 + (this.x[I + 1] - c.y) ** 2 + (this.x[I + 2] - c.z) ** 2 > bk.radius * bk.radius) continue;
+        const loc = this.t1.set(this.x[I], this.x[I + 1], this.x[I + 2]).applyMatrix4(bk.inv);
         const ax = Math.abs(loc.x - S.cx);
-        if (ax < S.halfW + 0.05) {
+        if (!this.inB[i] && ax < S.halfW + 0.05) {
           const bey = S.beyond(loc.y, loc.z);
-          if (S.inside(loc.y, loc.z) || (bey > 0 && bey < 0.35 && S.overCavity(loc.y, loc.z))) { this.inB[i] = 1; inBucket++; }
+          if (S.inside(loc.y, loc.z) || (bey > 0 && bey < 0.35 && S.overCavity(loc.y, loc.z))) { this.inB[i] = bk.id; bk.load += GRAIN_VOL; }
         }
-        near = ax < S.halfW + PLATE + 0.3 && loc.y > S.y0 - 0.3 && loc.y < S.y1 + 0.3 && loc.z > S.z0 - 0.3 && loc.z < S.z1 + 0.3;
+        if (ax < S.halfW + PLATE + 0.3 && loc.y > S.y0 - 0.3 && loc.y < S.y1 + 0.3 && loc.z > S.z0 - 0.3 && loc.z < S.z1 + 0.3) near = true;
       }
       const vx = this.v[I], vy = this.v[I + 1], vz = this.v[I + 2];
       const speed = Math.hypot(vx, vy, vz);
@@ -884,7 +913,6 @@ export class GranularSim {
         this.bake(i);
       }
     }
-    this.bucketLoad = inBucket * GRAIN_VOL;
   }
 
   /** Merge grain i into the ground where it lies (exact volume) and free it. */

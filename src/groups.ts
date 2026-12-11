@@ -5,6 +5,8 @@ const g = (member: number, filter: number) => ((member << 16) | filter) >>> 0;
 export const GROUPS = {
   vehicle: g(VEHICLE, TERRAIN | PARTICLE | PROP | VEHICLE),
   tool: g(TOOL, PARTICLE | PROP),
+  /** A wheel's tyre: meets boulders, logs and other machines; the ground is felt through a ray. */
+  tyre: g(VEHICLE, PROP | VEHICLE),
   /** Ray queries for track/tyre contact: hit ground and props, not dirt particles. */
   groundQuery: g(VEHICLE, TERRAIN | PROP),
 };

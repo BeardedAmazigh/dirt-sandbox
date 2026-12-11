@@ -5,3 +5,10 @@ excavator.glb
   Non-commercial use only. Placeholder for the prototype; must be replaced
   before any commercial release.
   Changes: parts regrouped and re-rigged for animation, rescaled.
+
+loader.glb
+  Derived from "bulldozers" by wzah520 (https://sketchfab.com/wzah520)
+  Source: https://sketchfab.com/3d-models/bulldozers-3ecef2b424674831bae97a48c03a5306
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: textures baked into blurred vertex colours (brand markings removed),
+  mesh simplified, regrouped into parts and rigged for animation, rescaled.

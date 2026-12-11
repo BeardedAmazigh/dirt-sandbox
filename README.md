@@ -2,7 +2,7 @@
 
 A browser earthmoving and farming sandbox: heavy machines, dirt that behaves like a material, and a world that remembers every change.
 
-Status: **Phase 0, feel prototype.** A 384 × 384 m valley, all of it diggable, and one excavator that can dig, carry and dump real material.
+Status: **Phase 0, feel prototype.** A 384 × 384 m valley, all of it diggable, and two machines, an excavator and a wheel loader, that dig, carry and dump real material.
 
 Research and full technical plan: [`docs/research.md`](docs/research.md)
 
@@ -16,6 +16,10 @@ npm run dev
 Open the printed URL (default http://localhost:5173). `npm run build` produces a static site in `dist/`.
 
 ## Controls
+
+**V** or **Tab** switches between the excavator and the wheel loader (gamepad: Back/View button). The machine you leave parks with its brakes on.
+
+Excavator:
 
 | Key | Action |
 |---|---|
@@ -32,6 +36,17 @@ Open the printed URL (default http://localhost:5173). `npm run build` produces a
 
 Gamepad (ISO layout): left stick = swing + stick, right stick = boom + bucket, RT/LT = drive, RB/LB = turn.
 
+Wheel loader:
+
+| Key | Action |
+|---|---|
+| W / S | drive forward / reverse (about 15 km/h top speed) |
+| A / D | steer (articulated frame, self-centring) |
+| I / K | lift arm up / down |
+| U / O | bucket curl / dump |
+
+The bucket keeps its angle to the ground while the arm moves (self-levelling), as on a real loader.
+
 ## What's in the prototype
 
 - **Map** (`src/mapgen.ts`): a 384 m valley ringed by mountains: rolling meadows, a rocky massif and a ridge, a quarry cliff by the start, and a river that runs down the valley at a steadily falling level. The river is shallow with shelving shores, so the excavator can ford it. Soil is deep in the meadows and thin on steep or high ground, where bare rock shows. Beyond the playable square a far-terrain ring of peaks (with snow) closes the horizon.
@@ -42,6 +57,7 @@ Gamepad (ISO layout): left stick = swing + stick, right stick = boom + bucket, R
 - **Soil grains** (`src/granular.ts`): all moving earth is simulated as ~14 cm grains (2.7 L each) with position-based dynamics: 2 substeps × 4 iterations, a spatial hash for grain–grain contacts, and static/kinetic Coulomb friction against other grains, the moving steel and the ground. The bucket's cavity comes from the model: its mesh is sliced, turned into a distance field, and the hollow is flood-filled from the mouth. Grains fill the cavity under gravity, heap over the rim, ride along by friction, and pour over the lip when the bucket tips. They land without bouncing. Once a grain has come to rest on the ground it merges back into the heightfield as loose fill, which then slumps to its angle of repose. Volume is conserved exactly, from the hole through the bucket to the dump pile.
 - **Trees** (`src/trees.ts`): pines, broadleaves and birches, three shapes each, about 3,700 in the playable area, with forests and clearings. Every tree has a trunk collider. Drive into one, swing the bucket into it or hit it with a falling boulder and it breaks at the base and falls as a physics log with a crown, which can then be pushed around. Trees between the camera and the machine are hidden.
 - **Rocks and boulders** (`src/scenery.ts`): about 190 loose boulders (quarry rubble, scree, river stones) that roll and can be shoved with the bucket, plus bedded rock outcrops that can't be moved.
+- **Wheel loader** (`src/loader.ts`, `src/loaderModel.ts`): a 19 t articulated loader. One rigid body carries the rear frame; the front frame, its tyres and the lift arm swing about the centre hinge. Each tyre is a spring-damper ray contact; the rear axle oscillates, so its two tyres share their load. Each wheel has its own hydrostatic drive, with speeds set by the turning circle, and the same soil shear grip as the excavator's tracks. The Z-bar linkage (lift arm, bellcrank, tilt link and rams) is solved from its real pin positions each frame. The bucket uses the same grain simulation as the excavator's: drive it into a pile and it fills, curl and lift to carry, dump to tip. Pressing the bucket into firm ground lifts the front axle; the tipping moment of the arm is capped, so the loader never flips forward.
 - **Look** (`src/render.ts`, `src/scenery.ts`): ink-outline post-process on trees, rocks and machines; faceted pines; instanced grass that disappears where the ground is disturbed; chunky clods on dirt; procedural ground detail and concavity shading.
 
 Stack: TypeScript, Vite, three.js (WebGL2), Rapier (WASM).
@@ -53,7 +69,9 @@ src/
   main.ts       bootstrap, fixed 60 Hz physics loop, camera
   terrain.ts    layered heightfield, cutting, deposit, relaxation, mesh + collider
   excavator.ts  machine: tracks, joints, cutting forces, visuals
-  granular.ts   soil grains (PBD), the bucket as a collider, digging
+  loader.ts     wheel loader: tyres, articulated steering, Z-bar arm, digging
+  loaderModel.ts  loads and rigs the wheel loader model
+  granular.ts   soil grains (PBD, up to 1800), buckets as colliders, digging
   dirt.ts       static clods on disturbed ground
   mapgen.ts     landform: mountains, river, quarry, soil depth
   trees.ts      forest: instanced trees, colliders, felling
@@ -63,6 +81,7 @@ src/
   hud.ts        HTML overlay
   audio.ts      synthesized engine and hydraulics
   groups.ts     physics collision groups
+tools/prep-loader.mjs  converts the source loader model into public/models/loader.glb
 docs/research.md  research and technical plan
 ```
 
@@ -74,9 +93,14 @@ docs/research.md  research and technical plan
   It is rigged at load time in `src/excavatorModel.ts`; the game falls back to the procedural
   excavator if the file is missing. `tools/inspect.html` is a dev page for inspecting the model's meshes.
 
+- Wheel loader model: derived from ["bulldozers"](https://sketchfab.com/3d-models/bulldozers-3ecef2b424674831bae97a48c03a5306)
+  by [wzah520](https://sketchfab.com/wzah520) on Sketchfab, licensed **CC BY 4.0** (credit required).
+  `tools/prep-loader.mjs` bakes its textures into blurred vertex colours (no brand markings remain),
+  simplifies it to about 98k triangles, and splits it into rigged parts.
+
 ## Next up (see roadmap in docs)
 
 1. Physics in a Web Worker; WebGPU compute for terrain relaxation.
-2. Dump truck and wheel loader (load mass carried in the bed).
+2. Dump truck (load mass carried in the bed).
 3. Moisture, rain and water flow (the river is still a fixed surface).
 4. Farming layer on the same soil grids.

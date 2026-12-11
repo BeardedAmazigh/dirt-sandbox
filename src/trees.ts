@@ -213,7 +213,7 @@ export class Forest {
   private lodAt = new THREE.Vector3(1e9, 0, 0);
   private lodTimer = 0;
   private falling: Tree[] = [];
-  private prevBucket = new THREE.Vector3();
+  private prevBucket = new Map<TreeHitters, THREE.Vector3>();
   private bucketVel = new THREE.Vector3();
   private fixedBody: RAPIER.RigidBody;
   knocked = 0;
@@ -393,10 +393,17 @@ export class Forest {
   }
 
   /** Per physics step: knock over trees the machine pushes into. */
-  step(dt: number, h: TreeHitters) {
+  /** Knock down trees the machines hit. */
+  step(dt: number, hitters: TreeHitters[]) {
+    for (const h of hitters) this.stepOne(dt, h);
+  }
+
+  private stepOne(dt: number, h: TreeHitters) {
     const bp = h.bucketPos(this.v);
-    this.bucketVel.copy(bp).sub(this.prevBucket).divideScalar(Math.max(dt, 1e-4));
-    this.prevBucket.copy(bp);
+    let prev = this.prevBucket.get(h);
+    if (!prev) { prev = bp.clone(); this.prevBucket.set(h, prev); }
+    this.bucketVel.copy(bp).sub(prev).divideScalar(Math.max(dt, 1e-4));
+    prev.copy(bp);
     const mp = h.body.translation(), mv = h.body.linvel();
     const machineMoving = Math.hypot(mv.x, mv.z) > 0.2 || Math.abs(h.swingSpeed) > 0.12;
     const cx = Math.floor((mp.x + 1000) / CELLW), cz = Math.floor((mp.z + 1000) / CELLW);

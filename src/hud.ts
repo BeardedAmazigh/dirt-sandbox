@@ -1,4 +1,23 @@
-import type { Excavator } from './excavator';
+/** What the panel shows about the machine being driven. */
+export interface HudMachine {
+  name: string; model: string; travelLabel: string;
+  speed: number; load: number; bucketCapacity: number; moved: number;
+}
+
+const HELP: Record<string, string> = {
+  EXCAVATOR: `
+          <kbd>W</kbd><kbd>S</kbd><span>drive</span>
+          <kbd>A</kbd><kbd>D</kbd><span>turn</span>
+          <kbd>Q</kbd><kbd>E</kbd><span>swing house</span>
+          <kbd>I</kbd><kbd>K</kbd><span>boom up / down</span>
+          <kbd>J</kbd><kbd>L</kbd><span>stick in / out</span>
+          <kbd>U</kbd><kbd>O</kbd><span>bucket curl / dump</span>`,
+  'WHEEL LOADER': `
+          <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse</span>
+          <kbd>A</kbd><kbd>D</kbd><span>steer</span>
+          <kbd>I</kbd><kbd>K</kbd><span>lift arm up / down</span>
+          <kbd>U</kbd><kbd>O</kbd><span>bucket curl / dump</span>`,
+};
 
 /** HTML overlay: machine panel, stats and key help. */
 export class Hud {
@@ -9,45 +28,52 @@ export class Hud {
   private moved: HTMLElement;
   private stats: HTMLElement;
   private help: HTMLElement;
+  private title: HTMLElement;
+  private travel: HTMLElement;
+  private keys: HTMLElement;
+  private shown = '';
 
   constructor() {
     this.el = document.createElement('div');
     this.el.className = 'hud';
     this.el.innerHTML = `
       <div class="panel machine">
-        <div class="title">EXCAVATOR <span class="model">EX-22</span></div>
-        <div class="row"><span class="label">TRACKS</span><span class="big" data-k="speed">0.0</span><span class="unit">km/h</span></div>
+        <div class="title" data-k="title"></div>
+        <div class="row"><span class="label" data-k="travel">TRACKS</span><span class="big" data-k="speed">0.0</span><span class="unit">km/h</span></div>
         <div class="row"><span class="label">BUCKET</span>
           <span class="bar"><span data-k="loadBar"></span></span><span class="unit" data-k="loadText">0.00 m³</span></div>
         <div class="row"><span class="label">MOVED</span><span data-k="moved">0.0</span><span class="unit">m³</span></div>
         <div class="hint"><kbd>H</kbd> controls</div>
       </div>
       <div class="stats" data-k="stats"></div>
-      <div class="credit">Excavator model: “Excavator 1” by ✮Unforgettable Name✮ (Sketchfab), CC BY-NC 4.0</div>
+      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0</div>
       <div class="panel help" data-k="help">
         <div class="title">CONTROLS</div>
+        <div class="grid" data-k="keys"></div>
         <div class="grid">
-          <kbd>W</kbd><kbd>S</kbd><span>drive</span>
-          <kbd>A</kbd><kbd>D</kbd><span>turn</span>
-          <kbd>Q</kbd><kbd>E</kbd><span>swing house</span>
-          <kbd>I</kbd><kbd>K</kbd><span>boom up / down</span>
-          <kbd>J</kbd><kbd>L</kbd><span>stick in / out</span>
-          <kbd>U</kbd><kbd>O</kbd><span>bucket curl / dump</span>
+          <kbd>V</kbd><span></span><span>switch machine</span>
           <kbd>R</kbd><span></span><span>reset machine</span>
           <kbd>M</kbd><span></span><span>mute</span>
           <span class="mouse">drag</span><span></span><span>orbit camera · wheel zoom</span>
         </div>
-        <div class="foot">Gamepad: ISO layout · RT/LT drive · RB/LB turn</div>
+        <div class="foot">Gamepad: ISO layout · RT/LT drive · RB/LB turn · View: switch machine</div>
       </div>`;
     document.body.appendChild(this.el);
     const q = (k: string) => this.el.querySelector(`[data-k="${k}"]`) as HTMLElement;
     this.speed = q('speed'); this.loadBar = q('loadBar'); this.loadText = q('loadText');
     this.moved = q('moved'); this.stats = q('stats'); this.help = q('help');
+    this.title = q('title'); this.travel = q('travel'); this.keys = q('keys');
   }
 
   toggleHelp() { this.help.classList.toggle('hidden'); }
 
-  update(ex: Excavator, particles: number, fps: number, muted: boolean) {
+  update(ex: HudMachine, particles: number, fps: number, muted: boolean) {
+    if (this.shown !== ex.name) {
+      this.shown = ex.name;
+      this.title.innerHTML = `${ex.name} <span class="model">${ex.model}</span>`;
+      this.travel.textContent = ex.travelLabel;
+      this.keys.innerHTML = HELP[ex.name] ?? '';
+    }
     this.speed.textContent = (ex.speed * 3.6).toFixed(1);
     const frac = ex.load / ex.bucketCapacity;
     this.loadBar.style.width = `${Math.round(frac * 100)}%`;

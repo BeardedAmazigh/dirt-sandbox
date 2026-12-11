@@ -11,6 +11,11 @@ import { Input } from './input';
 import { Hud } from './hud';
 import { EngineAudio } from './audio';
 import { loadExcavatorRig, ExcavatorRig } from './excavatorModel';
+import { loadLoaderRig } from './loaderModel';
+import { WheelLoader } from './loader';
+import type { TreeHitters } from './trees';
+
+type Machine = Excavator | WheelLoader;
 
 const PHYSICS_DT = 1 / 60;
 const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
@@ -62,6 +67,15 @@ async function main() {
     console.warn('Excavator model failed to load; using the built-in one.', e);
   }
   const excavator = new Excavator(scene, world, terrain, grains, 4, 6, Math.PI * 0.85, rig);
+  let loader: WheelLoader | null = null;
+  try {
+    const lrig = await loadLoaderRig(`${import.meta.env.VITE_LOADER_URL || `${import.meta.env.BASE_URL}models/loader.glb`}`);
+    loader = new WheelLoader(scene, world, terrain, grains, lrig, -7, 13, -Math.PI * 0.25);
+  } catch (e) {
+    console.warn('Wheel loader model failed to load; the loader is not available.', e);
+  }
+  const machines: Machine[] = loader ? [excavator, loader] : [excavator];
+  let active: Machine = excavator;
 
   const input = new Input(renderer.gl.domElement);
   const hud = new Hud();
@@ -84,42 +98,49 @@ async function main() {
   let fpsSmooth = 60;
   const totalAtStart = terrain.totalMaterial();
   const ctl: ExcavatorInput = { throttle: 0, steer: 0, swing: 0, boom: 0, stick: 0, bucket: 0 };
+  const idle: ExcavatorInput = { throttle: 0, steer: 0, swing: 0, boom: 0, stick: 0, bucket: 0 };
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, terrain, grains, boulders, forest, ctl, world, cam, renderer,
+    excavator, loader, machines, terrain, grains, boulders, forest, ctl, world, cam, renderer,
+    get active() { return active; },
+    setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
     stepFixed: (n: number) => { for (let i = 0; i < n; i++) physicsStep(); },
     materialDrift: () => terrain.totalMaterial() + grains.volume - totalAtStart,
   };
   const game = (window as unknown as { __game: { overrideInput: null | Partial<ExcavatorInput> } }).__game;
 
-  const treeHitters = {
-    bucketTouches: (x: number, z: number, r: number, y0: number, y1: number) => grains.bucketTouches(x, z, r, y0, y1),
-    bucketPos: (out: THREE.Vector3) => grains.bucketPos(out),
-    body: excavator.body,
-    get swingSpeed() { return excavator.swing.vel; },
-  };
+  const treeHitters: TreeHitters[] = machines.map((m) => ({
+    bucketTouches: (x: number, z: number, r: number, y0: number, y1: number) => m.bucketH.touches(x, z, r, y0, y1),
+    bucketPos: (out: THREE.Vector3) => m.bucketH.pos(out),
+    body: m.body,
+    get swingSpeed() { return m.swingSpeed; },
+  }));
 
   function physicsStep() {
     input.read(ctl);
     if (game.overrideInput) Object.assign(ctl, game.overrideInput);
     if (input.consume('reset')) resetMachine();
-    excavator.step(PHYSICS_DT, ctl);
+    if (input.consume('switch') && machines.length > 1) active = machines[(machines.indexOf(active) + 1) % machines.length];
+    for (const m of machines) m.step(PHYSICS_DT, m === active ? ctl : idle);
+    // The earth in motion: grains in and around the buckets, under gravity and friction.
+    grains.step(PHYSICS_DT);
     world.step();
     forest.step(PHYSICS_DT, treeHitters);
     terrain.relax(4);
   }
 
   function resetMachine() {
-    const t = excavator.body.translation();
+    const m = active;
+    const t = m.body.translation();
     const y = terrain.heightAt(t.x, t.z) + 1.5;
-    const yaw = new THREE.Euler().setFromQuaternion(excavator.root.quaternion, 'YXZ').y;
-    excavator.body.setTranslation({ x: t.x, y, z: t.z }, true);
-    excavator.body.setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), true);
-    excavator.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
-    excavator.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
-    excavator.resetContacts();
+    const yaw = new THREE.Euler().setFromQuaternion(m.root.quaternion, 'YXZ').y;
+    m.body.setTranslation({ x: t.x, y, z: t.z }, true);
+    m.body.setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), true);
+    m.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    m.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    m.resetContacts();
   }
 
   function frame(now: number) {
@@ -142,14 +163,14 @@ async function main() {
     river.update(dt);
     boulders.sync();
     grains.sync(dt);
-    excavator.updateVisual();
+    for (const m of machines) m.updateVisual();
 
     // Camera
     const o = input.orbit();
     cam.yaw -= o.dx * 0.005;
     cam.pitch = THREE.MathUtils.clamp(cam.pitch + o.dy * 0.004, 0.05, 1.35);
     cam.dist = THREE.MathUtils.clamp(cam.dist * Math.pow(1.0015, o.wheel), 5, 70);
-    const tgt = (cam as { focus?: THREE.Vector3 }).focus?.clone() ?? excavator.root.position.clone().add(new THREE.Vector3(0, 2.2, 0));
+    const tgt = (cam as { focus?: THREE.Vector3 }).focus?.clone() ?? active.root.position.clone().add(new THREE.Vector3(0, 2.2, 0));
     cam.target.lerp(tgt, 1 - Math.exp(-dt * 6));
     const off = new THREE.Vector3(
       Math.sin(cam.yaw) * Math.cos(cam.pitch), Math.sin(cam.pitch), Math.cos(cam.yaw) * Math.cos(cam.pitch),
@@ -165,10 +186,10 @@ async function main() {
     sun.target.position.copy(cam.target);
     sun.position.copy(cam.target).add(SUN_OFFSET);
 
-    audio.update(excavator, ctl);
+    audio.update(active, ctl);
     if (input.consume('mute')) audio.toggleMute();
     if (input.consume('help')) hud.toggleHelp();
-    hud.update(excavator, grains.count, fpsSmooth, audio.muted);
+    hud.update(active, grains.count, fpsSmooth, audio.muted);
 
     renderer.render(scene, camera);
     requestAnimationFrame(frame);
