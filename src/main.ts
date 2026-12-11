@@ -48,7 +48,7 @@ async function main() {
 
   let rig: ExcavatorRig | null = null;
   try {
-    rig = await loadExcavatorRig(`${import.meta.env.BASE_URL}models/excavator.glb`);
+    rig = await loadExcavatorRig(import.meta.env.VITE_MODEL_URL || `${import.meta.env.BASE_URL}models/excavator.glb`);
   } catch (e) {
     console.warn('Excavator model failed to load; using the built-in one.', e);
   }
