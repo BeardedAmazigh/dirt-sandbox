@@ -164,6 +164,8 @@ export class WheelLoader {
   }
 
   get load() { return this.bucketH.load; }
+  /** Every tool the grains and trees see. */
+  get tools() { return [this.bucketH]; }
   get bucketCapacity() { return this.bucketH.volume || 3; }
   get speed() { const v = this.body.linvel(); return Math.hypot(v.x, v.z); }
   /** For the shared audio: no track clank. */

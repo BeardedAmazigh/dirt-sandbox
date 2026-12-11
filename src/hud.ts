@@ -1,6 +1,6 @@
 /** What the panel shows about the machine being driven. */
 export interface HudMachine {
-  name: string; model: string; travelLabel: string;
+  name: string; model: string; travelLabel: string; loadLabel?: string;
   speed: number; load: number; bucketCapacity: number; moved: number;
 }
 
@@ -17,6 +17,15 @@ const HELP: Record<string, string> = {
           <kbd>A</kbd><kbd>D</kbd><span>steer</span>
           <kbd>I</kbd><kbd>K</kbd><span>lift arm up / down</span>
           <kbd>U</kbd><kbd>O</kbd><span>bucket curl / dump</span>`,
+  'MOTOR GRADER': `
+          <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse</span>
+          <kbd>A</kbd><kbd>D</kbd><span>steer</span>
+          <kbd>I</kbd><kbd>K</kbd><span>blade up / down</span>
+          <kbd>U</kbd><kbd>O</kbd><span>bank blade (left / right end up)</span>
+          <kbd>J</kbd><kbd>L</kbd><span>turn the circle (blade angle)</span>
+          <kbd>Q</kbd><kbd>E</kbd><span>side-shift blade left / right</span>
+          <kbd>T</kbd><kbd>G</kbd><span>front blade up / down</span>
+          <kbd>B</kbd><kbd>N</kbd><span>ripper up / down</span>`,
 };
 
 /** HTML overlay: machine panel, stats and key help. */
@@ -31,6 +40,7 @@ export class Hud {
   private title: HTMLElement;
   private travel: HTMLElement;
   private keys: HTMLElement;
+  private loadLabel: HTMLElement;
   private shown = '';
 
   constructor() {
@@ -40,13 +50,13 @@ export class Hud {
       <div class="panel machine">
         <div class="title" data-k="title"></div>
         <div class="row"><span class="label" data-k="travel">TRACKS</span><span class="big" data-k="speed">0.0</span><span class="unit">km/h</span></div>
-        <div class="row"><span class="label">BUCKET</span>
+        <div class="row"><span class="label" data-k="loadLabel">BUCKET</span>
           <span class="bar"><span data-k="loadBar"></span></span><span class="unit" data-k="loadText">0.00 m³</span></div>
         <div class="row"><span class="label">MOVED</span><span data-k="moved">0.0</span><span class="unit">m³</span></div>
         <div class="hint"><kbd>H</kbd> controls</div>
       </div>
       <div class="stats" data-k="stats"></div>
-      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0</div>
+      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0</div>
       <div class="panel help" data-k="help">
         <div class="title">CONTROLS</div>
         <div class="grid" data-k="keys"></div>
@@ -62,7 +72,7 @@ export class Hud {
     const q = (k: string) => this.el.querySelector(`[data-k="${k}"]`) as HTMLElement;
     this.speed = q('speed'); this.loadBar = q('loadBar'); this.loadText = q('loadText');
     this.moved = q('moved'); this.stats = q('stats'); this.help = q('help');
-    this.title = q('title'); this.travel = q('travel'); this.keys = q('keys');
+    this.title = q('title'); this.travel = q('travel'); this.keys = q('keys'); this.loadLabel = q('loadLabel');
   }
 
   toggleHelp() { this.help.classList.toggle('hidden'); }
@@ -72,6 +82,7 @@ export class Hud {
       this.shown = ex.name;
       this.title.innerHTML = `${ex.name} <span class="model">${ex.model}</span>`;
       this.travel.textContent = ex.travelLabel;
+      this.loadLabel.textContent = ex.loadLabel ?? 'BUCKET';
       this.keys.innerHTML = HELP[ex.name] ?? '';
     }
     this.speed.textContent = (ex.speed * 3.6).toFixed(1);

@@ -308,6 +308,23 @@ export class Terrain {
     }
   }
 
+  /**
+   * Rip the native soil at (x, z) down to `floorY` (a ripper shank): it becomes loose, so a
+   * blade or bucket moves it far more easily. The surface does not change height. Returns the
+   * native volume loosened (m³).
+   */
+  loosen(x: number, z: number, floorY: number): number {
+    const ix = Math.round(this.toGrid(x)), iz = Math.round(this.toGrid(z));
+    if (ix < 1 || iz < 1 || ix > N - 1 || iz > N - 1) return 0;
+    const i = iz * V + ix;
+    const m = Math.min(this.soil[i], this.rock[i] + this.soil[i] - floorY);
+    if (m <= 0.005) return 0;
+    this.soil[i] -= m; this.loose[i] += m;
+    this.disturb(ix, iz, 255, 120);
+    this.markDirty(ix, iz);
+    return m * CELL * CELL;
+  }
+
   /** Mark ground under a track/tyre as driven on (grass torn up, slight rut). */
   trample(x: number, z: number) {
     const ix = Math.round(this.toGrid(x)), iz = Math.round(this.toGrid(z));

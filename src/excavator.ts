@@ -15,6 +15,8 @@ export interface ExcavatorInput {
   boom: number; // -1..1 (+ = raise)
   stick: number; // -1..1 (+ = out)
   bucket: number; // -1..1 (+ = open / dump)
+  aux1?: number; // -1..1 front tool (grader push blade, + = raise)
+  aux2?: number; // -1..1 rear tool (grader ripper, + = raise)
 }
 
 interface Joint { angle: number; vel: number; min: number; max: number; speed: number; accel: number; }
@@ -86,6 +88,8 @@ export class Excavator {
   readonly bucketH: Bucket;
   /** m³ in the bucket (as of the last grain step). */
   get load() { return this.bucketH.load; }
+  /** Every tool the grains and trees see. */
+  get tools() { return [this.bucketH]; }
   moved = 0; // total m³ dug
   cutting = false;
   private cutResist = 1;

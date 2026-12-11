@@ -12,3 +12,11 @@ loader.glb
   License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
   Changes: textures baked into blurred vertex colours (brand markings removed),
   mesh simplified, regrouped into parts and rigged for animation, rescaled.
+
+grader.glb
+  Derived from "Caterpillar 140H Motor Grader" by Stanz (https://sketchfab.com/arxwizard)
+  Source: https://sketchfab.com/3d-models/caterpillar-140h-motor-grader-9ae93444540648c981dc4bc500c691e5
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: textures baked into blurred, brightened vertex colours (brand markings and model
+  numbers removed), small parts and tool hoses dropped, mesh simplified, regrouped into parts
+  and rigged for animation, rescaled.

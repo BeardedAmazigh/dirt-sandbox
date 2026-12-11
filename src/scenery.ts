@@ -276,7 +276,7 @@ export class Bushes {
       for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) * 0.75);
       const a = (b / 5) * Math.PI * 2;
       g.translate(Math.cos(a) * 0.4 * (b ? 1 : 0), 0.35 + r() * 0.15, Math.sin(a) * 0.4 * (b ? 1 : 0));
-      const ni = g.toNonIndexed(); ni.computeVertexNormals();
+      const ni = g.index ? g.toNonIndexed() : g; ni.computeVertexNormals();
       const n = ni.getAttribute('normal') as THREE.BufferAttribute;
       const cols = new Float32Array(n.count * 3), c = new THREE.Color();
       for (let i = 0; i < n.count; i++) { c.copy(dark).lerp(light, 0.4 + n.getY(i) * 0.45); cols.set([c.r, c.g, c.b], i * 3); }

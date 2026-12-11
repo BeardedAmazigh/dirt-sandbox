@@ -48,10 +48,13 @@ export class BucketShape {
   chordD = 0; // opening line: dot(p, chordN) = chordD
   mouthEdge = 0; // index of the hull edge that spans the mouth
   ok = false;
+  /** A blade, not a bucket: no side plates, so earth in front of it spills off the ends. */
+  open = false;
   // bounds in bucket space
   y0 = 0; y1 = 0; z0 = 0; z1 = 0;
 
-  constructor(bucket: THREE.Object3D) {
+  constructor(bucket: THREE.Object3D, open = false) {
+    this.open = open;
     bucket.updateWorldMatrix(true, true);
     const inv = bucket.matrixWorld.clone().invert();
     const tris: THREE.Vector3[] = [];
@@ -71,7 +74,7 @@ export class BucketShape {
       }
     });
     this.cx = (x0 + x1) / 2;
-    this.halfW = (x1 - x0) / 2 - PLATE; // inside the side plates
+    this.halfW = (x1 - x0) / 2 - (open ? 0 : PLATE); // inside the side plates
     // Cross-sections of the shell at a few stations across the bucket (not at the side plates).
     const segs: number[] = []; // y0, z0, y1, z1
     for (const f of [-0.3, -0.1, 0.1, 0.3]) {
@@ -328,6 +331,8 @@ export class Bucket {
   readonly shape: BucketShape;
   /** Volume in the bucket (m³), from the last step. */
   load = 0;
+  /** Loose earth moving with the bucket or blade (shoved ahead of it), m³, from the last step. */
+  dragged = 0;
   /** Index + 1 of this bucket in the sim (grains in it carry this in inB). */
   readonly id: number;
   // pose at the start and end of the step, and per substep
@@ -342,9 +347,9 @@ export class Bucket {
   // snapshot for underSteel() / touches()
   steelInv = new THREE.Matrix4(); steelB = new THREE.Vector3(); steelA = new THREE.Vector3(); steelOk = false;
 
-  constructor(readonly obj: THREE.Object3D, id: number, private sim: GranularSim) {
+  constructor(readonly obj: THREE.Object3D, id: number, private sim: GranularSim, open = false) {
     this.id = id;
-    this.shape = new BucketShape(obj);
+    this.shape = new BucketShape(obj, open);
     obj.updateWorldMatrix(true, false);
     this.m0.copy(obj.matrixWorld); this.m0.decompose(this.pos0, this.q0, new THREE.Vector3());
     this.m1.copy(this.m0); this.pos1.copy(this.pos0); this.q1.copy(this.q0);
@@ -439,8 +444,8 @@ export class GranularSim {
   get volume() { return this.n * GRAIN_VOL + this.carry; }
 
   /** Register a machine's bucket (the object whose children are its steel). */
-  attachBucket(obj: THREE.Object3D): Bucket {
-    const b = new Bucket(obj, this.buckets.length + 1, this);
+  attachBucket(obj: THREE.Object3D, opts: { open?: boolean } = {}): Bucket {
+    const b = new Bucket(obj, this.buckets.length + 1, this, !!opts.open);
     this.buckets.push(b);
     return b;
   }
@@ -820,7 +825,7 @@ export class GranularSim {
       const inProf = S.inside(loc.y, loc.z);
       const inHull = S.inHull(loc.y, loc.z);
       // Side plates (within the outline): grains inside stay in, grains outside stay out.
-      if (inHull && ax > S.halfW - R && ax < w + R) {
+      if (!S.open && inHull && ax > S.halfW - R && ax < w + R) {
         const sgn = Math.sign(loc.x - S.cx) || 1;
         const insideSide = ax < S.halfW + PLATE * 0.5;
         const target = insideSide ? S.halfW - R : w + R;
@@ -881,7 +886,7 @@ export class GranularSim {
   /** Which grains are in which bucket; grains at rest on the ground merge back into it. */
   private settle(dt: number) {
     const T = this.terrain;
-    for (const bk of this.buckets) { bk.inv.copy(bk.m1).invert(); bk.steelFrame(); bk.load = 0; bk.centre.copy(bk.localCentre).applyMatrix4(bk.m1); }
+    for (const bk of this.buckets) { bk.inv.copy(bk.m1).invert(); bk.steelFrame(); bk.load = 0; bk.dragged = 0; bk.centre.copy(bk.localCentre).applyMatrix4(bk.m1); }
     for (let i = this.n - 1; i >= 0; i--) {
       const I = i * 3;
       this.age[i] += dt;
@@ -891,7 +896,10 @@ export class GranularSim {
         const S = bk.shape;
         if (!S.ok) continue;
         const c = bk.centre;
-        if ((this.x[I] - c.x) ** 2 + (this.x[I + 1] - c.y) ** 2 + (this.x[I + 2] - c.z) ** 2 > bk.radius * bk.radius) continue;
+        const d2 = (this.x[I] - c.x) ** 2 + (this.x[I + 1] - c.y) ** 2 + (this.x[I + 2] - c.z) ** 2;
+        // Earth on the move round a bucket or blade is being shoved by it.
+        if (d2 < (bk.radius + 0.8) ** 2 && this.v[I] ** 2 + this.v[I + 2] ** 2 > 0.09) bk.dragged += GRAIN_VOL;
+        if (d2 > bk.radius * bk.radius) continue;
         const loc = this.t1.set(this.x[I], this.x[I + 1], this.x[I + 2]).applyMatrix4(bk.inv);
         const ax = Math.abs(loc.x - S.cx);
         if (!this.inB[i] && ax < S.halfW + 0.05) {

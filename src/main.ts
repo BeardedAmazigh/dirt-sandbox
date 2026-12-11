@@ -13,9 +13,11 @@ import { EngineAudio } from './audio';
 import { loadExcavatorRig, ExcavatorRig } from './excavatorModel';
 import { loadLoaderRig } from './loaderModel';
 import { WheelLoader } from './loader';
+import { loadGraderRig } from './graderModel';
+import { MotorGrader } from './grader';
 import type { TreeHitters } from './trees';
 
-type Machine = Excavator | WheelLoader;
+type Machine = Excavator | WheelLoader | MotorGrader;
 
 const PHYSICS_DT = 1 / 60;
 const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
@@ -74,7 +76,14 @@ async function main() {
   } catch (e) {
     console.warn('Wheel loader model failed to load; the loader is not available.', e);
   }
-  const machines: Machine[] = loader ? [excavator, loader] : [excavator];
+  let grader: MotorGrader | null = null;
+  try {
+    const grig = await loadGraderRig(`${import.meta.env.VITE_GRADER_URL || `${import.meta.env.BASE_URL}models/grader.glb`}`);
+    grader = new MotorGrader(scene, world, terrain, grains, grig, -16, 2, -Math.PI * 0.5);
+  } catch (e) {
+    console.warn('Motor grader model failed to load; the grader is not available.', e);
+  }
+  const machines: Machine[] = [excavator, loader, grader].filter((m): m is Machine => !!m);
   let active: Machine = excavator;
 
   const input = new Input(renderer.gl.domElement);
@@ -97,12 +106,12 @@ async function main() {
   let last = performance.now();
   let fpsSmooth = 60;
   const totalAtStart = terrain.totalMaterial();
-  const ctl: ExcavatorInput = { throttle: 0, steer: 0, swing: 0, boom: 0, stick: 0, bucket: 0 };
-  const idle: ExcavatorInput = { throttle: 0, steer: 0, swing: 0, boom: 0, stick: 0, bucket: 0 };
+  const ctl: ExcavatorInput = { throttle: 0, steer: 0, swing: 0, boom: 0, stick: 0, bucket: 0, aux1: 0, aux2: 0 };
+  const idle: ExcavatorInput = { throttle: 0, steer: 0, swing: 0, boom: 0, stick: 0, bucket: 0, aux1: 0, aux2: 0 };
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, machines, terrain, grains, boulders, forest, ctl, world, cam, renderer,
+    excavator, loader, grader, machines, terrain, grains, boulders, forest, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -111,12 +120,12 @@ async function main() {
   };
   const game = (window as unknown as { __game: { overrideInput: null | Partial<ExcavatorInput> } }).__game;
 
-  const treeHitters: TreeHitters[] = machines.map((m) => ({
-    bucketTouches: (x: number, z: number, r: number, y0: number, y1: number) => m.bucketH.touches(x, z, r, y0, y1),
-    bucketPos: (out: THREE.Vector3) => m.bucketH.pos(out),
+  const treeHitters: TreeHitters[] = machines.flatMap((m) => m.tools.map((tool) => ({
+    bucketTouches: (x: number, z: number, r: number, y0: number, y1: number) => tool.touches(x, z, r, y0, y1),
+    bucketPos: (out: THREE.Vector3) => tool.pos(out),
     body: m.body,
     get swingSpeed() { return m.swingSpeed; },
-  }));
+  })));
 
   function physicsStep() {
     input.read(ctl);

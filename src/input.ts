@@ -44,6 +44,8 @@ export class Input {
     out.boom = this.axis('KeyK', 'KeyI');
     out.stick = this.axis('KeyJ', 'KeyL');
     out.bucket = this.axis('KeyU', 'KeyO');
+    out.aux1 = this.axis('KeyG', 'KeyT');
+    out.aux2 = this.axis('KeyN', 'KeyB');
 
     const pad = navigator.getGamepads?.().find((p) => p && p.connected);
     if (pad) {
@@ -58,6 +60,11 @@ export class Input {
       if (rt || lt) out.throttle = rt - lt;
       const rb = pad.buttons[5]?.pressed ? 1 : 0, lb = pad.buttons[4]?.pressed ? 1 : 0;
       if (rb || lb) out.steer = rb - lb;
+      // D-pad: up/down = front tool (push blade), left/right = rear tool (ripper).
+      const du = pad.buttons[12]?.pressed ? 1 : 0, dd = pad.buttons[13]?.pressed ? 1 : 0;
+      if (du || dd) out.aux1 = du - dd;
+      const dl = pad.buttons[14]?.pressed ? 1 : 0, dr = pad.buttons[15]?.pressed ? 1 : 0;
+      if (dl || dr) out.aux2 = dl - dr;
       if (pad.buttons[3]?.pressed) this.pressed.add('reset');
       // View/back button: next machine (on press, not while held).
       const sw = !!pad.buttons[8]?.pressed;
