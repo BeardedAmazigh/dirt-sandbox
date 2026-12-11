@@ -36,16 +36,16 @@ const TYRE = {
   rayUp: 0.25, rayExtra: 0.4,
 };
 const DRIVE = {
-  maxSpeed: 16, // m/s (≈ 58 km/h)
-  maxReverse: 4,
-  ramp: 2.2, // m/s² commanded speed ramp
+  maxSpeed: 11, // m/s (≈ 40 km/h)
+  maxReverse: 2.5,
+  ramp: 0.9, // m/s² commanded speed ramp
   force: 125000, // N, total tractive force at a crawl (four tandem wheels)
-  power: 170000, // W at the wheels
-  brake: 230000, // N, total brake force (all wheels)
+  power: 120000, // W at the wheels
+  brake: 85000, // N, total brake force (all wheels): ~0.7 g empty, ~0.3 g loaded
   stiffness: 300000, hold: 200000, wheelMass: 450, roll: 0.015,
 };
 /** Steering: lock at a crawl, eased off with speed (a truck is not steered to full lock at 50 km/h). */
-const STEER = { max: 36 * DEG, fast: 9 * DEG, speed: 30 * DEG, accel: 120 * DEG };
+const STEER = { max: 36 * DEG, fast: 9 * DEG, speed: 20 * DEG, accel: 45 * DEG };
 const TIP = { max: 52 * DEG, up: 8 * DEG, down: 12 * DEG, accel: 30 * DEG };
 const GROUND = {
   compact: { mu: 0.8, K: 0.025 },

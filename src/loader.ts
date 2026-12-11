@@ -28,19 +28,20 @@ const DEG = Math.PI / 180;
 const MASS = { rear: 9500, cab: 1000, front: 5500, arm: 1800, bucket: 1400 };
 const TYRE = { k: 800000, c: 70000, rayUp: 0.2, rayExtra: 0.45 };
 const DRIVE = {
-  maxSpeed: 4.2, // m/s (≈ 15 km/h: a loader's working gear)
-  ramp: 2.2, // m/s² commanded speed ramp
+  maxSpeed: 3.1, // m/s (≈ 11 km/h: a loader's working gear)
+  ramp: 0.7, // m/s² commanded speed ramp: 19 t picks up speed slowly
+  decel: 1.3, // m/s² the hydrostat slows it when the pedal comes up
   force: 125000, // N, total tractive force (all four wheels)
   brake: 240000, // N, total brake force
   stiffness: 300000, hold: 200000, wheelMass: 700, roll: 0.02,
 };
-const STEER = { max: 37 * DEG, speed: 32 * DEG, accel: 120 * DEG };
-const ARM = { min: -3 * DEG, max: 66 * DEG, up: 14 * DEG, down: 22 * DEG, accel: 60 * DEG };
+const STEER = { max: 37 * DEG, speed: 20 * DEG, accel: 45 * DEG };
+const ARM = { min: -3 * DEG, max: 66 * DEG, up: 11 * DEG, down: 17 * DEG, accel: 28 * DEG };
 /**
  * Bucket angle relative to the arm (rolled back +, dumped −), and relative to the frame. With the
  * arm up, the bucket dumps to ~50° below horizontal; at the ground it rolls back ~45°.
  */
-const TILT = { min: -118 * DEG, max: 48 * DEG, frameMin: -55 * DEG, speed: 45 * DEG, accel: 160 * DEG };
+const TILT = { min: -118 * DEG, max: 48 * DEG, frameMin: -55 * DEG, speed: 34 * DEG, accel: 70 * DEG };
 /** Ground under a tyre: friction coefficient, shear deformation modulus K (m). */
 const GROUND = {
   compact: { mu: 0.8, K: 0.025 },
@@ -253,7 +254,9 @@ export class WheelLoader {
 
   private tyres(dt: number, input: ExcavatorInput) {
     const target = THREE.MathUtils.clamp(input.throttle, -1, 1) * DRIVE.maxSpeed;
-    this.cmd += THREE.MathUtils.clamp(target - this.cmd, -DRIVE.ramp * dt, DRIVE.ramp * dt);
+    const slowing = Math.abs(target) < Math.abs(this.cmd) || target * this.cmd < 0;
+    const rate = (slowing ? DRIVE.decel : DRIVE.ramp) * dt;
+    this.cmd += THREE.MathUtils.clamp(target - this.cmd, -rate, rate);
     const travelling = Math.abs(input.throttle) > 0.02 || Math.abs(this.cmd) > 0.05;
     const t = this.body.translation(), r = this.body.rotation();
     const pos = new THREE.Vector3(t.x, t.y, t.z), rot = new THREE.Quaternion(r.x, r.y, r.z, r.w);

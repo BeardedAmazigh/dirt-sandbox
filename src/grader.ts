@@ -27,13 +27,14 @@ const DEG = Math.PI / 180;
 const MASS = { rear: 7000, cab: 1200, frame: 2600, front: 1400, blade: 2300, push: 1000, ripper: 900 };
 const TYRE = { k: 650000, c: 50000, rayUp: 0.2, rayExtra: 0.45 };
 const DRIVE = {
-  maxSpeed: 5.5, // m/s (≈ 20 km/h)
-  ramp: 2.0, // m/s² commanded speed ramp
+  maxSpeed: 3.9, // m/s (≈ 14 km/h)
+  ramp: 0.6, // m/s² commanded speed ramp
+  decel: 1.2, // m/s² slowing when the pedal comes up
   force: 110000, // N, total tractive force (four tandem wheels)
   brake: 200000, // N, total brake force (tandem wheels)
   stiffness: 300000, hold: 200000, wheelMass: 600, roll: 0.02,
 };
-const STEER = { max: 42 * DEG, speed: 35 * DEG, accel: 140 * DEG };
+const STEER = { max: 42 * DEG, speed: 22 * DEG, accel: 50 * DEG };
 /** Tool joints: range, speed (per second), acceleration. */
 const JOINT = {
   lift: { min: -0.2, max: 0.26, speed: 0.13, accel: 0.6 },
@@ -287,7 +288,9 @@ export class MotorGrader {
 
   private tyres(dt: number, input: ExcavatorInput) {
     const target = THREE.MathUtils.clamp(input.throttle, -1, 1) * DRIVE.maxSpeed;
-    this.cmd += THREE.MathUtils.clamp(target - this.cmd, -DRIVE.ramp * dt, DRIVE.ramp * dt);
+    const slowing = Math.abs(target) < Math.abs(this.cmd) || target * this.cmd < 0;
+    const rate = (slowing ? DRIVE.decel : DRIVE.ramp) * dt;
+    this.cmd += THREE.MathUtils.clamp(target - this.cmd, -rate, rate);
     const travelling = Math.abs(input.throttle) > 0.02 || Math.abs(this.cmd) > 0.05;
     const t = this.body.translation(), r = this.body.rotation();
     const pos = new THREE.Vector3(t.x, t.y, t.z), rot = new THREE.Quaternion(r.x, r.y, r.z, r.w);

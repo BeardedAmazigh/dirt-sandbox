@@ -79,10 +79,10 @@ export class Excavator {
   private openingLocal = new THREE.Vector3(0, -1, 0);
   private bucketW = BUCKET_W;
 
-  swing = joint(0, -1e9, 1e9, 32, 60);
-  boomJ = joint(28, -45, 62, 22, 70);
-  stickJ = joint(-118, -160, -32, 30, 90);
-  bucketJ = joint(-110, -175, 12, 50, 160);
+  swing = joint(0, -1e9, 1e9, 24, 22);
+  boomJ = joint(28, -45, 62, 18, 36);
+  stickJ = joint(-118, -160, -32, 24, 45);
+  bucketJ = joint(-110, -175, 12, 40, 80);
 
   /** The bucket, as the soil grains see it. */
   readonly bucketH: Bucket;
@@ -773,9 +773,9 @@ const TRACK_Y = -0.12;
 /** Track suspension (per contact, scaled for 12 contacts): the frame is near-rigid, the soil gives. */
 const SUSP_K = 160000;
 const SUSP_C = 22000;
-/** Hydraulic travel drive (per track) for a ~22 t machine: 5.4 km/h top speed, ~100 kN drawbar each side. */
+/** Hydraulic travel drive (per track) for a ~22 t machine: 4.5 km/h top speed, ~100 kN drawbar each side. */
 const TRAVEL = {
-  maxSpeed: 1.5, turnSpeed: 0.85, ramp: 1.6,
+  maxSpeed: 1.25, turnSpeed: 0.6, ramp: 0.6,
   motorForce: 100000, brakeForce: 220000, stiffness: 600000, hold: 400000, beltMass: 1800,
   internal: 0.035, lateral: 0.8,
 };
