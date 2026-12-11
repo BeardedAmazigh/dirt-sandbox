@@ -1,0 +1,850 @@
+import * as THREE from 'three';
+import { Terrain } from './terrain';
+import { Clods } from './dirt';
+import { rockGeometry } from './scenery';
+import { rng } from './noise';
+
+/**
+ * Soil as grains: a position-based dynamics (PBD) granular simulation for all moving earth.
+ *
+ * The ground at rest is a layered heightfield (see terrain.ts). Wherever the bucket's steel
+ * overlaps the ground, exactly that volume of earth is taken out of the heightfield and turned
+ * into grains, placed where the earth was: inside the bucket's cavity, or on top of the bucket
+ * when it is buried. Grains fall under gravity, collide with each other, the bucket (its real
+ * cavity and shell, measured from the model) and the ground, with static and kinetic Coulomb
+ * friction. Grains that come to rest on the ground merge back into it as loose soil, which
+ * then slumps to its angle of repose. Volume is conserved exactly: the hole a scoop leaves is
+ * the volume of the grains it made.
+ */
+
+export const GRAIN_R = 0.07; // grain radius (m)
+/** Bulk soil volume one grain stands for: its share of a packed bed. */
+export const GRAIN_VOL = (2 * GRAIN_R) ** 3;
+
+const MAX = 2000;
+const MU_S = 0.85; // static friction, soil on soil / steel (~40°)
+const MU_K = 0.55; // kinetic friction
+const MU_GROUND = 0.9;
+const SUBSTEPS = 2;
+const ITERS = 4;
+const V_MAX = 6;
+const V_FRESH = 2; // newly made grains may not be launched by overlap corrections
+const PLATE = 0.06; // side plate thickness (m)
+const GY = -9.81;
+const HASH = 1 << 14;
+const TINTS = ['#9a4f2a', '#8a4426', '#ad5d32', '#7a3c21', '#b56a3e'].map((c) => new THREE.Color(c));
+
+/** The bucket as a collider for grains: its cross-section measured from the mesh. */
+export class BucketShape {
+  cx = 0; halfW = 0.5;
+  gy0 = 0; gz0 = 0; gw = 0; gh = 0; res = 0.025;
+  dist = new Float32Array(0); // distance to the nearest steel in the cross-section (m)
+  hull: THREE.Vector2[] = []; // convex outline of the cross-section (CCW)
+  cavity = new Uint8Array(0); // 1 where a grain can sit inside the bucket
+  hullMask = new Uint8Array(0); // 1 inside the convex outline
+  /** Struck volume of the cavity (m³). */
+  cavityVolume = 0;
+  chordN = new THREE.Vector2(); // outward normal of the opening
+  chordD = 0; // opening line: dot(p, chordN) = chordD
+  mouthEdge = 0; // index of the hull edge that spans the mouth
+  ok = false;
+  // bounds in bucket space
+  y0 = 0; y1 = 0; z0 = 0; z1 = 0;
+
+  constructor(bucket: THREE.Object3D) {
+    bucket.updateWorldMatrix(true, true);
+    const inv = bucket.matrixWorld.clone().invert();
+    const tris: THREE.Vector3[] = [];
+    let x0 = Infinity, x1 = -Infinity;
+    const m = new THREE.Matrix4();
+    bucket.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh || (o as THREE.InstancedMesh).isInstancedMesh) return;
+      m.multiplyMatrices(inv, mesh.matrixWorld);
+      const g = mesh.geometry, pos = g.attributes.position as THREE.BufferAttribute;
+      const idx = g.index;
+      const cnt = idx ? idx.count : pos.count;
+      for (let i = 0; i < cnt; i++) {
+        const v = new THREE.Vector3().fromBufferAttribute(pos, idx ? idx.getX(i) : i).applyMatrix4(m);
+        tris.push(v);
+        x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x);
+      }
+    });
+    this.cx = (x0 + x1) / 2;
+    this.halfW = (x1 - x0) / 2 - PLATE; // inside the side plates
+    // Cross-sections of the shell at a few stations across the bucket (not at the side plates).
+    const segs: number[] = []; // y0, z0, y1, z1
+    for (const f of [-0.3, -0.1, 0.1, 0.3]) {
+      const xs = this.cx + f * (x1 - x0);
+      for (let t = 0; t + 2 < tris.length; t += 3) {
+        const P = [tris[t], tris[t + 1], tris[t + 2]];
+        const hits: number[] = [];
+        for (let e = 0; e < 3; e++) {
+          const A = P[e], B = P[(e + 1) % 3];
+          const da = A.x - xs, db = B.x - xs;
+          if ((da < 0) !== (db < 0)) {
+            const u = da / (da - db);
+            hits.push(A.y + (B.y - A.y) * u, A.z + (B.z - A.z) * u);
+          }
+        }
+        if (hits.length === 4) segs.push(...hits);
+      }
+    }
+    if (segs.length < 40) return;
+    let y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let k = 0; k < segs.length; k += 2) {
+      y0 = Math.min(y0, segs[k]); y1 = Math.max(y1, segs[k]); z0 = Math.min(z0, segs[k + 1]); z1 = Math.max(z1, segs[k + 1]);
+    }
+    this.y0 = y0; this.y1 = y1; this.z0 = z0; this.z1 = z1;
+    const pad = 0.6, res = this.res;
+    this.gy0 = y0 - pad; this.gz0 = z0 - pad;
+    this.gw = Math.ceil((y1 - y0 + 2 * pad) / res) + 1; this.gh = Math.ceil((z1 - z0 + 2 * pad) / res) + 1;
+    const W = this.gw, H = this.gh;
+    // Rasterise the steel, then a Euclidean distance transform (nearest-seed propagation).
+    const ny = new Float32Array(W * H).fill(NaN), nz = new Float32Array(W * H).fill(NaN);
+    const pts: THREE.Vector2[] = [];
+    for (let k = 0; k < segs.length; k += 4) {
+      const ay = segs[k], az = segs[k + 1], by = segs[k + 2], bz = segs[k + 3];
+      const steps = Math.max(1, Math.ceil(Math.hypot(by - ay, bz - az) / (res * 0.5)));
+      for (let q = 0; q <= steps; q++) {
+        const y = ay + ((by - ay) * q) / steps, z = az + ((bz - az) * q) / steps;
+        const iy = Math.round((y - this.gy0) / res), iz = Math.round((z - this.gz0) / res);
+        const c = iz * W + iy;
+        ny[c] = y; nz[c] = z;
+        if (q === 0) pts.push(new THREE.Vector2(y, z));
+      }
+    }
+    const pass = (iy: number, iz: number, dy: number, dz: number) => {
+      const c = iz * W + iy, o = (iz + dz) * W + (iy + dy);
+      if (Number.isNaN(ny[o])) return;
+      const y = this.gy0 + iy * res, z = this.gz0 + iz * res;
+      const dn = (ny[o] - y) ** 2 + (nz[o] - z) ** 2;
+      if (Number.isNaN(ny[c]) || dn < (ny[c] - y) ** 2 + (nz[c] - z) ** 2) { ny[c] = ny[o]; nz[c] = nz[o]; }
+    };
+    for (let rep = 0; rep < 2; rep++) {
+      for (let iz = 1; iz < H - 1; iz++) for (let iy = 1; iy < W - 1; iy++) { pass(iy, iz, -1, 0); pass(iy, iz, 0, -1); pass(iy, iz, -1, -1); pass(iy, iz, 1, -1); }
+      for (let iz = H - 2; iz > 0; iz--) for (let iy = W - 2; iy > 0; iy--) { pass(iy, iz, 1, 0); pass(iy, iz, 0, 1); pass(iy, iz, 1, 1); pass(iy, iz, -1, 1); }
+    }
+    this.dist = new Float32Array(W * H);
+    for (let iz = 0; iz < H; iz++) for (let iy = 0; iy < W; iy++) {
+      const c = iz * W + iy;
+      this.dist[c] = Number.isNaN(ny[c]) ? 1 : Math.hypot(ny[c] - (this.gy0 + iy * res), nz[c] - (this.gz0 + iz * res));
+    }
+    // Convex outline of the cross-section; its longest edge spans the open mouth.
+    this.hull = convexHull(pts);
+    let best = -1, bestLen = 0;
+    for (let k = 0; k < this.hull.length; k++) {
+      const l = this.hull[k].distanceTo(this.hull[(k + 1) % this.hull.length]);
+      if (l > bestLen) { bestLen = l; best = k; }
+    }
+    this.mouthEdge = best;
+    const e0 = this.hull[best], e1 = this.hull[(best + 1) % this.hull.length];
+    const c = new THREE.Vector2();
+    for (const h of this.hull) c.add(h);
+    c.divideScalar(this.hull.length);
+    const d = e1.clone().sub(e0).normalize();
+    this.chordN.set(-d.y, d.x);
+    if (this.chordN.dot(e0.clone().sub(c)) < 0) this.chordN.negate();
+    this.chordD = this.chordN.dot(e0);
+    this.hullMask = new Uint8Array(W * H);
+    for (let iz = 0; iz < H; iz++) for (let iy = 0; iy < W; iy++) {
+      if (this.inHullExact(this.gy0 + iy * res, this.gz0 + iz * res)) this.hullMask[iz * W + iy] = 1;
+    }
+    this.buildCavity(e0, e1);
+    let cells = 0;
+    for (let c = 0; c < W * H; c++) cells += this.cavity[c];
+    this.cavityVolume = cells * res * res * 2 * this.halfW;
+    this.ok = true;
+  }
+
+  /** Distance from (y, z) to the shell's steel, bilinear; large outside the measured area. */
+  distAt(y: number, z: number) {
+    const fy = (y - this.gy0) / this.res, fz = (z - this.gz0) / this.res;
+    const iy = Math.floor(fy), iz = Math.floor(fz);
+    if (iy < 0 || iz < 0 || iy >= this.gw - 1 || iz >= this.gh - 1) return 1;
+    const W = this.gw, ty = fy - iy, tz = fz - iz, D = this.dist;
+    const c = iz * W + iy;
+    return (D[c] * (1 - ty) + D[c + 1] * ty) * (1 - tz) + (D[c + W] * (1 - ty) + D[c + W + 1] * ty) * tz;
+  }
+
+  /** The cavity: flood inward from just inside the mouth, bounded by steel, the outline and the mouth. */
+  private buildCavity(e0: THREE.Vector2, e1: THREE.Vector2) {
+    const W = this.gw, H = this.gh, res = this.res;
+    const wall = new Uint8Array(W * H);
+    for (let c = 0; c < W * H; c++) if (this.dist[c] < res * 0.75) wall[c] = 1;
+    const steps = Math.ceil(e0.distanceTo(e1) / (res * 0.3));
+    for (let q = 0; q <= steps; q++) {
+      const y = e0.x + ((e1.x - e0.x) * q) / steps, z = e0.y + ((e1.y - e0.y) * q) / steps;
+      const iy = Math.round((y - this.gy0) / res), iz = Math.round((z - this.gz0) / res);
+      for (const [dy, dz] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+        const c = (iz + dz) * W + iy + dy;
+        if (c >= 0 && c < W * H && wall[c] === 0) wall[c] = 2; // mouth: a wall for the flood only
+      }
+    }
+    for (let iz = 0; iz < H; iz++) for (let iy = 0; iy < W; iy++) {
+      const c = iz * W + iy;
+      if (wall[c] === 0 && !this.hullMask[c]) wall[c] = 3;
+    }
+    const mid = e0.clone().add(e1).multiplyScalar(0.5);
+    let seed = -1;
+    for (let k = 1; k < 80 && seed < 0; k++) {
+      const q = mid.clone().addScaledVector(this.chordN, -k * res);
+      const iy = Math.round((q.x - this.gy0) / res), iz = Math.round((q.y - this.gz0) / res);
+      const c = iz * W + iy;
+      if (iy > 0 && iz > 0 && iy < W && iz < H && wall[c] === 0 && this.dist[c] > GRAIN_R) seed = c;
+    }
+    this.cavity = new Uint8Array(W * H);
+    if (seed < 0) return;
+    const queue = [seed];
+    this.cavity[seed] = 1;
+    for (let qi = 0; qi < queue.length; qi++) {
+      const c = queue[qi], iy = c % W, iz = (c / W) | 0;
+      for (const [dy, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const jy = iy + dy, jz = iz + dz;
+        if (jy < 0 || jz < 0 || jy >= W || jz >= H) continue;
+        const j = jz * W + jy;
+        if (this.cavity[j] || wall[j] === 1 || wall[j] === 3) continue;
+        this.cavity[j] = 1;
+        if (wall[j] === 0) queue.push(j);
+      }
+    }
+    // Keep only what can see out of the mouth: drops pockets round the hinge ears.
+    for (let c = 0; c < W * H; c++) {
+      if (!this.cavity[c]) continue;
+      let y = this.gy0 + (c % W) * res, z = this.gz0 + ((c / W) | 0) * res;
+      for (let k = 0; k < 200; k++) {
+        if (y * this.chordN.x + z * this.chordN.y - this.chordD >= 0) break;
+        y += this.chordN.x * res; z += this.chordN.y * res;
+        const iy = Math.round((y - this.gy0) / res), iz = Math.round((z - this.gz0) / res);
+        if (iy < 0 || iz < 0 || iy >= W || iz >= H) break;
+        if (wall[iz * W + iy] === 1) { this.cavity[c] = 0; break; }
+      }
+    }
+  }
+
+  /** Inside the convex outline? (raster lookup; exact test below for building it) */
+  inHull(y: number, z: number) {
+    const iy = Math.round((y - this.gy0) / this.res), iz = Math.round((z - this.gz0) / this.res);
+    if (iy < 0 || iz < 0 || iy >= this.gw || iz >= this.gh) return false;
+    return this.hullMask[iz * this.gw + iy] === 1;
+  }
+
+  private inHullExact(y: number, z: number) {
+    const H = this.hull;
+    for (let k = 0; k < H.length; k++) {
+      const a = H[k], b = H[(k + 1) % H.length];
+      if ((b.x - a.x) * (z - a.y) - (b.y - a.y) * (y - a.x) < -1e-9) return false;
+    }
+    return H.length > 2;
+  }
+
+  /** Inside the bucket's cavity (bucket space y, z)? */
+  inside(y: number, z: number) {
+    const iy = Math.round((y - this.gy0) / this.res), iz = Math.round((z - this.gz0) / this.res);
+    if (iy < 0 || iz < 0 || iy >= this.gw || iz >= this.gh) return false;
+    return this.cavity[iz * this.gw + iy] === 1;
+  }
+
+  beyond(y: number, z: number) { return y * this.chordN.x + z * this.chordN.y - this.chordD; }
+
+  /** Is (y, z), just past the opening, over the cavity (a heap above the rim)? */
+  overCavity(y: number, z: number) {
+    const b = this.beyond(y, z) + 0.03;
+    return this.inside(y - this.chordN.x * b, z - this.chordN.y * b);
+  }
+
+  /** Could a grain centre sit here inside the bucket (clear of the steel)? */
+  free(x: number, y: number, z: number) {
+    return this.inside(y, z) && Math.abs(x - this.cx) < this.halfW - GRAIN_R * 0.9 && this.distAt(y, z) > GRAIN_R * 0.9;
+  }
+
+  /** Is (x, y, z) within the bucket's solid envelope (shell + cavity)? */
+  inSolid(x: number, y: number, z: number) {
+    return Math.abs(x - this.cx) < this.halfW + PLATE && this.inHull(y, z);
+  }
+
+  /**
+   * Clip the line a + t·b (bucket space) against the bucket's solid envelope:
+   * the side plates' slab and the convex outline of the cross-section. Returns [t0, t1] or null.
+   */
+  clip(a: THREE.Vector3, b: THREE.Vector3, out: [number, number]): boolean {
+    let t0 = -1e9, t1 = 1e9;
+    const w = this.halfW + PLATE;
+    // slab |x - cx| <= w
+    if (Math.abs(b.x) < 1e-9) { if (Math.abs(a.x - this.cx) > w) return false; } else {
+      let ta = (this.cx - w - a.x) / b.x, tb = (this.cx + w - a.x) / b.x;
+      if (ta > tb) { const t = ta; ta = tb; tb = t; }
+      t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+    }
+    const H = this.hull;
+    for (let k = 0; k < H.length; k++) {
+      const p = H[k], q = H[(k + 1) % H.length];
+      // inside: (q-p) × (pt - p) >= 0, pt = (a.y + t b.y, a.z + t b.z)
+      const ex = q.x - p.x, ez = q.y - p.y;
+      const c0 = ex * (a.z - p.y) - ez * (a.y - p.x);
+      const c1 = ex * b.z - ez * b.y;
+      if (Math.abs(c1) < 1e-12) { if (c0 < 0) return false; continue; }
+      const t = -c0 / c1;
+      if (c1 > 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t);
+    }
+    if (t0 >= t1) return false;
+    out[0] = t0; out[1] = t1;
+    return true;
+  }
+
+  /**
+   * Move a bucket-space point that is inside the shell's envelope (but not in the free cavity)
+   * to just outside the shell: out through the nearest side plate or outline edge (not the mouth).
+   */
+  pushClear(p: THREE.Vector3) {
+    const R = GRAIN_R * 1.15;
+    const ax = Math.abs(p.x - this.cx), sgn = Math.sign(p.x - this.cx) || 1;
+    const sideOut = this.halfW + PLATE - ax; // distance out through the side plate
+    const d = this.pushOut(p.y, p.z, this.tmp2);
+    if (sideOut < d) p.x = this.cx + sgn * (this.halfW + PLATE + R);
+    else { p.y += this.tmp2.x * (d + R); p.z += this.tmp2.y * (d + R); }
+  }
+  private tmp2 = new THREE.Vector2();
+
+  /** Push (y, z), inside the outline but outside the cavity and clear of steel, out through the nearest non-mouth edge. */
+  pushOut(y: number, z: number, out: THREE.Vector2): number {
+    const H = this.hull;
+    let best = Infinity;
+    for (let k = 0; k < H.length; k++) {
+      if (k === this.mouthEdge) continue;
+      const p = H[k], q = H[(k + 1) % H.length];
+      const ex = q.x - p.x, ez = q.y - p.y, l = Math.hypot(ex, ez);
+      if (l < 1e-6) continue;
+      const nx = ez / l, nz = -ex / l; // outward for a CCW outline
+      const d = -((y - p.x) * nx + (z - p.y) * nz); // depth inside this edge
+      if (d < best) { best = d; out.set(nx, nz); }
+    }
+    return best;
+  }
+}
+
+export class GranularSim {
+  readonly mesh: THREE.InstancedMesh;
+  private n = 0;
+  private x = new Float32Array(MAX * 3);
+  private p = new Float32Array(MAX * 3);
+  private v = new Float32Array(MAX * 3);
+  private still = new Float32Array(MAX);
+  private age = new Float32Array(MAX);
+  private inB = new Uint8Array(MAX); // 1: in the bucket (cavity or heaped over it)
+  private shield = new Uint8Array(MAX); // 1: inside the bucket's envelope, so the ground surface (maybe over a buried bucket) does not apply
+  private rot = new Float32Array(MAX * 4);
+  private size = new Float32Array(MAX);
+  private tint = new Uint8Array(MAX);
+  private shownTint = new Uint8Array(MAX).fill(255);
+  private r = rng(29);
+
+  // Spatial hash (rebuilt each substep): linked lists per bucket, with each grain's cell.
+  private head = new Int32Array(HASH);
+  private next = new Int32Array(MAX);
+  private cell = new Int32Array(MAX * 3);
+
+  private shape: BucketShape | null = null;
+  private bucket: THREE.Object3D | null = null;
+  private m0 = new THREE.Matrix4(); private m1 = new THREE.Matrix4();
+  private pos0 = new THREE.Vector3(); private pos1 = new THREE.Vector3();
+  private q0 = new THREE.Quaternion(); private q1 = new THREE.Quaternion();
+  private started = false;
+  private mk = new THREE.Matrix4(); private mkPrev = new THREE.Matrix4(); private inv = new THREE.Matrix4();
+  private qk = new THREE.Quaternion(); private pk = new THREE.Vector3(); private one = new THREE.Vector3(1, 1, 1);
+  private t1 = new THREE.Vector3(); private t2 = new THREE.Vector3(); private t3 = new THREE.Vector3();
+  private v2 = new THREE.Vector2();
+  private span: [number, number] = [0, 0];
+
+  /** Per terrain vertex: the bucket's span over it last step (world y, lo/hi at 2i, 2i+1). */
+  private carved = new Map<number, number>();
+  /** Earth taken from the ground but not yet a whole grain (m³). */
+  private carry = 0;
+  /** Volume in the bucket (m³). */
+  bucketLoad = 0;
+  /** Earth pushed by the back or sides of the bucket this step, rather than cut into it (m³). */
+  ploughed = 0;
+  /** Native ground the bucket has dug out (m³; re-handled loose soil not counted). */
+  excavated = 0;
+
+  constructor(scene: THREE.Scene, private terrain: Terrain, private clods: Clods) {
+    this.mesh = new THREE.InstancedMesh(rockGeometry(41, 1, 0),
+      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1, flatShading: true }), MAX);
+    this.mesh.count = 0;
+    this.mesh.castShadow = true; this.mesh.receiveShadow = true;
+    this.mesh.frustumCulled = false;
+    this.mesh.setColorAt(0, TINTS[0]);
+    scene.add(this.mesh);
+  }
+
+  get count() { return this.n; }
+  get bucketVolume() { return this.shape?.cavityVolume ?? 0; }
+  /** All earth currently in grains, plus the part-grain carry (for conservation checks). */
+  get volume() { return this.n * GRAIN_VOL + this.carry; }
+
+  attachBucket(bucket: THREE.Object3D) {
+    this.bucket = bucket;
+    this.shape = new BucketShape(bucket);
+    bucket.updateWorldMatrix(true, false);
+    this.m0.copy(bucket.matrixWorld); this.m0.decompose(this.pos0, this.q0, this.t1);
+    this.started = true;
+  }
+
+  private add(x: number, y: number, z: number, vx: number, vy: number, vz: number): number {
+    const i = this.n++;
+    const I = i * 3;
+    this.x[I] = x; this.x[I + 1] = y; this.x[I + 2] = z;
+    this.p[I] = x; this.p[I + 1] = y; this.p[I + 2] = z;
+    this.v[I] = vx; this.v[I + 1] = vy; this.v[I + 2] = vz;
+    this.still[i] = 0; this.age[i] = 0; this.inB[i] = 0; this.shield[i] = 0;
+    const q = this.t1.set(this.r() * 2 - 1, this.r() * 2 - 1, this.r() * 2 - 1);
+    const qq = new THREE.Quaternion().setFromAxisAngle(q.normalize(), this.r() * 6.28);
+    this.rot[i * 4] = qq.x; this.rot[i * 4 + 1] = qq.y; this.rot[i * 4 + 2] = qq.z; this.rot[i * 4 + 3] = qq.w;
+    this.size[i] = GRAIN_R * (1.2 + this.r() * 0.5);
+    this.tint[i] = Math.floor(this.r() * TINTS.length);
+    return i;
+  }
+
+  /**
+   * The bucket displaces the ground. Every terrain column that the bucket's solid envelope
+   * overlaps loses the earth the steel now occupies. Earth inside the cavity was cut: it
+   * becomes grains where it was, in the bucket. Earth where the shell itself now is was
+   * pushed (by the back, bottom or sides): it becomes grains just outside the shell.
+   * When a bucket is buried, the earth over it rests on it: only what it newly sweeps is cut.
+   *
+   * With `commit` false nothing changes: it only measures how much would be cut and pushed,
+   * so the machine can decide whether the rams can do it. Call after the arm has moved.
+   */
+  excavate(commit = true): { cut: number; pushed: number; native: number } {
+    const res = { cut: 0, pushed: 0, native: 0 };
+    const S = this.shape, B = this.bucket, T = this.terrain;
+    if (!S || !S.ok || !B) return res;
+    B.updateWorldMatrix(true, false);
+    const M = B.matrixWorld;
+    const inv = this.inv.copy(M).invert();
+    let wx0 = Infinity, wx1 = -Infinity, wz0 = Infinity, wz1 = -Infinity, wy0 = Infinity;
+    const w = S.halfW + PLATE;
+    for (const cx of [S.cx - w, S.cx + w]) for (const y of [S.y0, S.y1]) for (const z of [S.z0, S.z1]) {
+      const c = this.t1.set(cx, y, z).applyMatrix4(M);
+      wx0 = Math.min(wx0, c.x); wx1 = Math.max(wx1, c.x); wz0 = Math.min(wz0, c.z); wz1 = Math.max(wz1, c.z);
+      wy0 = Math.min(wy0, c.y);
+    }
+    if (!T.inBounds(wx0, wz0, 2) || !T.inBounds(wx1, wz1, 2)) return res;
+    if (wy0 > T.heightAt((wx0 + wx1) / 2, (wz0 + wz1) / 2) + 2) { if (commit) this.carved.clear(); return res; }
+    const cellA = T.cellArea;
+    const ix0 = Math.ceil(T.toGrid(wx0)), ix1 = Math.floor(T.toGrid(wx1));
+    const iz0 = Math.ceil(T.toGrid(wz0)), iz1 = Math.floor(T.toGrid(wz1));
+    // Local image of a vertical world line: a + t·b, t = world y.
+    const b = this.t2.set(0, 1, 0).applyMatrix4(inv).sub(this.t3.set(0, 0, 0).applyMatrix4(inv));
+    const a = new THREE.Vector3();
+    const lp = new THREE.Vector3();
+    if (commit) this.buildGrid(); // fresh lists for the overlap checks (grains were removed since the last substep)
+    const carved = new Map<number, number>();
+    const half = T.cellSize * 0.5;
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const wx = T.gridX(ix), wz = T.gridX(iz);
+        a.set(wx, 0, wz).applyMatrix4(inv);
+        if (!S.clip(a, b, this.span)) continue;
+        const i = T.index(ix, iz);
+        const h = T.height(i);
+        const lo = this.span[0], hi = this.span[1];
+        carved.set(i * 2, lo); carved.set(i * 2 + 1, hi);
+        const floor = Math.max(lo, T.rock[i]);
+        if (h <= floor + 0.004) continue;
+        let depth: number, s0: number, s1: number;
+        if (h <= hi + 0.02) { depth = h - floor; s0 = floor; s1 = h; } else {
+          const p0 = this.carved.get(i * 2), p1 = this.carved.get(i * 2 + 1);
+          depth = hi - floor;
+          if (p0 !== undefined && p1 !== undefined) depth -= Math.max(0, Math.min(hi, p1) - Math.max(floor, p0));
+          s0 = floor; s1 = hi;
+        }
+        if (depth <= 0.002) continue;
+        if (!commit) {
+          // Share of this column's cut that falls inside the cavity.
+          let inCav = 0;
+          for (let q = 0; q < 6; q++) {
+            const y = s0 + (s1 - s0) * ((q + 0.5) / 6);
+            lp.set(wx, y, wz).applyMatrix4(inv);
+            if (S.free(lp.x, lp.y, lp.z)) inCav++;
+          }
+          const vol = depth * cellA;
+          res.cut += (vol * inCav) / 6; res.pushed += (vol * (6 - inCav)) / 6;
+          continue;
+        }
+        const need = Math.ceil((this.carry + depth * cellA) / GRAIN_VOL) + 1;
+        if (this.n + need > MAX) {
+          this.bakeOldest(need + 40); this.buildGrid();
+          if (this.n + need > MAX) continue; // no room this step: the bucket stalls in the cut
+        }
+        const vol = T.take(ix, iz, depth);
+        if (vol <= 0) continue;
+        res.native += T.lastNative;
+        this.carry += vol;
+        const k = Math.floor(this.carry / GRAIN_VOL + 1e-9);
+        if (k <= 0) continue;
+        this.carry -= k * GRAIN_VOL;
+        for (let g = 0; g < k; g++) {
+          let px = wx + (this.r() * 2 - 1) * half, pz = wz + (this.r() * 2 - 1) * half;
+          let py = s0 + (s1 - s0) * ((g + 0.5) / k);
+          lp.set(px, py, pz).applyMatrix4(inv);
+          if (S.inSolid(lp.x, lp.y, lp.z) && !S.free(lp.x, lp.y, lp.z)) {
+            // Where the shell now is: pushed out to just outside it (back, bottom or side).
+            S.pushClear(lp);
+            lp.applyMatrix4(M);
+            px = lp.x; py = lp.y; pz = lp.z;
+            res.pushed += GRAIN_VOL;
+          } else res.cut += GRAIN_VOL;
+          for (let tries = 0; tries < 6 && this.occupied(px, py, pz); tries++) {
+            py += GRAIN_R * 1.6; px += (this.r() - 0.5) * 0.05; pz += (this.r() - 0.5) * 0.05;
+          }
+          this.insert(this.add(px, py, pz, 0, 0, 0));
+        }
+      }
+    }
+    if (commit) { this.carved = carved; this.excavated += res.native; }
+    return res;
+  }
+
+  /** Make room: merge the longest-resting grains outside the bucket into the ground. */
+  private bakeOldest(k: number) {
+    for (let r = 0; r < k; r++) {
+      let best = -1, bs = -1;
+      for (let i = 0; i < this.n; i++) if (!this.inB[i] && this.still[i] + this.age[i] * 0.01 > bs) { bs = this.still[i] + this.age[i] * 0.01; best = i; }
+      if (best < 0) return;
+      this.bake(best);
+    }
+  }
+
+  // ---------------------------------------------------------------- spatial hash
+
+  private hash(ix: number, iy: number, iz: number) { return (((ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791)) >>> 0) & (HASH - 1); }
+
+  private insert(i: number) {
+    const cs = 2 * GRAIN_R, I = i * 3;
+    const cx = Math.floor(this.x[I] / cs), cy = Math.floor(this.x[I + 1] / cs), cz = Math.floor(this.x[I + 2] / cs);
+    this.cell[I] = cx; this.cell[I + 1] = cy; this.cell[I + 2] = cz;
+    const h = this.hash(cx, cy, cz);
+    this.next[i] = this.head[h]; this.head[h] = i;
+  }
+
+  private buildGrid() {
+    this.head.fill(-1);
+    for (let i = 0; i < this.n; i++) this.insert(i);
+  }
+
+  private occupied(x: number, y: number, z: number) {
+    const cs = 2 * GRAIN_R, d2 = (GRAIN_R * 1.7) ** 2;
+    const cx = Math.floor(x / cs), cy = Math.floor(y / cs), cz = Math.floor(z / cs);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+      for (let j = this.head[this.hash(cx + a, cy + b, cz + c)]; j >= 0; j = this.next[j]) {
+        const J = j * 3;
+        const dx = this.x[J] - x, dy = this.x[J + 1] - y, dz = this.x[J + 2] - z;
+        if (dx * dx + dy * dy + dz * dz < d2) return true;
+      }
+    }
+    return false;
+  }
+
+  // ---------------------------------------------------------------- stepping
+
+  /** Debug/tests: a settled load of `volume` m³ in the bucket (taken from nowhere). */
+  prefill(volume: number) {
+    const S = this.shape, B = this.bucket;
+    if (!S || !S.ok || !B) return;
+    B.updateWorldMatrix(true, false);
+    const sp = 2 * GRAIN_R * 1.02;
+    const cand: { y: number; z: number; h: number }[] = [];
+    for (let iz = 0; iz < S.gh; iz++) for (let iy = 0; iy < S.gw; iy++) {
+      const y = S.gy0 + iy * S.res, z = S.gz0 + iz * S.res;
+      if (!S.inside(y, z) || S.distAt(y, z) < GRAIN_R * 1.05) continue;
+      cand.push({ y, z, h: this.t3.set(S.cx, y, z).applyMatrix4(B.matrixWorld).y });
+    }
+    cand.sort((a, b) => a.h - b.h);
+    const taken: THREE.Vector2[] = [];
+    let added = 0;
+    for (const c of cand) {
+      if (taken.some((t) => Math.abs(t.x - c.y) < sp && Math.abs(t.y - c.z) < sp)) continue;
+      taken.push(new THREE.Vector2(c.y, c.z));
+      for (let x = S.cx - S.halfW + GRAIN_R; x <= S.cx + S.halfW - GRAIN_R + 1e-6; x += sp) {
+        if (this.n >= MAX || added + GRAIN_VOL > volume + 1e-9) return;
+        const p = this.t1.set(x, c.y, c.z).applyMatrix4(B.matrixWorld);
+        const i = this.add(p.x, p.y, p.z, 0, 0, 0);
+        this.inB[i] = 1;
+        added += GRAIN_VOL;
+      }
+    }
+  }
+
+  /** Advance one physics step. The bucket has already moved to its new pose. */
+  step(dt: number) {
+    const B = this.bucket;
+    if (B) {
+      B.updateWorldMatrix(true, false);
+      this.m1.copy(B.matrixWorld);
+      this.m1.decompose(this.pos1, this.q1, this.t1);
+      if (!this.started) { this.m0.copy(this.m1); this.pos0.copy(this.pos1); this.q0.copy(this.q1); this.started = true; }
+    }
+    if (this.n > 0) {
+      const h = dt / SUBSTEPS;
+      this.mkPrev.copy(this.m0);
+      for (let s = 1; s <= SUBSTEPS; s++) {
+        const f = s / SUBSTEPS;
+        this.pk.lerpVectors(this.pos0, this.pos1, f);
+        this.qk.slerpQuaternions(this.q0, this.q1, f);
+        this.mk.compose(this.pk, this.qk, this.one);
+        this.substep(h);
+        this.mkPrev.copy(this.mk);
+      }
+      this.settle(dt);
+    }
+    this.m0.copy(this.m1); this.pos0.copy(this.pos1); this.q0.copy(this.q1);
+  }
+
+  private substep(h: number) {
+    const { x, p, v } = this;
+    const n = this.n;
+    for (let i = 0; i < n; i++) {
+      const k = i * 3;
+      v[k + 1] += GY * h;
+      v[k] *= 0.998; v[k + 1] *= 0.998; v[k + 2] *= 0.998;
+      p[k] = x[k]; p[k + 1] = x[k + 1]; p[k + 2] = x[k + 2];
+      x[k] += v[k] * h; x[k + 1] += v[k + 1] * h; x[k + 2] += v[k + 2] * h;
+    }
+    this.buildGrid();
+    this.inv.copy(this.mk).invert();
+    for (let it = 0; it < ITERS; it++) {
+      this.solveContacts();
+      if (this.shape?.ok) this.solveBucket();
+      this.solveGround();
+    }
+    const ih = 1 / h;
+    for (let i = 0; i < n; i++) {
+      const k = i * 3;
+      let vx = (x[k] - p[k]) * ih, vy = (x[k + 1] - p[k + 1]) * ih, vz = (x[k + 2] - p[k + 2]) * ih;
+      const cap = this.age[i] < 0.2 ? V_FRESH + 2 : V_MAX;
+      const sp = Math.hypot(vx, vy, vz);
+      if (sp > cap) { const f = cap / sp; vx *= f; vy *= f; vz *= f; }
+      v[k] = vx; v[k + 1] = vy; v[k + 2] = vz;
+    }
+  }
+
+  /** Grain-grain: non-penetration plus static/kinetic friction. */
+  private solveContacts() {
+    const { x, p, cell } = this;
+    const d0 = 2 * GRAIN_R;
+    for (let i = 0; i < this.n; i++) {
+      const I = i * 3;
+      const ix = cell[I], iy = cell[I + 1], iz = cell[I + 2];
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+        const cx = ix + a, cy = iy + b, cz = iz + c;
+        for (let j = this.head[this.hash(cx, cy, cz)]; j >= 0; j = this.next[j]) {
+          if (j <= i) continue;
+          const J = j * 3;
+          if (cell[J] !== cx || cell[J + 1] !== cy || cell[J + 2] !== cz) continue; // hash collision
+          let dx = x[J] - x[I], dy = x[J + 1] - x[I + 1], dz = x[J + 2] - x[I + 2];
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 >= d0 * d0 || d2 < 1e-12) continue;
+          const d = Math.sqrt(d2);
+          dx /= d; dy /= d; dz /= d;
+          const pen = d0 - d, hp = pen * 0.5;
+          x[I] -= dx * hp; x[I + 1] -= dy * hp; x[I + 2] -= dz * hp;
+          x[J] += dx * hp; x[J + 1] += dy * hp; x[J + 2] += dz * hp;
+          let rx = (x[J] - p[J]) - (x[I] - p[I]), ry = (x[J + 1] - p[J + 1]) - (x[I + 1] - p[I + 1]), rz = (x[J + 2] - p[J + 2]) - (x[I + 2] - p[I + 2]);
+          const rn = rx * dx + ry * dy + rz * dz;
+          rx -= rn * dx; ry -= rn * dy; rz -= rn * dz;
+          const rt = Math.hypot(rx, ry, rz);
+          if (rt < 1e-9) continue;
+          const k = rt < MU_S * pen ? 1 : Math.min(1, (MU_K * pen) / rt);
+          const hx = rx * k * 0.5, hy = ry * k * 0.5, hz = rz * k * 0.5;
+          x[I] += hx; x[I + 1] += hy; x[I + 2] += hz;
+          x[J] -= hx; x[J + 1] -= hy; x[J + 2] -= hz;
+        }
+      }
+    }
+  }
+
+  /** The bucket: shell (cross-section distance field), side plates and solid pockets, with friction against the moving steel. */
+  private solveBucket() {
+    const S = this.shape!;
+    const { x, p } = this;
+    const R = GRAIN_R;
+    const loc = this.t1, wPrev = this.t2, wNow = this.t3;
+    const w = S.halfW + PLATE;
+    this.shield.fill(0, 0, this.n);
+    for (let i = 0; i < this.n; i++) {
+      const I = i * 3;
+      loc.set(x[I], x[I + 1], x[I + 2]).applyMatrix4(this.inv);
+      const ax = Math.abs(loc.x - S.cx);
+      if (ax < S.halfW && S.inHull(loc.y, loc.z)) this.shield[i] = 1;
+      if (ax > w + R || loc.y < S.y0 - R || loc.y > S.y1 + R || loc.z < S.z0 - R || loc.z > S.z1 + R) continue;
+      let nx = 0, ny = 0, nz = 0, pen = 0;
+      // Shell plate across the width: keep grains a radius off the steel.
+      if (ax < w) {
+        const d = S.distAt(loc.y, loc.z);
+        if (d < R) {
+          const e = S.res;
+          let gy = S.distAt(loc.y + e, loc.z) - S.distAt(loc.y - e, loc.z);
+          let gz = S.distAt(loc.y, loc.z + e) - S.distAt(loc.y, loc.z - e);
+          const gl = Math.hypot(gy, gz);
+          if (gl > 1e-6) {
+            gy /= gl; gz /= gl;
+            const push = R - d;
+            loc.y += gy * push; loc.z += gz * push;
+            pen = push; ny = gy; nz = gz;
+          }
+        }
+      }
+      const inProf = S.inside(loc.y, loc.z);
+      const inHull = S.inHull(loc.y, loc.z);
+      // Side plates (within the outline): grains inside stay in, grains outside stay out.
+      if (inHull && ax > S.halfW - R && ax < w + R) {
+        const sgn = Math.sign(loc.x - S.cx) || 1;
+        const insideSide = ax < S.halfW + PLATE * 0.5;
+        const target = insideSide ? S.halfW - R : w + R;
+        const push = Math.abs(ax - target);
+        loc.x = S.cx + sgn * target;
+        if (push > pen) { pen = push; nx = insideSide ? -sgn : sgn; ny = 0; nz = 0; }
+      } else if (inHull && !inProf && ax < S.halfW && S.distAt(loc.y, loc.z) >= R) {
+        // Inside the envelope but not the cavity (behind the shell, round the hinge): out it goes.
+        const d = S.pushOut(loc.y, loc.z, this.v2);
+        if (d > 0 && d < 0.5) {
+          loc.y += this.v2.x * (d + R); loc.z += this.v2.y * (d + R);
+          if (d + R > pen) { pen = d + R; nx = 0; ny = this.v2.x; nz = this.v2.y; }
+        }
+      }
+      if (pen <= 0) continue;
+      wNow.copy(loc).applyMatrix4(this.mk);
+      wPrev.copy(loc).applyMatrix4(this.mkPrev);
+      x[I] = wNow.x; x[I + 1] = wNow.y; x[I + 2] = wNow.z;
+      const nn = this.t1.set(nx, ny, nz).transformDirection(this.mk);
+      let rx = (x[I] - p[I]) - (wNow.x - wPrev.x), ry = (x[I + 1] - p[I + 1]) - (wNow.y - wPrev.y), rz = (x[I + 2] - p[I + 2]) - (wNow.z - wPrev.z);
+      const rn = rx * nn.x + ry * nn.y + rz * nn.z;
+      rx -= rn * nn.x; ry -= rn * nn.y; rz -= rn * nn.z;
+      const rt = Math.hypot(rx, ry, rz);
+      if (rt < 1e-9) continue;
+      const k = rt < MU_S * pen ? 1 : Math.min(1, (MU_K * pen) / rt);
+      x[I] -= rx * k; x[I + 1] -= ry * k; x[I + 2] -= rz * k;
+    }
+  }
+
+  /** The ground surface (heightfield), with friction. */
+  private solveGround() {
+    const { x, p } = this;
+    const T = this.terrain, R = GRAIN_R, e = T.cellSize;
+    for (let i = 0; i < this.n; i++) {
+      if (this.shield[i]) continue;
+      const I = i * 3;
+      const gx = x[I], gz = x[I + 2];
+      const hgt = T.heightAt(gx, gz);
+      if (x[I + 1] - R >= hgt) continue;
+      // Surface normal from the heightfield.
+      let nx = T.heightAt(gx - e, gz) - T.heightAt(gx + e, gz), nz = T.heightAt(gx, gz - e) - T.heightAt(gx, gz + e), ny = 2 * e;
+      const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+      const pen = (hgt + R - x[I + 1]) * ny;
+      x[I] += nx * pen; x[I + 1] += ny * pen; x[I + 2] += nz * pen;
+      let rx = x[I] - p[I], ry = x[I + 1] - p[I + 1], rz = x[I + 2] - p[I + 2];
+      const rn = rx * nx + ry * ny + rz * nz;
+      // Soil does not bounce, and a grain caught under the surface is lifted out, not thrown:
+      // no outward velocity comes from the push.
+      if (rn > 0) { p[I] += nx * rn; p[I + 1] += ny * rn; p[I + 2] += nz * rn; }
+      rx -= rn * nx; ry -= rn * ny; rz -= rn * nz;
+      const rt = Math.hypot(rx, ry, rz);
+      if (rt < 1e-9) continue;
+      const k = rt < MU_GROUND * pen ? 1 : Math.min(1, (MU_K * pen) / rt);
+      x[I] -= rx * k; x[I + 1] -= ry * k; x[I + 2] -= rz * k;
+    }
+  }
+
+  /** Which grains are in the bucket; grains at rest on the ground merge back into it. */
+  private settle(dt: number) {
+    const S = this.shape, T = this.terrain;
+    if (S?.ok) this.inv.copy(this.m1).invert();
+    let inBucket = 0;
+    for (let i = this.n - 1; i >= 0; i--) {
+      const I = i * 3;
+      this.age[i] += dt;
+      let near = false;
+      this.inB[i] = 0;
+      if (S?.ok) {
+        const loc = this.t1.set(this.x[I], this.x[I + 1], this.x[I + 2]).applyMatrix4(this.inv);
+        const ax = Math.abs(loc.x - S.cx);
+        if (ax < S.halfW + 0.05) {
+          const bey = S.beyond(loc.y, loc.z);
+          if (S.inside(loc.y, loc.z) || (bey > 0 && bey < 0.6 && S.overCavity(loc.y, loc.z))) { this.inB[i] = 1; inBucket++; }
+        }
+        near = ax < S.halfW + PLATE + 0.3 && loc.y > S.y0 - 0.3 && loc.y < S.y1 + 0.3 && loc.z > S.z0 - 0.3 && loc.z < S.z1 + 0.3;
+      }
+      const vx = this.v[I], vy = this.v[I + 1], vz = this.v[I + 2];
+      const speed = Math.hypot(vx, vy, vz);
+      this.still[i] = speed < 0.25 ? this.still[i] + dt : 0;
+      const gx = this.x[I], gz = this.x[I + 2];
+      if (!T.inBounds(gx, gz, 1)) { this.bake(i); continue; }
+      const hgt = T.heightAt(gx, gz);
+      const touching = this.x[I + 1] - GRAIN_R - hgt < 0.03;
+      if (this.inB[i]) continue;
+      if ((touching && this.still[i] > (near ? 0.4 : 0.12)) || (!near && this.still[i] > 1.5) || this.age[i] > 40 || this.x[I + 1] < hgt - 0.5) {
+        this.bake(i);
+      }
+    }
+    this.bucketLoad = inBucket * GRAIN_VOL;
+  }
+
+  /** Merge grain i into the ground where it lies (exact volume) and free it. */
+  private bake(i: number) {
+    const I = i * 3, T = this.terrain;
+    const lim = T.half - 1.5;
+    const gx = Math.max(-lim, Math.min(lim, this.x[I])), gz = Math.max(-lim, Math.min(lim, this.x[I + 2]));
+    T.depositAt(gx, gz, GRAIN_VOL);
+    if (this.r() < 0.12) this.clods.add(gx, gz, this.size[i] * (0.8 + this.r() * 0.6), this.tint[i]);
+    this.removeAt(i);
+  }
+
+  private removeAt(i: number) {
+    const last = --this.n;
+    if (i === last) return;
+    for (let c = 0; c < 3; c++) {
+      this.x[i * 3 + c] = this.x[last * 3 + c]; this.p[i * 3 + c] = this.p[last * 3 + c]; this.v[i * 3 + c] = this.v[last * 3 + c];
+      this.cell[i * 3 + c] = this.cell[last * 3 + c];
+    }
+    for (let c = 0; c < 4; c++) this.rot[i * 4 + c] = this.rot[last * 4 + c];
+    this.still[i] = this.still[last]; this.age[i] = this.age[last]; this.inB[i] = this.inB[last]; this.shield[i] = this.shield[last];
+    this.size[i] = this.size[last]; this.tint[i] = this.tint[last];
+  }
+
+  /** Draw the grains: lumps of soil that tumble as they move. */
+  sync(dt: number) {
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), dq = new THREE.Quaternion();
+    const pos = new THREE.Vector3(), sc = new THREE.Vector3(), ax = new THREE.Vector3();
+    let colours = false;
+    for (let i = 0; i < this.n; i++) {
+      const I = i * 3;
+      q.set(this.rot[i * 4], this.rot[i * 4 + 1], this.rot[i * 4 + 2], this.rot[i * 4 + 3]);
+      const vx = this.v[I], vz = this.v[I + 2];
+      const sp = Math.hypot(vx, vz);
+      if (sp > 0.05 && !this.inB[i]) {
+        ax.set(vz, 0, -vx).divideScalar(sp);
+        dq.setFromAxisAngle(ax, (sp * dt) / GRAIN_R * 0.6);
+        q.premultiply(dq).normalize();
+        this.rot[i * 4] = q.x; this.rot[i * 4 + 1] = q.y; this.rot[i * 4 + 2] = q.z; this.rot[i * 4 + 3] = q.w;
+      }
+      pos.set(this.x[I], this.x[I + 1], this.x[I + 2]);
+      const s = this.size[i];
+      this.mesh.setMatrixAt(i, m.compose(pos, q, sc.set(s, s * 0.8, s)));
+      if (this.shownTint[i] !== this.tint[i]) { this.mesh.setColorAt(i, TINTS[this.tint[i]]); this.shownTint[i] = this.tint[i]; colours = true; }
+    }
+    this.mesh.count = this.n;
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (colours && this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+  }
+}
+
+function convexHull(points: THREE.Vector2[]): THREE.Vector2[] {
+  const p = points.slice().sort((a, b) => a.x - b.x || a.y - b.y);
+  const cross = (o: THREE.Vector2, a: THREE.Vector2, b: THREE.Vector2) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: THREE.Vector2[] = [], upper: THREE.Vector2[] = [];
+  for (const q of p) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop(); lower.push(q); }
+  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop(); upper.push(q); }
+  upper.pop(); lower.pop();
+  return lower.concat(upper); // counter-clockwise
+}

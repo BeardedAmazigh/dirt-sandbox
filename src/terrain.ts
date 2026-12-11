@@ -11,11 +11,13 @@ import { GROUPS_EXTRA } from './groups';
  *   loose – disturbed / dumped material: slumps at its angle of repose (~36°)
  */
 
-export const N = 256; // cells per side
-export const CELL = 0.5; // metres per cell
+export const N = 512; // cells per side
+export const CELL = 0.25; // metres per cell: fine enough to show each bucket bite
 export const SIZE = N * CELL; // 128 m
 export const HALF = SIZE / 2;
 const V = N + 1; // vertices per side
+const TILE = 64; // collider tile, in cells
+const TILES = N / TILE;
 
 // Loose soil: starts to slide above its static angle of repose and stops at the
 // (lower) dynamic angle, so slopes fail in quick slumps and then hold.
@@ -75,8 +77,10 @@ export class Terrain {
 
   mesh: THREE.Mesh;
   private geo: THREE.BufferGeometry;
-  private collider: RAPIER.Collider | null = null;
   private body: RAPIER.RigidBody;
+  // The physics collider is split into tiles so a dig only rebuilds the tiles it touched.
+  private tiles: (RAPIER.Collider | null)[] = new Array(TILES * TILES).fill(null);
+  private tileDirty = new Uint8Array(TILES * TILES);
 
   // Dirty rectangle for relaxation (vertex coords, inclusive).
   private rx0 = V; private rz0 = V; private rx1 = -1; private rz1 = -1;
@@ -142,6 +146,7 @@ export class Terrain {
     this.mesh.layers.enable(2); // terrain layer for the outline pass
 
     this.body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    this.tileDirty.fill(1);
     this.rebuildCollider();
   }
 
@@ -149,6 +154,34 @@ export class Terrain {
   height(i: number) { return this.rock[i] + this.soil[i] + this.loose[i]; }
 
   toGrid(x: number) { return (x + HALF) / CELL; }
+  /** World coordinate of grid line i. */
+  gridX(i: number) { return i * CELL - HALF; }
+  get cellSize() { return CELL; }
+  get cellArea() { return CELL * CELL; }
+  get half() { return HALF; }
+
+  /**
+   * Remove up to `depth` metres of earth from the top of vertex (ix, iz): loose first, then
+   * native soil, never rock. Returns the volume removed (m³).
+   */
+  /** Native (compact) soil volume removed by the last take(). */
+  lastNative = 0;
+  take(ix: number, iz: number, depth: number): number {
+    this.lastNative = 0;
+    if (ix < 1 || iz < 1 || ix > N - 1 || iz > N - 1 || depth <= 0) return 0;
+    const i = iz * V + ix;
+    const fromLoose = Math.min(this.loose[i], depth);
+    this.loose[i] -= fromLoose;
+    const fromSoil = Math.min(this.soil[i], depth - fromLoose);
+    this.soil[i] -= fromSoil;
+    const took = fromLoose + fromSoil;
+    this.lastNative = fromSoil * CELL * CELL;
+    if (took <= 0) return 0;
+    if (fromSoil > 0) this.fresh[i] = 1;
+    this.disturb(ix, iz, 255, 140);
+    this.markDirty(ix, iz);
+    return took * CELL * CELL;
+  }
 
   /** Bilinear surface height at world (x, z). */
   heightAt(x: number, z: number): number {
@@ -179,6 +212,10 @@ export class Terrain {
     if (iz < this.sz0) this.sz0 = iz; if (iz > this.sz1) this.sz1 = iz;
     this.meshDirty = true;
     this.colliderDirty = true;
+    // A vertex on a tile edge belongs to both tiles.
+    const tx0 = Math.max(0, Math.floor((ix - 1) / TILE)), tx1 = Math.min(TILES - 1, Math.floor(ix / TILE));
+    const tz0 = Math.max(0, Math.floor((iz - 1) / TILE)), tz1 = Math.min(TILES - 1, Math.floor(iz / TILE));
+    for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) this.tileDirty[tz * TILES + tx] = 1;
   }
 
   /** Raise disturbance at a vertex, with a softer ring so edges blend into the meadow. */
@@ -258,10 +295,15 @@ export class Terrain {
     const h = volume / (CELL * CELL);
     const ws = [(1 - fx) * (1 - fz), fx * (1 - fz), (1 - fx) * fz, fx * fz];
     const ofs = [[0, 0], [1, 0], [0, 1], [1, 1]];
+    // A grain or two only browns the grass where it lands; a real dump buries it.
+    const small = volume < 0.02;
     for (let k = 0; k < 4; k++) {
       const jx = ix + ofs[k][0], jz = iz + ofs[k][1];
       this.loose[jz * V + jx] += h * ws[k];
-      this.disturb(jx, jz, 255, 110);
+      if (small) {
+        if (ws[k] > 0.25) { const j = jz * V + jx; this.disturbed[j] = Math.min(255, this.disturbed[j] + 90); this.markDirty(jx, jz); }
+        else this.markDirty(jx, jz);
+      } else this.disturb(jx, jz, 255, 110);
     }
   }
 
@@ -333,7 +375,7 @@ export class Terrain {
     if (this.colliderDirty && this.colliderTimer <= 0) {
       this.rebuildCollider();
       this.colliderDirty = false;
-      this.colliderTimer = 0.15;
+      this.colliderTimer = 0.1;
     }
   }
 
@@ -360,7 +402,7 @@ export class Terrain {
     const cover = this.soil[i] + this.loose[i];
     if (cover < 0.06) {
       // Exposed rock: streaky grey.
-      const streak = hash2(ix * 3, Math.floor(iz / 6)) * 0.6 + n * 0.4;
+      const streak = hash2(ix * 3, Math.floor(iz / 12)) * 0.6 + n * 0.4;
       out.copy(COL_ROCK).lerp(COL_ROCK_DARK, streak * 0.7);
       return;
     }
@@ -376,7 +418,7 @@ export class Terrain {
 
     // Cheap ambient occlusion from local concavity: pits darken, ridges catch light.
     let sum = 0, cnt = 0;
-    for (let dz = -3; dz <= 3; dz += 3) for (let dx = -3; dx <= 3; dx += 3) {
+    for (let dz = -6; dz <= 6; dz += 6) for (let dx = -6; dx <= 6; dx += 6) {
       const jx = Math.min(N, Math.max(0, ix + dx)), jz = Math.min(N, Math.max(0, iz + dz));
       sum += this.height(jz * V + jx); cnt++;
     }
@@ -415,16 +457,25 @@ export class Terrain {
 
   private rebuildCollider() {
     // Rapier heightfield layout: rows along Z, columns along X, column-major storage.
-    const h = new Float32Array(V * V);
-    for (let ix = 0; ix < V; ix++) {
-      for (let iz = 0; iz < V; iz++) {
-        h[iz + ix * V] = this.height(iz * V + ix);
+    const R = TILE + 1;
+    const h = new Float32Array(R * R);
+    for (let t = 0; t < TILES * TILES; t++) {
+      if (!this.tileDirty[t]) continue;
+      this.tileDirty[t] = 0;
+      const tx = t % TILES, tz = (t / TILES) | 0;
+      for (let ix = 0; ix < R; ix++) {
+        for (let iz = 0; iz < R; iz++) {
+          h[iz + ix * R] = this.height((tz * TILE + iz) * V + tx * TILE + ix);
+        }
       }
+      const old = this.tiles[t];
+      if (old) this.world.removeCollider(old, false);
+      const span = TILE * CELL;
+      const desc = RAPIER.ColliderDesc.heightfield(TILE, TILE, h, { x: span, y: 1, z: span }).setFriction(0.9)
+        .setTranslation(-HALF + (tx + 0.5) * span, 0, -HALF + (tz + 0.5) * span)
+        .setCollisionGroups(GROUPS_EXTRA.terrain);
+      this.tiles[t] = this.world.createCollider(desc, this.body);
     }
-    if (this.collider) this.world.removeCollider(this.collider, false);
-    const desc = RAPIER.ColliderDesc.heightfield(N, N, h, { x: SIZE, y: 1, z: SIZE }).setFriction(0.9)
-      .setCollisionGroups(GROUPS_EXTRA.terrain);
-    this.collider = this.world.createCollider(desc, this.body);
   }
 
   /** Total material above rock, for conservation checks. */
@@ -445,7 +496,7 @@ function fbmCache(ix: number, iz: number) {
   const i = iz * V + ix;
   let v = patchCache[i];
   if (Number.isNaN(v)) {
-    v = fbm(ix * 0.04, iz * 0.04, 3) * 0.5 + 0.5;
+    v = fbm(ix * 0.02, iz * 0.02, 3) * 0.5 + 0.5;
     patchCache[i] = v;
   }
   return v;

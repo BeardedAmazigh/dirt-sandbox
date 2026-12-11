@@ -53,6 +53,6 @@ export class Hud {
     this.loadBar.style.width = `${Math.round(frac * 100)}%`;
     this.loadText.textContent = `${ex.load.toFixed(2)} m³`;
     this.moved.textContent = ex.moved.toFixed(1);
-    this.stats.textContent = `${fps.toFixed(0)} fps · ${particles} dirt particles${muted ? ' · muted' : ''}`;
+    this.stats.textContent = `${fps.toFixed(0)} fps · ${particles} soil grains${muted ? ' · muted' : ''}`;
   }
 }

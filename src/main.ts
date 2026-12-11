@@ -3,7 +3,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { Renderer } from './render';
 import { Terrain, HALF } from './terrain';
 import { createSky, createLights, createFarTerrain, Forest, Grass, Boulders } from './scenery';
-import { DirtParticles, Clods } from './dirt';
+import { Clods } from './dirt';
+import { GranularSim } from './granular';
 import { Excavator, ExcavatorInput } from './excavator';
 import { Input } from './input';
 import { Hud } from './hud';
@@ -32,7 +33,7 @@ async function main() {
   const forest = new Forest(scene, world, terrain);
   const grass = new Grass(scene, terrain);
   const clods = new Clods(scene, terrain);
-  const dirt = new DirtParticles(scene, world, terrain, clods);
+  const grains = new GranularSim(scene, terrain, clods);
   const boulders = new Boulders(scene, world, terrain);
   terrain.onSurfaceChanged = (x0, z0, x1, z1) => {
     grass.onSurfaceChanged(x0, z0, x1, z1);
@@ -52,7 +53,7 @@ async function main() {
   } catch (e) {
     console.warn('Excavator model failed to load; using the built-in one.', e);
   }
-  const excavator = new Excavator(scene, world, terrain, dirt, 4, 6, Math.PI * 0.85, rig);
+  const excavator = new Excavator(scene, world, terrain, grains, 4, 6, Math.PI * 0.85, rig);
 
   const input = new Input(renderer.gl.domElement);
   const hud = new Hud();
@@ -78,10 +79,10 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, terrain, dirt, ctl, world, cam,
+    excavator, terrain, grains, ctl, world, cam,
     overrideInput: null as null | Partial<ExcavatorInput>,
     stepFixed: (n: number) => { for (let i = 0; i < n; i++) physicsStep(); },
-    materialDrift: () => terrain.totalMaterial() + excavator.load + excavator.spillBuf + dirt.inFlight - totalAtStart,
+    materialDrift: () => terrain.totalMaterial() + grains.volume - totalAtStart,
   };
   const game = (window as unknown as { __game: { overrideInput: null | Partial<ExcavatorInput> } }).__game;
 
@@ -91,7 +92,6 @@ async function main() {
     if (input.consume('reset')) resetMachine();
     excavator.step(PHYSICS_DT, ctl);
     world.step();
-    dirt.update(PHYSICS_DT);
     terrain.relax(4);
   }
 
@@ -123,7 +123,7 @@ async function main() {
     terrain.update(dt);
     grass.update(dt);
     boulders.sync();
-    dirt.sync();
+    grains.sync(dt);
     excavator.updateVisual();
 
     // Camera
@@ -131,7 +131,7 @@ async function main() {
     cam.yaw -= o.dx * 0.005;
     cam.pitch = THREE.MathUtils.clamp(cam.pitch + o.dy * 0.004, 0.05, 1.35);
     cam.dist = THREE.MathUtils.clamp(cam.dist * Math.pow(1.0015, o.wheel), 5, 45);
-    const tgt = excavator.root.position.clone().add(new THREE.Vector3(0, 2.2, 0));
+    const tgt = (cam as { focus?: THREE.Vector3 }).focus?.clone() ?? excavator.root.position.clone().add(new THREE.Vector3(0, 2.2, 0));
     cam.target.lerp(tgt, 1 - Math.exp(-dt * 6));
     const off = new THREE.Vector3(
       Math.sin(cam.yaw) * Math.cos(cam.pitch), Math.sin(cam.pitch), Math.cos(cam.yaw) * Math.cos(cam.pitch),
@@ -149,7 +149,7 @@ async function main() {
     audio.update(excavator, ctl);
     if (input.consume('mute')) audio.toggleMute();
     if (input.consume('help')) hud.toggleHelp();
-    hud.update(excavator, dirt.count, fpsSmooth, audio.muted);
+    hud.update(excavator, grains.count, fpsSmooth, audio.muted);
 
     renderer.render(scene, camera);
     requestAnimationFrame(frame);
