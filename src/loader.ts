@@ -26,7 +26,7 @@ import type { ExcavatorInput } from './excavator';
  */
 const DEG = Math.PI / 180;
 const MASS = { rear: 9500, cab: 1000, front: 5500, arm: 1800, bucket: 1400 };
-const TYRE = { k: 800000, c: 35000, rayUp: 0.2, rayExtra: 0.45 };
+const TYRE = { k: 800000, c: 70000, rayUp: 0.2, rayExtra: 0.45 };
 const DRIVE = {
   maxSpeed: 4.2, // m/s (≈ 15 km/h: a loader's working gear)
   ramp: 2.2, // m/s² commanded speed ramp
@@ -77,6 +77,8 @@ interface Wheel {
   prev: THREE.Vector3 | null;
   spin: number; // visual rotation (rad)
   comp: number; // last compression (m)
+  compPrev: number | null; // compression the step before (for the damper)
+  compRate: number;
   n: number; // last normal force (N)
   obj: THREE.Group;
   collider: RAPIER.Collider;
@@ -141,7 +143,7 @@ export class WheelLoader {
           .setDensity(0).setFriction(0.8).setCollisionGroups(GROUPS.tyre), this.body);
       this.wheels.push({
         local: w.centre.clone(), front: w.front, left: w.left, r: w.radius, width: w.width,
-        w: 0, hold: 0, jl: 0, jt: 0, prev: null, spin: 0, comp: 0, n: 0, obj: w.obj, collider,
+        w: 0, hold: 0, jl: 0, jt: 0, prev: null, spin: 0, comp: 0, compPrev: null, compRate: 0, n: 0, obj: w.obj, collider,
       });
     }
 
@@ -273,7 +275,14 @@ export class WheelLoader {
       const pv = w.prev ? point.clone().sub(w.prev).divideScalar(dt) : new THREE.Vector3();
       w.prev = point.clone();
       w.comp = TYRE.rayUp + w.r - dist;
-      const normal = hit && w.comp > 0 ? Math.max(0, TYRE.k * w.comp - TYRE.c * pv.dot(up)) : 0;
+      // The tyre's damping acts on how fast it is being squashed (not on the ground point's
+      // motion, which barely moves vertically).
+      // Smoothed a little: the ground mesh is faceted, and its kinks are not real jolts.
+      const rawRate = hit && w.compPrev !== null ? (w.comp - w.compPrev) / dt : 0;
+      w.compRate += (rawRate - w.compRate) * 0.35;
+      const compRate = w.compRate;
+      w.compPrev = hit ? w.comp : null;
+      const normal = hit && w.comp > 0 ? Math.max(0, TYRE.k * w.comp + TYRE.c * compRate) : 0;
       return { w, i, fwd, right, point, normal, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0 };
     });
     // Oscillating rear axle: the rear tyres share their load.
@@ -483,7 +492,7 @@ export class WheelLoader {
   }
 
   resetContacts() {
-    for (const w of this.wheels) { w.prev = null; w.jl = 0; w.jt = 0; w.w = 0; w.hold = 0; }
+    for (const w of this.wheels) { w.prev = null; w.compPrev = null; w.compRate = 0; w.jl = 0; w.jt = 0; w.w = 0; w.hold = 0; }
     this.cmd = 0;
   }
 

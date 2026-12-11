@@ -25,7 +25,7 @@ import type { ExcavatorInput } from './excavator';
  */
 const DEG = Math.PI / 180;
 const MASS = { rear: 7000, cab: 1200, frame: 2600, front: 1400, blade: 2300, push: 1000, ripper: 900 };
-const TYRE = { k: 650000, c: 30000, rayUp: 0.2, rayExtra: 0.45 };
+const TYRE = { k: 650000, c: 50000, rayUp: 0.2, rayExtra: 0.45 };
 const DRIVE = {
   maxSpeed: 5.5, // m/s (≈ 20 km/h)
   ramp: 2.0, // m/s² commanded speed ramp
@@ -76,6 +76,8 @@ interface Wheel {
   w: number; hold: number; jl: number; jt: number;
   prev: THREE.Vector3 | null;
   spin: number; comp: number; n: number;
+  compPrev: number | null;
+  compRate: number;
   obj: THREE.Group;
   collider: RAPIER.Collider;
 }
@@ -156,7 +158,7 @@ export class MotorGrader {
           .setDensity(0).setFriction(0.8).setCollisionGroups(GROUPS.tyre), this.body);
       this.wheels.push({
         local: w.centre.clone(), front: w.front, left: w.left, tandem: w.tandem, r: w.radius, width: w.width,
-        w: 0, hold: 0, jl: 0, jt: 0, prev: null, spin: 0, comp: 0, n: 0, obj: w.obj, collider,
+        w: 0, hold: 0, jl: 0, jt: 0, prev: null, spin: 0, comp: 0, compPrev: null, compRate: 0, n: 0, obj: w.obj, collider,
       });
     }
     const fz = this.wheels.find((w) => w.front)!.local.z;
@@ -307,8 +309,15 @@ export class MotorGrader {
       const pv = w.prev ? point.clone().sub(w.prev).divideScalar(dt) : new THREE.Vector3();
       w.prev = point.clone();
       w.comp = TYRE.rayUp + w.r - dist;
+      // The tyre's damping acts on how fast it is being squashed (not on the ground point's
+      // motion, which barely moves vertically).
+      // Smoothed a little: the ground mesh is faceted, and its kinks are not real jolts.
+      const rawRate = hit && w.compPrev !== null ? (w.comp - w.compPrev) / dt : 0;
+      w.compRate += (rawRate - w.compRate) * 0.35;
+      const compRate = w.compRate;
+      w.compPrev = hit ? w.comp : null;
       // Spring force, unclamped (a tyre off the ground pulls nothing, but its pair's pivot needs the sum).
-      const raw = TYRE.k * w.comp - TYRE.c * (hit ? pv.dot(up) : 0);
+      const raw = TYRE.k * w.comp + TYRE.c * compRate;
       const normal = hit && w.comp > 0 ? Math.max(0, raw) : 0;
       return { w, i, fwd, right, point, normal, raw, hit: !!hit, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0 };
     });
@@ -540,7 +549,7 @@ export class MotorGrader {
   }
 
   resetContacts() {
-    for (const w of this.wheels) { w.prev = null; w.jl = 0; w.jt = 0; w.w = 0; w.hold = 0; }
+    for (const w of this.wheels) { w.prev = null; w.compPrev = null; w.compRate = 0; w.jl = 0; w.jt = 0; w.w = 0; w.hold = 0; }
     this.cmd = 0;
   }
 }
