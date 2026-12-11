@@ -1,0 +1,7 @@
+excavator.glb
+  "Excavator 1" by ✮Unforgettable Name✮ (https://sketchfab.com/austinchasejez23)
+  Source: https://sketchfab.com/3d-models/excavator-1-79abe2fa2d8841bc9af49eda02a68148
+  License: CC BY-NC 4.0 (http://creativecommons.org/licenses/by-nc/4.0/)
+  Non-commercial use only. Placeholder for the prototype; must be replaced
+  before any commercial release.
+  Changes: parts regrouped and re-rigged for animation, rescaled.

@@ -248,6 +248,20 @@ export class Terrain {
     }
   }
 
+  /** Deposit loose material exactly where it lands (bilinear over the 4 nearest vertices). */
+  depositAt(x: number, z: number, volume: number) {
+    const gx = THREE.MathUtils.clamp(this.toGrid(x), 1, N - 1.001), gz = THREE.MathUtils.clamp(this.toGrid(z), 1, N - 1.001);
+    const ix = Math.floor(gx), iz = Math.floor(gz), fx = gx - ix, fz = gz - iz;
+    const h = volume / (CELL * CELL);
+    const ws = [(1 - fx) * (1 - fz), fx * (1 - fz), (1 - fx) * fz, fx * fz];
+    const ofs = [[0, 0], [1, 0], [0, 1], [1, 1]];
+    for (let k = 0; k < 4; k++) {
+      const jx = ix + ofs[k][0], jz = iz + ofs[k][1];
+      this.loose[jz * V + jx] += h * ws[k];
+      this.disturb(jx, jz, 255, 110);
+    }
+  }
+
   /** Mark ground under a track/tyre as driven on (grass torn up, slight rut). */
   trample(x: number, z: number) {
     const ix = Math.round(this.toGrid(x)), iz = Math.round(this.toGrid(z));

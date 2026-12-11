@@ -23,6 +23,7 @@ export class Hud {
         <div class="hint"><kbd>H</kbd> controls</div>
       </div>
       <div class="stats" data-k="stats"></div>
+      <div class="credit">Excavator model: “Excavator 1” by ✮Unforgettable Name✮ (Sketchfab), CC BY-NC 4.0</div>
       <div class="panel help" data-k="help">
         <div class="title">CONTROLS</div>
         <div class="grid">

@@ -1,0 +1,22 @@
+<!doctype html><html><body style="margin:0"><script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+const r = new THREE.WebGLRenderer({ antialias: true }); r.setSize(1000, 700); document.body.appendChild(r.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#ddd');
+scene.add(new THREE.HemisphereLight('#fff', '#666', 2)); const d = new THREE.DirectionalLight('#fff', 2); d.position.set(3, 5, 2); scene.add(d);
+const gltf = await new GLTFLoader().loadAsync('/models/excavator.glb');
+const root = gltf.scene; scene.add(root); root.updateMatrixWorld(true);
+const box = new THREE.Box3().setFromObject(root);
+const meshes = []; root.traverse(o => { if (o.isMesh) meshes.push(o); });
+const info = meshes.map((m, i) => { const b = new THREE.Box3().setFromObject(m); const c = b.getCenter(new THREE.Vector3()), s = b.getSize(new THREE.Vector3());
+  return { i, name: m.name, mat: m.material.name, color: m.material.color?.getHexString(), c: c.toArray().map(v => +v.toFixed(2)), s: s.toArray().map(v => +v.toFixed(2)) }; });
+window.__info = { box: [box.min.toArray(), box.max.toArray()], meshes: info };
+const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, -100, 100); window.__view = (dir, highlight) => {
+  const c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3()); const h = Math.max(s.x, s.y, s.z) * 0.6;
+  cam.left = -h * 1.43; cam.right = h * 1.43; cam.top = h; cam.bottom = -h; cam.updateProjectionMatrix();
+  cam.position.copy(c).add(new THREE.Vector3(...dir).multiplyScalar(10)); cam.lookAt(c);
+  meshes.forEach((m, i) => { if (!m.userData.orig) m.userData.orig = m.material; m.material = highlight ? new THREE.MeshStandardMaterial({ color: highlight(i) }) : m.userData.orig; });
+  r.render(scene, cam);
+};
+document.__root = root; window.__view([1, 0, 0]); window.__ready = true;
+</script></body></html>

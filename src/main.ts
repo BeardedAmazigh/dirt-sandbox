@@ -8,6 +8,7 @@ import { Excavator, ExcavatorInput } from './excavator';
 import { Input } from './input';
 import { Hud } from './hud';
 import { EngineAudio } from './audio';
+import { loadExcavatorRig, ExcavatorRig } from './excavatorModel';
 
 const PHYSICS_DT = 1 / 60;
 const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
@@ -45,7 +46,13 @@ async function main() {
     world.createCollider(RAPIER.ColliderDesc.cuboid(hx, 40, hz).setTranslation(x, 0, z), walls);
   }
 
-  const excavator = new Excavator(scene, world, terrain, dirt, 4, 6, Math.PI * 0.85);
+  let rig: ExcavatorRig | null = null;
+  try {
+    rig = await loadExcavatorRig(`${import.meta.env.BASE_URL}models/excavator.glb`);
+  } catch (e) {
+    console.warn('Excavator model failed to load; using the built-in one.', e);
+  }
+  const excavator = new Excavator(scene, world, terrain, dirt, 4, 6, Math.PI * 0.85, rig);
 
   const input = new Input(renderer.gl.domElement);
   const hud = new Hud();
@@ -74,7 +81,7 @@ async function main() {
     excavator, terrain, dirt, ctl, world, cam,
     overrideInput: null as null | Partial<ExcavatorInput>,
     stepFixed: (n: number) => { for (let i = 0; i < n; i++) physicsStep(); },
-    materialDrift: () => terrain.totalMaterial() + excavator.load + dirt.inFlight - totalAtStart,
+    materialDrift: () => terrain.totalMaterial() + excavator.load + excavator.spillBuf + dirt.inFlight - totalAtStart,
   };
   const game = (window as unknown as { __game: { overrideInput: null | Partial<ExcavatorInput> } }).__game;
 
@@ -96,6 +103,7 @@ async function main() {
     excavator.body.setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), true);
     excavator.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     excavator.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    excavator.resetContacts();
   }
 
   function frame(now: number) {

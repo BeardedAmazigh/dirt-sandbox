@@ -5,6 +5,7 @@ import { DirtParticles } from './dirt';
 import { LAYER_OUTLINE } from './render';
 import { rockGeometry } from './scenery';
 import { GROUPS } from './groups';
+import type { ExcavatorRig } from './excavatorModel';
 
 const DEG = Math.PI / 180;
 
@@ -44,13 +45,21 @@ export class Excavator {
   private houseCollider: RAPIER.Collider;
   private bucketBody: RAPIER.RigidBody;
 
-  private house = new THREE.Group();
-  private boom = new THREE.Group();
-  private stick = new THREE.Group();
-  private bucket = new THREE.Group();
+  private house: THREE.Group = new THREE.Group();
+  private boom: THREE.Group = new THREE.Group();
+  private stick: THREE.Group = new THREE.Group();
+  private bucket: THREE.Group = new THREE.Group();
   private loadMesh: THREE.Mesh;
   private rams: Ram[] = [];
-  private cleats: THREE.InstancedMesh;
+  private cleats: THREE.InstancedMesh | null = null;
+  private rig: ExcavatorRig | null;
+  /** Joint angles at which the visual parts are in their modelled pose. */
+  private rest = { boom: 0, stick: 0, bucket: 0 };
+  // Bucket geometry in bucket-local space (procedural defaults; the rig supplies its own).
+  private tipLocal = new THREE.Vector3(0, -0.04, 1.42);
+  private mouthLocal = new THREE.Vector3(0, 0.28, 0.65);
+  private openingLocal = new THREE.Vector3(0, -1, 0);
+  private bucketW = BUCKET_W;
 
   swing = joint(0, -1e9, 1e9, 32, 60);
   boomJ = joint(28, -45, 62, 22, 70);
@@ -60,12 +69,13 @@ export class Excavator {
   load = 0; // m³ in bucket
   moved = 0; // total m³ dug
   cutting = false;
-  private spillBuf = 0;
+  spillBuf = 0;
   private trackPhase = [0, 0];
   private trackSpeed = [0, 0];
   private prevMouth = new THREE.Vector3();
-  private prevTip = new THREE.Vector3();
-  private contacts: { local: THREE.Vector3; side: number }[] = [];
+  private prevTip = new THREE.Vector3(); // root-local
+  /** Track contacts. eLong/eLat: bristle deflection (m) that holds the track where it grips. */
+  private contacts: { local: THREE.Vector3; side: number; eLong: number; eLat: number; prev: THREE.Vector3 | null }[] = [];
   readonly totalMass: number;
 
   // scratch
@@ -74,7 +84,14 @@ export class Excavator {
   private q = new THREE.Quaternion();
 
   constructor(scene: THREE.Scene, private world: RAPIER.World, private terrain: Terrain,
-              private dirt: DirtParticles, x: number, z: number, yaw = 0) {
+              private dirt: DirtParticles, x: number, z: number, yaw = 0, rig: ExcavatorRig | null = null) {
+    this.rig = rig;
+    if (rig) {
+      this.house = rig.house; this.boom = rig.boom; this.stick = rig.stick; this.bucket = rig.bucket;
+      this.rest = { ...rig.rest };
+      this.tipLocal.copy(rig.tipLocal); this.mouthLocal.copy(rig.mouthLocal);
+      this.openingLocal.copy(rig.openingLocal).normalize(); this.bucketW = rig.bucketWidth;
+    }
     const y = terrain.heightAt(x, z) + RIDE_HEIGHT + 0.3;
     this.body = world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z)
@@ -94,23 +111,26 @@ export class Excavator {
 
     // Kinematic bucket collider so the bucket can shove boulders and dirt.
     this.bucketBody = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased());
+    // A ball behind the cavity (the bucket's back), clear of where dirt pours out.
+    const back = this.mouthLocal.clone().addScaledVector(this.openingLocal, -0.4);
     world.createCollider(
-      RAPIER.ColliderDesc.cuboid(0.56, 0.1, 0.5).setTranslation(0, 0.5, 0.55).setCollisionGroups(GROUPS.tool),
+      RAPIER.ColliderDesc.ball(0.38).setTranslation(back.x, back.y, back.z).setCollisionGroups(GROUPS.tool),
       this.bucketBody);
 
     for (const side of [-1, 1]) {
       for (let k = 0; k < 6; k++) {
         const zc = -TRACK_LEN / 2 + 0.35 + (k / 5) * (TRACK_LEN - 0.7);
-        this.contacts.push({ local: new THREE.Vector3(side * TRACK_HALF_SPAN, 0, zc), side });
+        this.contacts.push({ local: new THREE.Vector3(side * TRACK_HALF_SPAN, 0, zc), side, eLong: 0, eLat: 0, prev: null });
       }
     }
 
-    this.cleats = this.buildMeshes();
+    if (rig) this.root.add(rig.model);
+    else this.cleats = this.buildMeshes();
     this.loadMesh = new THREE.Mesh(
       rockGeometry(77, 1, 1),
       new THREE.MeshStandardMaterial({ color: '#a2552d', roughness: 1, flatShading: true }),
     );
-    this.loadMesh.position.set(0, 0.28, 0.62);
+    this.loadMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), this.openingLocal);
     this.loadMesh.castShadow = true;
     this.bucket.add(this.loadMesh);
     this.root.traverse((o) => {
@@ -123,7 +143,7 @@ export class Excavator {
     this.syncVisual();
     this.bucket.updateWorldMatrix(true, true);
     this.mouthWorld(this.prevMouth);
-    this.tipWorld(this.prevTip);
+    this.root.worldToLocal(this.tipWorld(this.prevTip));
   }
 
   // ------------------------------------------------------------------ meshes
@@ -299,6 +319,9 @@ export class Excavator {
       for (const j of [this.swing, this.boomJ, this.stickJ, this.bucketJ]) j.vel *= 0.3;
       this.syncVisual();
       this.root.updateMatrixWorld(true);
+      // The snap-back is not bucket motion: don't let next step read it as pressing down.
+      this.root.worldToLocal(this.tipWorld(this.prevTip));
+      this.mouthWorld(this.prevMouth);
     }
 
     // Move the kinematic bucket collider.
@@ -318,7 +341,7 @@ export class Excavator {
   }
 
   private tracks(dt: number, input: ExcavatorInput) {
-    const maxSpeed = 1.7, turnSpeed = 1.1;
+    const maxSpeed = 1.7, turnSpeed = 0.75;
     const target = [
       input.throttle * maxSpeed + input.steer * turnSpeed, // left track
       input.throttle * maxSpeed - input.steer * turnSpeed, // right track
@@ -337,24 +360,22 @@ export class Excavator {
     const down = up.clone().negate();
     const k = 160000, c = 22000;
     const mPer = this.totalMass / this.contacts.length;
-    const linvel = this.body.linvel(), angvel = this.body.angvel();
-    const lv = new THREE.Vector3(linvel.x, linvel.y, linvel.z);
-    const av = new THREE.Vector3(angvel.x, angvel.y, angvel.z);
-    const com = this.body.worldCom();
-    const comV = new THREE.Vector3(com.x, com.y, com.z);
     let grounded = 0;
 
     for (const ct of this.contacts) {
       const origin = ct.local.clone().applyQuaternion(rot).add(pos);
+      // Contact-point velocity from how far it actually moved. (Reading the body's
+      // velocity mid-step carries the gravity increment, which on a tilted machine
+      // shows up as fake slip and made a parked machine creep.)
+      const pv = ct.prev ? origin.clone().sub(ct.prev).divideScalar(dt) : new THREE.Vector3();
+      ct.prev = origin.clone();
       const ray = new RAPIER.Ray(origin, down);
       const hit = this.world.castRay(ray, RAY_LEN, true, undefined, GROUPS.groundQuery, undefined, this.body);
-      if (!hit) continue;
+      if (!hit) { ct.eLong = 0; ct.eLat = 0; continue; }
       grounded++;
       const dist = hit.timeOfImpact;
       const compression = RIDE_HEIGHT - dist;
       const point = origin.clone().addScaledVector(down, dist);
-      // Velocity of the body at the contact point.
-      const pv = av.clone().cross(point.clone().sub(comV)).add(lv);
       const vUp = pv.dot(up);
       let normal = compression > 0 ? k * compression - c * vUp : 0;
       if (compression <= 0) {
@@ -368,8 +389,28 @@ export class Excavator {
       const mu = loose > 0.15 ? 0.65 : 0.9;
       const vTrack = this.trackSpeed[ct.side < 0 ? 1 : 0];
       const vf = pv.dot(fwd), vl = pv.dot(right);
-      const fLong = THREE.MathUtils.clamp(mPer * (vTrack - vf) / 0.12, -mu * normal, mu * normal);
-      const fLat = THREE.MathUtils.clamp(-mPer * vl / 0.12, -0.75 * mu * normal, 0.75 * mu * normal);
+      // Stick-slip ("bristle") friction: the grousers hold their spot on the ground like a stiff
+      // spring, so a parked machine stays put on slopes and under arm loads instead of creeping.
+      // Only when the needed force exceeds friction does the track slip.
+      const slipLong = vTrack - vf, slipLat = -vl;
+      let fLong = 0, fLat = 0;
+      if (normal > 0) {
+        ct.eLong += slipLong * dt;
+        ct.eLat += slipLat * dt;
+        fLong = GRIP_K * mPer * ct.eLong + GRIP_C * mPer * slipLong;
+        fLat = GRIP_K * mPer * ct.eLat + GRIP_C * mPer * slipLat;
+        const maxLong = mu * normal, maxLat = 0.8 * mu * normal;
+        if (Math.abs(fLong) > maxLong) {
+          fLong = Math.sign(fLong) * maxLong;
+          ct.eLong = THREE.MathUtils.clamp(ct.eLong, -maxLong / (GRIP_K * mPer), maxLong / (GRIP_K * mPer));
+        }
+        if (Math.abs(fLat) > maxLat) {
+          fLat = Math.sign(fLat) * maxLat;
+          ct.eLat = THREE.MathUtils.clamp(ct.eLat, -maxLat / (GRIP_K * mPer), maxLat / (GRIP_K * mPer));
+        }
+      } else {
+        ct.eLong = 0; ct.eLat = 0;
+      }
       const f = up.clone().multiplyScalar(normal).addScaledVector(fwd, fLong).addScaledVector(right, fLat);
       this.body.applyImpulseAtPoint(f.multiplyScalar(dt), point, true);
       if (Math.abs(vf) > 0.05 || Math.abs(vTrack) > 0.05) this.terrain.trample(point.x, point.z);
@@ -391,20 +432,25 @@ export class Excavator {
     this.body.applyImpulseAtPoint({ x: 0, y: -bucketMass * g * dt, z: 0 }, this.v3, true);
   }
 
-  private tipWorld(out: THREE.Vector3) { return this.bucket.localToWorld(out.set(0, -0.04, 1.42)); }
-  private mouthWorld(out: THREE.Vector3) { return this.bucket.localToWorld(out.set(0, 0.28, 0.65)); }
+  private tipWorld(out: THREE.Vector3) { return this.bucket.localToWorld(out.copy(this.tipLocal)); }
+  private mouthWorld(out: THREE.Vector3) { return this.bucket.localToWorld(out.copy(this.mouthLocal)); }
 
   /** Returns true when the arm should stall this step. */
+  private prevPen = 0;
   private dig(dt: number): boolean {
     const tip = this.tipWorld(new THREE.Vector3());
-    const tipVel = tip.clone().sub(this.prevTip).divideScalar(Math.max(dt, 1e-4));
-    this.prevTip.copy(tip);
+    // Tip velocity from the arm's own motion (machine frame), so the body rocking on its
+    // suspension is not mistaken for the operator driving the bucket somewhere.
+    const tipL = this.root.worldToLocal(tip.clone());
+    const tipVel = tipL.clone().sub(this.prevTip).divideScalar(Math.max(dt, 1e-4))
+      .applyQuaternion(this.root.getWorldQuaternion(new THREE.Quaternion()));
+    this.prevTip.copy(tipL);
     const ground = this.terrain.heightAt(tip.x, tip.z);
     const rockY = this.terrain.rockAt(tip.x, tip.z);
     this.cutting = false;
 
     const bq = this.bucket.getWorldQuaternion(new THREE.Quaternion());
-    const opening = new THREE.Vector3(0, -1, 0).applyQuaternion(bq); // direction the cavity opens
+    const opening = this.openingLocal.clone().applyQuaternion(bq); // direction the cavity opens
     const teeth = new THREE.Vector3(0, 0, 1).applyQuaternion(bq);
     const hq = this.house.getWorldQuaternion(new THREE.Quaternion());
     const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(hq);
@@ -418,21 +464,36 @@ export class Excavator {
     const liftingOut = dir.y > 0.3; // pulling the bucket up out of the ground is always allowed
     const room = BUCKET_CAPACITY - this.load;
 
-    if (tip.y < ground - 0.01 && scooping && room > 1e-3 && this.terrain.inBounds(tip.x, tip.z, 2)) {
+    // Moving through soil: mouth-first or teeth-first scoops; lifting out or sweeping
+    // sideways just passes through. Only pressing the back of the bucket down is "solid".
+    const pressingDown = !scooping && !liftingOut && dir.y < -0.2 && speed > 0.02;
+    const buriedTip = tip.y < ground - 0.01 && this.terrain.inBounds(tip.x, tip.z, 2);
+    if (buriedTip && !pressingDown && speed > 0.02) {
       const floor = Math.max(tip.y, rockY);
-      // At most the volume the bucket mouth sweeps this step.
-      const swept = BUCKET_W * 1.0 * speed * dt;
+      // Volume swept this step: bucket width × depth below the surface × distance moved.
+      const depth = Math.min(ground - floor, 0.6);
+      const swept = this.bucketW * depth * speed * dt;
       const cut = this.terrain.cut(tip.x - fwd.x * 0.3, tip.z - fwd.z * 0.3, fwd.x, fwd.z,
-        BUCKET_W / 2, 0.45, floor, Math.min(room, swept));
+        this.bucketW / 2, 0.45, floor, swept);
       if (cut > 0) {
-        this.load += cut;
-        this.moved += cut;
+        const take = scooping ? Math.min(room, cut) : 0;
+        this.load += take;
+        this.moved += take;
         this.cutting = true;
+        // What does not fit is shoved ahead of the bucket into a heap.
+        const extra = cut - take;
+        if (extra > 0) {
+          const hx = Math.abs(dir.x) + Math.abs(dir.z) > 0.2 ? dir.x : fwd.x;
+          const hz = Math.abs(dir.x) + Math.abs(dir.z) > 0.2 ? dir.z : fwd.z;
+          const hl = Math.hypot(hx, hz) || 1;
+          this.terrain.depositAt(tip.x + (hx / hl) * 0.9, tip.z + (hz / hl) * 0.9, extra);
+        }
       }
     }
 
-    // Reaction: pressing the bucket into rock, or into ground it is not cutting, lifts the machine.
-    const solidY = (scooping && room > 1e-3) || liftingOut ? rockY : Math.max(rockY, ground - 0.05);
+    // Reaction: the bucket pressed into rock, or its back pushed down into the ground,
+    // lifts the machine (and the arm stalls rather than driving through).
+    const solidY = pressingDown ? Math.max(rockY, ground - 0.05) : rockY;
     const pen = solidY - tip.y;
     let stall = false;
     if (pen > 0) {
@@ -440,27 +501,31 @@ export class Excavator {
       const f = Math.min(pen * 500000, this.totalMass * 9.81 * 0.5);
       this.body.applyImpulseAtPoint({ x: 0, y: f * dt, z: 0 }, tip, true);
       this.cutting = true;
-      stall = pen > 0.08;
+      // Stall only motion that drives deeper; backing out of rock is always allowed.
+      stall = pen > 0.08 && pen > this.prevPen + 1e-4;
     }
+    this.prevPen = Math.max(pen, 0);
 
-    // Spill when the mouth tips past horizontal.
+    // Retention: how much the bucket can hold at its current tilt. Upright it holds the
+    // full load; tilted, only the part that no longer fits pours out over the lip.
     const mouthN = opening;
-    // Material stays while the opening faces up, or while the bucket is still buried.
-    const openUp = mouthN.y; // 1 = opening straight up (holding)
+    const openUp = mouthN.y; // 1 = opening straight up
     const mouth = this.mouthWorld(new THREE.Vector3());
     const mouthVel = mouth.clone().sub(this.prevMouth).divideScalar(Math.max(dt, 1e-4));
     this.prevMouth.copy(mouth);
     const buried = this.mouthWorld(this.v3b).y < this.terrain.heightAt(this.v3b.x, this.v3b.z);
-    if (this.load > 0 && openUp < 0.45 && !buried) {
-      const rate = THREE.MathUtils.clamp((0.45 - openUp) / 0.7, 0.05, 1) * 1.8;
-      const dv = Math.min(this.load, rate * dt);
+    const holdable = BUCKET_CAPACITY * THREE.MathUtils.smoothstep(openUp, -0.55, 0.35);
+    const excess = this.load - holdable;
+    if (excess > 1e-4 && !buried) {
+      const rate = 0.4 + 3.0 * THREE.MathUtils.clamp(excess / BUCKET_CAPACITY, 0, 1); // trickle → pour
+      const dv = Math.min(excess, rate * dt);
       this.load -= dv;
       this.spillBuf += dv;
       const right = new THREE.Vector3(1, 0, 0).applyQuaternion(bq);
       while (this.spillBuf >= PARTICLE_VOLUME) {
         this.spillBuf -= PARTICLE_VOLUME;
         const p = mouth.clone()
-          .addScaledVector(right, (Math.random() - 0.5) * (BUCKET_W - 0.3))
+          .addScaledVector(right, (Math.random() - 0.5) * (this.bucketW - 0.3))
           .addScaledVector(mouthN, 0.12 + Math.random() * 0.2);
         const v = mouthVel.clone().multiplyScalar(0.8).addScaledVector(mouthN, 0.6);
         this.dirt.spawn(p, v, PARTICLE_VOLUME);
@@ -481,19 +546,20 @@ export class Excavator {
     this.root.position.set(t.x, t.y, t.z);
     this.root.quaternion.set(r.x, r.y, r.z, r.w);
     this.house.rotation.y = this.swing.angle;
-    this.boom.rotation.x = -this.boomJ.angle;
-    this.stick.rotation.x = -this.stickJ.angle;
-    this.bucket.rotation.x = -this.bucketJ.angle;
+    this.boom.rotation.x = -(this.boomJ.angle - this.rest.boom);
+    this.stick.rotation.x = -(this.stickJ.angle - this.rest.stick);
+    this.bucket.rotation.x = -(this.bucketJ.angle - this.rest.bucket);
     const lf = Math.cbrt(Math.max(0, this.load / BUCKET_CAPACITY));
     this.loadMesh.visible = this.load > 0.01;
     this.loadMesh.scale.set(0.5 * lf, 0.32 * lf, 0.5 * lf);
-    this.loadMesh.position.set(0, 0.42 - 0.12 * lf, 0.66);
+    this.loadMesh.position.copy(this.mouthLocal).addScaledVector(this.openingLocal, -(0.14 - 0.12 * lf));
   }
 
   /** Per-frame visual extras (rams, cleats). */
   updateVisual() {
     this.syncVisual();
     this.root.updateMatrixWorld(true);
+    if (this.rig) { this.rig.update(); return; }
     for (const ram of this.rams) ram.update(this.root);
     // Cleats run around a stadium-shaped loop per track.
     const m = new THREE.Matrix4(), p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3(1, 1, 1);
@@ -512,13 +578,21 @@ export class Excavator {
         p.set(x, y + TRACK_Y, z);
         q.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -ang);
         m.compose(p, q, s);
-        this.cleats.setMatrixAt(i++, m);
+        this.cleats!.setMatrixAt(i++, m);
       }
     }
-    this.cleats.instanceMatrix.needsUpdate = true;
+    this.cleats!.instanceMatrix.needsUpdate = true;
   }
 
   get bucketCapacity() { return BUCKET_CAPACITY; }
+  /** Forget track contact history (after a teleport or reset). */
+  resetContacts() {
+    for (const c of this.contacts) { c.prev = null; c.eLong = 0; c.eLat = 0; }
+  }
+  /** World-space direction the bucket's open face points (debug/tests). */
+  openingDir() {
+    return this.openingLocal.clone().applyQuaternion(this.bucket.getWorldQuaternion(new THREE.Quaternion()));
+  }
   get speed() {
     const v = this.body.linvel();
     return Math.hypot(v.x, v.z);
@@ -530,6 +604,9 @@ const STICK_LEN = 2.9;
 const BUCKET_W = 1.15;
 const CLEATS_PER_TRACK = 34;
 const TRACK_Y = -0.12;
+/** Grip stiffness (1/s², per unit contact mass) and damping (1/s). ~2.2 Hz, near-critical. */
+const GRIP_K = 190;
+const GRIP_C = 24;
 
 /** A hydraulic cylinder drawn between two anchors on different parts. */
 class Ram {

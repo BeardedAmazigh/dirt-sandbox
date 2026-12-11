@@ -59,6 +59,14 @@ src/
 docs/research.md  research and technical plan
 ```
 
+## Credits and licences
+
+- Excavator model: ["Excavator 1"](https://sketchfab.com/3d-models/excavator-1-79abe2fa2d8841bc9af49eda02a68148)
+  by ✮Unforgettable Name✮ on Sketchfab, licensed **CC BY-NC 4.0** (credit required, no commercial use).
+  It is a placeholder: it must be replaced by our own model before any commercial release.
+  It is rigged at load time in `src/excavatorModel.ts`; the game falls back to the procedural
+  excavator if the file is missing. `tools/inspect.html` is a dev page for inspecting the model's meshes.
+
 ## Next up (see roadmap in docs)
 
 1. Physics in a Web Worker; WebGPU compute for terrain relaxation.

@@ -51,9 +51,10 @@ export class DirtParticles {
 
   spawn(pos: THREE.Vector3, vel: THREE.Vector3, volume: number) {
     if (this.items.length >= MAX) {
-      // Out of particles: put the material straight back into the ground.
-      this.terrain.deposit(pos.x, pos.z, volume);
-      return;
+      // Out of particles: retire the oldest one into the ground to make room.
+      let oldest = 0;
+      for (let k = 1; k < this.items.length; k++) if (this.items[k].age > this.items[oldest].age) oldest = k;
+      this.retire(oldest);
     }
     const body = this.world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
@@ -80,21 +81,32 @@ export class DirtParticles {
       const t = p.body.translation();
       const lv = p.body.linvel();
       const speed = Math.hypot(lv.x, lv.y, lv.z);
-      p.still = speed < 0.35 ? p.still + dt : 0;
+      p.still = speed < 0.2 ? p.still + dt : 0;
       const ground = this.terrain.heightAt(t.x, t.z);
       const outOfWorld = !this.terrain.inBounds(t.x, t.z, 0.5) || t.y < ground - 1.5;
       const nearGround = t.y - ground < 0.6;
-      if ((p.still > 0.3 && nearGround) || p.age > 10 || outOfWorld) {
-        if (this.terrain.inBounds(t.x, t.z, 1)) {
-          this.terrain.deposit(t.x, t.z, p.volume);
-          if (this.r() < 0.85) this.clods.add(t.x, t.z, p.scale * (0.6 + this.r() * 0.6), p.tint);
-        }
-        this.world.removeRigidBody(p.body);
-        this.inFlight -= p.volume;
-        this.items[k] = this.items[this.items.length - 1];
-        this.items.pop();
+      if ((p.still > 1.5 && nearGround) || p.age > 25 || outOfWorld) {
+        this.retire(k);
       }
     }
+  }
+
+  /** Merge particle k into the terrain (exact volume) and free it. */
+  private retire(k: number) {
+    const p = this.items[k];
+    const t = p.body.translation();
+    if (this.terrain.inBounds(t.x, t.z, 1)) {
+      this.terrain.depositAt(t.x, t.z, p.volume);
+      if (this.r() < 0.85) this.clods.add(t.x, t.z, p.scale * (0.6 + this.r() * 0.6), p.tint);
+    } else {
+      // Fell outside the plot: return it to the nearest edge so nothing is lost.
+      const lim = 62;
+      this.terrain.depositAt(Math.max(-lim, Math.min(lim, t.x)), Math.max(-lim, Math.min(lim, t.z)), p.volume);
+    }
+    this.world.removeRigidBody(p.body);
+    this.inFlight -= p.volume;
+    this.items[k] = this.items[this.items.length - 1];
+    this.items.pop();
   }
 
   sync() {
