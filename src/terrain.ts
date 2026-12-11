@@ -17,7 +17,10 @@ export const SIZE = N * CELL; // 128 m
 export const HALF = SIZE / 2;
 const V = N + 1; // vertices per side
 
-const TAN_LOOSE = Math.tan((36 * Math.PI) / 180);
+// Loose soil: starts to slide above its static angle of repose and stops at the
+// (lower) dynamic angle, so slopes fail in quick slumps and then hold.
+const TAN_LOOSE = Math.tan((38 * Math.PI) / 180);
+const TAN_LOOSE_STOP = Math.tan((34 * Math.PI) / 180);
 const TAN_COMPACT = Math.tan((72 * Math.PI) / 180);
 
 /** Global height function shared by the play area and the far scenery. */
@@ -289,9 +292,10 @@ export class Terrain {
             const dist = ND[n] * CELL;
             const diff = this.height(i) - this.height(j);
             if (diff <= 0) continue;
-            const excessLoose = diff - TAN_LOOSE * dist;
-            if (excessLoose > 0.002 && this.loose[i] > 0) {
-              const m = Math.min(this.loose[i], excessLoose * 0.22);
+            if (diff - TAN_LOOSE * dist > 0.002 && this.loose[i] > 0) {
+              // Move enough to bring this pair down to the stopping angle (shared
+              // between the up-to-8 neighbours that may also be taking material).
+              const m = Math.min(this.loose[i], (diff - TAN_LOOSE_STOP * dist) * 0.2);
               this.loose[i] -= m; this.loose[j] += m;
               if (this.disturbed[j] < 255) this.disturbed[j] = 255;
               this.markDirty(ix, iz); this.markDirty(jx, jz);

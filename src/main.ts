@@ -92,7 +92,7 @@ async function main() {
     excavator.step(PHYSICS_DT, ctl);
     world.step();
     dirt.update(PHYSICS_DT);
-    terrain.relax(2);
+    terrain.relax(4);
   }
 
   function resetMachine() {

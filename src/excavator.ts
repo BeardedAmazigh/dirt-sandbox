@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
+import { BucketFill } from './bucketFill';
 import { Terrain } from './terrain';
 import { DirtParticles } from './dirt';
 import { LAYER_OUTLINE } from './render';
-import { rockGeometry } from './scenery';
 import { GROUPS } from './groups';
 import type { ExcavatorRig } from './excavatorModel';
 
@@ -37,7 +37,7 @@ const TRACK_LEN = 4.2;
 const RIDE_HEIGHT = 0.6;
 const RAY_LEN = 0.95;
 const BUCKET_CAPACITY = 0.9; // m³
-const PARTICLE_VOLUME = 0.0115; // m³ per dirt particle
+const PARTICLE_VOLUME = 0.003; // m³ per dirt particle (a ~15 cm clump of soil)
 
 export class Excavator {
   readonly root = new THREE.Group();
@@ -49,7 +49,7 @@ export class Excavator {
   private boom: THREE.Group = new THREE.Group();
   private stick: THREE.Group = new THREE.Group();
   private bucket: THREE.Group = new THREE.Group();
-  private loadMesh: THREE.Mesh;
+  private fill: BucketFill;
   private rams: Ram[] = [];
   private cleats: THREE.InstancedMesh | null = null;
   private rig: ExcavatorRig | null;
@@ -143,19 +143,12 @@ export class Excavator {
 
     if (rig) this.root.add(rig.model);
     else this.cleats = this.buildMeshes();
-    this.loadMesh = new THREE.Mesh(
-      rockGeometry(77, 1, 1),
-      new THREE.MeshStandardMaterial({ color: '#a2552d', roughness: 1, flatShading: true }),
-    );
-    this.loadMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), this.openingLocal);
-    this.loadMesh.castShadow = true;
-    this.bucket.add(this.loadMesh);
+    this.fill = new BucketFill(this.bucket, this.openingLocal, this.tipLocal);
     this.root.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) {
         o.castShadow = true; o.receiveShadow = true; o.layers.enable(LAYER_OUTLINE);
       }
     });
-    this.loadMesh.layers.disable(LAYER_OUTLINE);
     scene.add(this.root);
     this.syncVisual();
     this.bucket.updateWorldMatrix(true, true);
@@ -639,10 +632,7 @@ export class Excavator {
     this.boom.rotation.x = -(this.boomJ.angle - this.rest.boom);
     this.stick.rotation.x = -(this.stickJ.angle - this.rest.stick);
     this.bucket.rotation.x = -(this.bucketJ.angle - this.rest.bucket);
-    const lf = Math.cbrt(Math.max(0, this.load / BUCKET_CAPACITY));
-    this.loadMesh.visible = this.load > 0.01;
-    this.loadMesh.scale.set(0.5 * lf, 0.32 * lf, 0.5 * lf);
-    this.loadMesh.position.copy(this.mouthLocal).addScaledVector(this.openingLocal, -(0.14 - 0.12 * lf));
+    this.fill.set(this.load / BUCKET_CAPACITY);
   }
 
   /** Per-frame visual extras (rams, cleats). */

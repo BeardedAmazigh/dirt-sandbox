@@ -6,7 +6,7 @@ import { rng } from './noise';
 import { GROUPS_EXTRA } from './groups';
 
 const MAX = 1600;
-const RADIUS = 0.14;
+const RADIUS = 0.075; // a ~15 cm clump of soil
 
 interface P {
   body: RAPIER.RigidBody;
@@ -61,16 +61,16 @@ export class DirtParticles {
         .setTranslation(pos.x, pos.y, pos.z)
         .setLinvel(vel.x, vel.y, vel.z)
         .setAngvel({ x: this.r() * 6 - 3, y: this.r() * 6 - 3, z: this.r() * 6 - 3 })
-        .setLinearDamping(0.3)
-        .setAngularDamping(1.5)
+        .setLinearDamping(0.15)
+        .setAngularDamping(8) // clumps tumble a little, they don't roll like marbles
         .setCcdEnabled(false),
     );
     this.world.createCollider(
-      RAPIER.ColliderDesc.ball(RADIUS).setDensity(1600).setFriction(1.1).setRestitution(0.05)
+      RAPIER.ColliderDesc.ball(RADIUS).setDensity(1600).setFriction(1.2).setRestitution(0)
         .setCollisionGroups(GROUPS_EXTRA.particle),
       body,
     );
-    this.items.push({ body, volume, age: 0, still: 0, scale: RADIUS * (0.9 + this.r() * 0.5), tint: Math.floor(this.r() * DIRT_TINTS.length) });
+    this.items.push({ body, volume, age: 0, still: 0, scale: RADIUS * (0.7 + this.r() * 0.7), tint: Math.floor(this.r() * DIRT_TINTS.length) });
     this.inFlight += volume;
   }
 
@@ -81,11 +81,13 @@ export class DirtParticles {
       const t = p.body.translation();
       const lv = p.body.linvel();
       const speed = Math.hypot(lv.x, lv.y, lv.z);
-      p.still = speed < 0.2 ? p.still + dt : 0;
       const ground = this.terrain.heightAt(t.x, t.z);
       const outOfWorld = !this.terrain.inBounds(t.x, t.z, 0.5) || t.y < ground - 1.5;
-      const nearGround = t.y - ground < 0.6;
-      if ((p.still > 1.5 && nearGround) || p.age > 25 || outOfWorld) {
+      // Soil is not elastic: a clump that hits the ground (or the pile) stops there and
+      // becomes part of it. The pile itself then slumps at the angle of repose.
+      const touching = t.y - ground < RADIUS + 0.06;
+      p.still = touching ? p.still + dt : speed < 0.15 ? p.still + dt * 0.5 : 0;
+      if ((touching && (p.still > 0.05 || lv.y > -0.3)) || p.still > 1.0 || p.age > 20 || outOfWorld) {
         this.retire(k);
       }
     }
@@ -97,7 +99,7 @@ export class DirtParticles {
     const t = p.body.translation();
     if (this.terrain.inBounds(t.x, t.z, 1)) {
       this.terrain.depositAt(t.x, t.z, p.volume);
-      if (this.r() < 0.85) this.clods.add(t.x, t.z, p.scale * (0.6 + this.r() * 0.6), p.tint);
+      if (this.r() < 0.3) this.clods.add(t.x, t.z, p.scale * (0.8 + this.r() * 0.8), p.tint);
     } else {
       // Fell outside the plot: return it to the nearest edge so nothing is lost.
       const lim = 62;
