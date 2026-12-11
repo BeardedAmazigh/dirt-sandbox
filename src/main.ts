@@ -79,7 +79,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, terrain, grains, ctl, world, cam,
+    excavator, terrain, grains, boulders, ctl, world, cam,
     overrideInput: null as null | Partial<ExcavatorInput>,
     stepFixed: (n: number) => { for (let i = 0; i < n; i++) physicsStep(); },
     materialDrift: () => terrain.totalMaterial() + grains.volume - totalAtStart,

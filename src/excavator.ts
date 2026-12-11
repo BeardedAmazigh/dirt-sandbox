@@ -36,6 +36,14 @@ const TRACK_LEN = 4.2;
 const RIDE_HEIGHT = 0.6;
 const RAY_LEN = 0.95;
 const BUCKET_CAPACITY = 0.9; // m³
+/** Boom + stick mass (kg), acting at mid-boom. */
+const ARM_MASS = 2600;
+/** Narrowest half-base of the machine: centre to track edge (m). */
+const TIP_BASE = 1.45;
+/** Most force the rams can put on a boulder or a rock face (N), ~ a 22 t machine's breakout force. */
+const ARM_FORCE = 150000;
+/** Swing motor torque (N·m): what holds the house when the bucket is pushed sideways. */
+const SWING_TORQUE = 70000;
 /** Earth the bucket can shove aside with its back or sides before the rams stall (m³/s). */
 const PUSH_LIMIT = 0.6;
 /** Earth the rams cut per second before they slow to half speed (m³/s). */
@@ -48,6 +56,7 @@ export class Excavator {
   readonly body: RAPIER.RigidBody;
   private houseCollider: RAPIER.Collider;
   private bucketBody: RAPIER.RigidBody;
+  private bucketCollider: RAPIER.Collider;
 
   private house: THREE.Group = new THREE.Group();
   private boom: THREE.Group = new THREE.Group();
@@ -127,7 +136,7 @@ export class Excavator {
     this.bucketBody = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased());
     // A ball behind the cavity (the bucket's back), clear of where dirt pours out.
     const back = this.mouthLocal.clone().addScaledVector(this.openingLocal, -0.4);
-    world.createCollider(
+    this.bucketCollider = world.createCollider(
       RAPIER.ColliderDesc.ball(0.38).setTranslation(back.x, back.y, back.z).setCollisionGroups(GROUPS.tool),
       this.bucketBody);
 
@@ -324,7 +333,8 @@ export class Excavator {
 
     this.tracks(dt, input);
     this.armForces(dt);
-    if (this.dig(dt, saved)) {
+    const propStall = this.propReaction(dt);
+    if (this.dig(dt, saved) || propStall) {
       // Hydraulic stall: the bucket is pressed into something it cannot cut,
       // so the arm stops moving rather than driving through it.
       [this.swing.angle, this.boomJ.angle, this.stickJ.angle, this.bucketJ.angle] = saved;
@@ -514,15 +524,70 @@ export class Excavator {
     const boomMid = this.v3.clone();
     this.boom.getWorldPosition(this.v3b);
     boomMid.add(this.v3b).multiplyScalar(0.5);
-    this.body.applyImpulseAtPoint({ x: 0, y: -2600 * g * dt, z: 0 }, boomMid, true);
-    this.bucket.getWorldPosition(this.v3);
+    const bucketAt = this.bucket.getWorldPosition(new THREE.Vector3());
     // Payload: at most a heaped load for a bucket of this machine's class (the model's bucket is
     // drawn larger than a real 22 t machine's, which carries ~1.4 m³ heaped).
-    const bucketMass = 1400 + Math.min(this.load, 1.4) * 1700;
+    let bucketMass = 1400 + Math.min(this.load, 1.4) * 1700;
     // A bucket resting on or in the ground is carried by the ground, not by the arm.
-    const ground = this.terrain.heightAt(this.v3.x, this.v3.z);
-    const carried = THREE.MathUtils.clamp((this.v3.y - ground) / 0.6, 0, 1);
-    this.body.applyImpulseAtPoint({ x: 0, y: -bucketMass * g * dt * carried, z: 0 }, this.v3, true);
+    const ground = this.terrain.heightAt(bucketAt.x, bucketAt.z);
+    bucketMass *= THREE.MathUtils.clamp((bucketAt.y - ground) / 0.6, 0, 1);
+    // The arm and its load never outweigh the machine: their overturning moment about the
+    // machine's centre of mass is held below what would tip it over its narrowest base (the
+    // track edge), as a machine's rated lift is. Only the arm pushing on something can tilt it.
+    const com = this.body.worldCom();
+    const lever = (p: THREE.Vector3) => Math.hypot(p.x - com.x, p.z - com.z);
+    const moment = ARM_MASS * lever(boomMid) + bucketMass * lever(bucketAt);
+    const limit = 0.7 * this.totalMass * TIP_BASE;
+    const k = moment > limit ? limit / moment : 1;
+    this.body.applyImpulseAtPoint({ x: 0, y: -ARM_MASS * g * dt * k, z: 0 }, boomMid, true);
+    this.body.applyImpulseAtPoint({ x: 0, y: -bucketMass * g * dt * k, z: 0 }, bucketAt, true);
+  }
+
+  /**
+   * Boulders and other loose props the bucket touched last step push back on the machine with
+   * the force it took to move them. Beyond what the rams can give, the arm stalls (relief
+   * valve) and the push goes into tilting or shoving the machine instead.
+   * Returns true when the arm should stall.
+   */
+  private propReaction(dt: number): boolean {
+    let stall = false;
+    const imp = new THREE.Vector3(), at = new THREE.Vector3();
+    this.world.contactPairsWith(this.bucketCollider, (other) => {
+      this.world.contactPair(this.bucketCollider, other, (m, flipped) => {
+        const n = m.normal();
+        const sgn = flipped ? -1 : 1; // normal from the bucket towards the prop
+        for (let i = 0; i < m.numSolverContacts(); i++) {
+          const j = m.contactImpulse(i);
+          const p = m.solverContactPoint(i);
+          if (!p || j <= 0) continue;
+          imp.add({ x: -n.x * j * sgn, y: -n.y * j * sgn, z: -n.z * j * sgn } as THREE.Vector3);
+          at.set(p.x, p.y, p.z);
+        }
+      });
+    });
+    if (imp.lengthSq() < 1e-6) return false;
+    return this.armReaction(imp.divideScalar(Math.max(dt, 1e-4)), at, dt) || stall;
+  }
+
+  /**
+   * Apply a force (N) that something pushes back on the bucket with, at `at`, to the machine,
+   * as the hydraulics transmit it: around the swing axis only up to the swing motor's torque,
+   * overall only up to the rams' force, and fading out as the machine tilts (relief valves open
+   * long before it could flip). Returns true if a limit was reached (the arm stalls).
+   */
+  private armReaction(force: THREE.Vector3, at: THREE.Vector3, dt: number): boolean {
+    let stall = false;
+    const com = this.body.worldCom();
+    const r = new THREE.Vector3(at.x - com.x, 0, at.z - com.z);
+    const lever = Math.max(r.length(), 1);
+    const tan = new THREE.Vector3(-r.z, 0, r.x).divideScalar(lever);
+    const ft = force.dot(tan), ftMax = SWING_TORQUE / lever;
+    if (Math.abs(ft) > ftMax) { force.addScaledVector(tan, Math.sign(ft) * ftMax - ft); stall = true; }
+    const f = force.length();
+    if (f > ARM_FORCE) { force.multiplyScalar(ARM_FORCE / f); stall = true; }
+    force.multiplyScalar(this.liftable() * dt);
+    this.body.applyImpulseAtPoint(force, at, true);
+    return stall;
   }
 
   private tipWorld(out: THREE.Vector3) { return this.bucket.localToWorld(out.copy(this.tipLocal)); }
@@ -531,12 +596,15 @@ export class Excavator {
   /**
    * How much more the arm may lever the machine: the boom
    * can lift the tracks off the ground, but the relief valves open long before it could flip it.
-   * (1 level … 0 at 20° of tilt)
+   * (1 level with the ground under it … 0 at 20° off it)
    */
   private liftable() {
-    const r = this.body.rotation();
+    const r = this.body.rotation(), t = this.body.translation();
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion(r.x, r.y, r.z, r.w));
-    const tilt = Math.acos(THREE.MathUtils.clamp(up.y, -1, 1));
+    // Relative to the ground under the tracks: on a slope the machine may still lever itself.
+    const T = this.terrain, e = 2;
+    const n = new THREE.Vector3(T.heightAt(t.x - e, t.z) - T.heightAt(t.x + e, t.z), 2 * e, T.heightAt(t.x, t.z - e) - T.heightAt(t.x, t.z + e)).normalize();
+    const tilt = Math.acos(THREE.MathUtils.clamp(up.dot(n), -1, 1));
     return THREE.MathUtils.clamp(1 - tilt / 0.35, 0, 1);
   }
 
@@ -581,8 +649,8 @@ export class Excavator {
       this.root.worldToLocal(this.tipWorld(this.prevTip));
       // The earth pushes back against the way the bucket was driven (relief pressure caps it).
       const at = this.bucket.getWorldPosition(new THREE.Vector3());
-      const f = this.totalMass * 9.81 * 0.45 * this.liftable();
-      if (speed > 1e-3) this.body.applyImpulseAtPoint({ x: -dir.x * f * dt, y: -dir.y * f * dt, z: -dir.z * f * dt }, at, true);
+      const f = this.totalMass * 9.81 * 0.45;
+      if (speed > 1e-3) this.armReaction(new THREE.Vector3(-dir.x * f, -dir.y * f, -dir.z * f), at, dt);
     }
     const dug = this.grains.excavate(true);
     this.moved += dug.native;
@@ -598,8 +666,15 @@ export class Excavator {
     let stall = false;
     if (pen > 0) {
       // Limited by hydraulic force: enough to lift the front of the machine, never to flip it.
-      const f = Math.min(pen * 500000, this.totalMass * 9.81 * 0.5 * (1 - bearing)) * this.liftable();
-      this.body.applyImpulseAtPoint({ x: 0, y: f * dt, z: 0 }, tip, true);
+      const f = Math.min(pen * 2000000, ARM_FORCE * (1 - bearing));
+      // Into the ground: straight up. Into rock: along the rock face's normal, so pushing
+      // against a cliff shoves and tilts the machine back.
+      const n = new THREE.Vector3(0, 1, 0);
+      if (!pressingDown || rockY > ground - 0.2) {
+        const e = 0.35, T = this.terrain;
+        n.set(T.rockAt(tip.x - e, tip.z) - T.rockAt(tip.x + e, tip.z), 2 * e, T.rockAt(tip.x, tip.z - e) - T.rockAt(tip.x, tip.z + e)).normalize();
+      }
+      this.armReaction(n.multiplyScalar(f), tip, dt);
       this.cutting = true;
       // Stall only motion that drives deeper; backing out of rock is always allowed.
       stall = pen > 0.08 && pen > this.prevPen + 1e-4;
