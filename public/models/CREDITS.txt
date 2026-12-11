@@ -4,7 +4,8 @@ excavator.glb
   License: CC BY-NC 4.0 (http://creativecommons.org/licenses/by-nc/4.0/)
   Non-commercial use only. Placeholder for the prototype; must be replaced
   before any commercial release.
-  Changes: parts regrouped and re-rigged for animation, rescaled.
+  Changes: parts regrouped and re-rigged for animation, rescaled; repainted at load time
+  (src/paint.ts) to the fleet's worn ochre finish.
 
 loader.glb
   Derived from "bulldozers" by wzah520 (https://sketchfab.com/wzah520)
@@ -27,4 +28,4 @@ truck.glb
   License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
   Changes: textures baked into blurred vertex colours (brand markings removed), number plates,
   stickers and small cab-interior parts dropped, mesh simplified, regrouped into parts and
-  rigged for animation.
+  rigged for animation; repainted at load time (src/paint.ts) to the fleet's worn ochre finish.

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { paintMaterial, repaint } from './paint';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { BedSpec } from './granular';
 
@@ -73,14 +74,17 @@ export async function loadTruckRig(url: string): Promise<TruckRig> {
   const need = ['chassis', 'body', 'ram1', 'ram2', 'wheelFL', 'wheelFR', 'wheelML', 'wheelMR', 'wheelRL', 'wheelRR'];
   for (const n of need) if (!parts.has(n)) throw new Error(`truck model is missing part ${n}`);
 
-  const paint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.08, flatShading: true });
+  const paint = paintMaterial();
   const glassMat = new THREE.MeshStandardMaterial({ color: '#2a3c4e', roughness: 0.15, metalness: 0.3, transparent: true, opacity: 0.6 });
   /** Part geometry in the machine frame, moved so `origin` (machine frame) is its local origin. */
   const geo = (name: string, origin = new THREE.Vector3()) => {
     let g = parts.get(name)!.geometry.clone();
     g.applyMatrix4(G);
-    g.translate(-origin.x, -origin.y, -origin.z);
     if (g.index) g = g.toNonIndexed();
+    // The fleet's worn ochre finish (see paint.ts) in place of the file's orange, soil on the
+    // wheels and underside. Done in the machine frame, before the part is moved to its pivot.
+    if (name !== 'glass') repaint(g, { paintHue: [0, 30], paintV: 0.8, groundY: 0.52 - AXLE_Y, dirtHeight: 1.2 });
+    g.translate(-origin.x, -origin.y, -origin.z);
     g.computeVertexNormals();
     return g;
   };

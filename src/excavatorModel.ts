@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { paintMaterial, repaint } from './paint';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
@@ -157,21 +158,16 @@ export async function loadExcavatorRig(url: string): Promise<ExcavatorRig> {
       rgb[i * 3] = col ? col.getX(i) : 1; rgb[i * 3 + 1] = col ? col.getY(i) : 1; rgb[i * 3 + 2] = col ? col.getZ(i) : 1;
     }
     g.setAttribute('color', new THREE.BufferAttribute(rgb, 3));
+    // The fleet's worn ochre finish (see paint.ts): the file's bright yellow and pale greys
+    // become the loader and grader's paint and dark metal, with grime and soil baked in.
+    repaint(g, {
+      paintHue: [30, 70], paintV: 0.95, greyScale: 0.55, groundY: TRACK_BOTTOM_Y, dirtHeight: 1.4,
+      tint: (m.material as THREE.MeshStandardMaterial).color,
+    });
     return g;
   };
-  const mats = new Map<string, THREE.MeshStandardMaterial>();
-  const matFor = (m: THREE.Mesh) => {
-    const src = m.material as THREE.MeshStandardMaterial;
-    let mat = mats.get(src.name);
-    if (!mat) {
-      mat = new THREE.MeshStandardMaterial({
-        color: src.color ?? new THREE.Color(1, 1, 1), vertexColors: true,
-        roughness: Math.max(0.45, src.roughness ?? 0.6), metalness: Math.min(0.3, src.metalness ?? 0.1),
-      });
-      mats.set(src.name, mat);
-    }
-    return mat;
-  };
+  const paint = paintMaterial();
+  const matFor = (_m: THREE.Mesh): THREE.Material => paint;
   const addMerged = (parent: THREE.Object3D, list: { g: THREE.BufferGeometry; mat: THREE.Material }[]) => {
     const byMat = new Map<THREE.Material, THREE.BufferGeometry[]>();
     for (const { g, mat } of list) byMat.set(mat, [...(byMat.get(mat) ?? []), g]);
