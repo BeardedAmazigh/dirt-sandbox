@@ -21,7 +21,7 @@ export const GRAIN_R = 0.07; // grain radius (m)
 /** Bulk soil volume one grain stands for: its share of a packed bed. */
 export const GRAIN_VOL = (2 * GRAIN_R) ** 3;
 
-const MAX = 2000;
+const MAX = 1500;
 const MU_S = 0.85; // static friction, soil on soil / steel (~40°)
 const MU_K = 0.55; // kinetic friction
 const MU_GROUND = 0.9;
@@ -771,7 +771,7 @@ export class GranularSim {
         const ax = Math.abs(loc.x - S.cx);
         if (ax < S.halfW + 0.05) {
           const bey = S.beyond(loc.y, loc.z);
-          if (S.inside(loc.y, loc.z) || (bey > 0 && bey < 0.6 && S.overCavity(loc.y, loc.z))) { this.inB[i] = 1; inBucket++; }
+          if (S.inside(loc.y, loc.z) || (bey > 0 && bey < 0.35 && S.overCavity(loc.y, loc.z))) { this.inB[i] = 1; inBucket++; }
         }
         near = ax < S.halfW + PLATE + 0.3 && loc.y > S.y0 - 0.3 && loc.y < S.y1 + 0.3 && loc.z > S.z0 - 0.3 && loc.z < S.z1 + 0.3;
       }
@@ -783,7 +783,7 @@ export class GranularSim {
       const hgt = T.heightAt(gx, gz);
       const touching = this.x[I + 1] - GRAIN_R - hgt < 0.03;
       if (this.inB[i]) continue;
-      if ((touching && this.still[i] > (near ? 0.4 : 0.12)) || (!near && this.still[i] > 1.5) || this.age[i] > 40 || this.x[I + 1] < hgt - 0.5) {
+      if ((touching && this.still[i] > (near ? 0.25 : 0.12)) || (!near && this.still[i] > 1.5) || this.age[i] > 40 || this.x[I + 1] < hgt - 0.5) {
         this.bake(i);
       }
     }

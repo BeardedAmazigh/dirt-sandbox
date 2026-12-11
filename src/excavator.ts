@@ -37,7 +37,11 @@ const RIDE_HEIGHT = 0.6;
 const RAY_LEN = 0.95;
 const BUCKET_CAPACITY = 0.9; // m³
 /** Earth the bucket can shove aside with its back or sides before the rams stall (m³/s). */
-const PUSH_LIMIT = 0.35;
+const PUSH_LIMIT = 0.6;
+/** Earth the rams cut per second before they slow to half speed (m³/s). */
+const CUT_EASE = 1.6;
+/** The rams never drop below this share of full speed while cutting. */
+const CUT_MIN_SPEED = 0.45;
 
 export class Excavator {
   readonly root = new THREE.Group();
@@ -512,22 +516,28 @@ export class Excavator {
     boomMid.add(this.v3b).multiplyScalar(0.5);
     this.body.applyImpulseAtPoint({ x: 0, y: -2600 * g * dt, z: 0 }, boomMid, true);
     this.bucket.getWorldPosition(this.v3);
-    const bucketMass = 1400 + this.load * 1700;
-    this.body.applyImpulseAtPoint({ x: 0, y: -bucketMass * g * dt, z: 0 }, this.v3, true);
+    // Payload: at most a heaped load for a bucket of this machine's class (the model's bucket is
+    // drawn larger than a real 22 t machine's, which carries ~1.4 m³ heaped).
+    const bucketMass = 1400 + Math.min(this.load, 1.4) * 1700;
+    // A bucket resting on or in the ground is carried by the ground, not by the arm.
+    const ground = this.terrain.heightAt(this.v3.x, this.v3.z);
+    const carried = THREE.MathUtils.clamp((this.v3.y - ground) / 0.6, 0, 1);
+    this.body.applyImpulseAtPoint({ x: 0, y: -bucketMass * g * dt * carried, z: 0 }, this.v3, true);
   }
 
   private tipWorld(out: THREE.Vector3) { return this.bucket.localToWorld(out.copy(this.tipLocal)); }
   private mouthWorld(out: THREE.Vector3) { return this.bucket.localToWorld(out.copy(this.mouthLocal)); }
 
   /**
-   * How much more the arm may lever the machine up (1 level … 0 at 12° of tilt): the boom
+   * How much more the arm may lever the machine: the boom
    * can lift the tracks off the ground, but the relief valves open long before it could flip it.
+   * (1 level … 0 at 20° of tilt)
    */
   private liftable() {
     const r = this.body.rotation();
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion(r.x, r.y, r.z, r.w));
     const tilt = Math.acos(THREE.MathUtils.clamp(up.y, -1, 1));
-    return THREE.MathUtils.clamp(1 - tilt / 0.21, 0, 1);
+    return THREE.MathUtils.clamp(1 - tilt / 0.35, 0, 1);
   }
 
   /** Returns true when the arm should stall this step. */
@@ -560,27 +570,30 @@ export class Excavator {
     const probe = this.grains.excavate(false);
     const pushRate = probe.pushed / Math.max(dt, 1e-4);
     let bearing = 0;
-    if (pushRate > PUSH_LIMIT) {
-      bearing = Math.min(1, (pushRate - PUSH_LIMIT) / PUSH_LIMIT);
+    if (pushRate > PUSH_LIMIT) bearing = Math.min(1, (pushRate - PUSH_LIMIT) / PUSH_LIMIT);
+    // Pulling up out of the ground breaks the earth over the bucket loose: slow, never stalled.
+    if (bearing >= 1 && !liftingOut) {
+      // Twice the limit: the arm can't shove that, it stalls and bears on the ground.
       [this.swing.angle, this.boomJ.angle, this.stickJ.angle, this.bucketJ.angle] = saved;
       for (const j of [this.swing, this.boomJ, this.stickJ, this.bucketJ]) j.vel *= 0.2;
       this.syncVisual();
       this.root.updateMatrixWorld(true);
       this.root.worldToLocal(this.tipWorld(this.prevTip));
+      // The earth pushes back against the way the bucket was driven (relief pressure caps it).
       const at = this.bucket.getWorldPosition(new THREE.Vector3());
-      const f = this.totalMass * 9.81 * 0.45 * bearing * this.liftable();
-      this.body.applyImpulseAtPoint({ x: 0, y: f * dt, z: 0 }, at, true);
+      const f = this.totalMass * 9.81 * 0.45 * this.liftable();
+      if (speed > 1e-3) this.body.applyImpulseAtPoint({ x: -dir.x * f * dt, y: -dir.y * f * dt, z: -dir.z * f * dt }, at, true);
     }
     const dug = this.grains.excavate(true);
     this.moved += dug.native;
     // Cutting force: the more earth moved per second, the more the rams slow.
-    const rate = (dug.cut + dug.pushed * 3) / Math.max(dt, 1e-4) + bearing;
-    this.cutResist = rate > 0.02 ? 1 / (1 + rate / 0.5) : 1;
+    const rate = (dug.cut + dug.pushed * 2) / Math.max(dt, 1e-4) + bearing;
+    this.cutResist = rate > 0.02 ? Math.max(CUT_MIN_SPEED, 1 / (1 + rate / CUT_EASE)) : 1;
     this.cutting = rate > 0.02;
 
     // Reaction: the bucket pressed into rock, or its back pushed down into the ground,
     // lifts the machine (and the arm stalls rather than driving through).
-    const solidY = pressingDown ? Math.max(rockY, ground - 0.05) : rockY;
+    const solidY = pressingDown ? Math.max(rockY, ground - 0.2) : rockY;
     const pen = solidY - tip.y;
     let stall = false;
     if (pen > 0) {
