@@ -26,6 +26,18 @@ export interface ExcavatorRig {
   bucketWidth: number;
   /** Re-solve bucket linkage and hydraulic cylinders after joint angles change. */
   update(): void;
+  tracks: RigTracks;
+}
+
+export interface RigTracks {
+  /** Ground contact points (machine space; y unused): under each bottom roller, idler and sprocket. */
+  contacts: THREE.Vector3[];
+  /** Track centre-line offset from the machine centre (m), shoe width (m), shoe pitch (m). */
+  halfSpan: number;
+  shoeWidth: number;
+  pitch: number;
+  /** Move the chains and spin the wheels: belt travel (m) of the left (+X) and right track. */
+  update(phaseLeft: number, phaseRight: number): void;
 }
 
 // ---- measurements in the file's coordinates (y, z) -------------------------------
@@ -55,6 +67,19 @@ const CYL = {
   cylStick: { meshes: [36, 97], x: 0.52 },
   cylBucket: { meshes: [32, 100], x: 0.39 },
 };
+
+// Undercarriage (file indices). Shoes are replaced by an animated chain; wheels spin.
+const SHOES = [...range(62, 83), ...range(101, 128), ...range(170, 219)];
+const SHOE_TEMPLATE = 110; // a flat shoe on the bottom run
+const WHEELS: { ids: number[]; kind: 'sprocket' | 'idler' | 'roller' | 'carrier' }[] = [
+  { ids: [130, 131, ...range(154, 161), 231], kind: 'sprocket' },
+  { ids: [221, 246, ...range(249, 256), 262], kind: 'sprocket' },
+  { ids: [129, 261], kind: 'idler' },
+  { ids: [220, 232], kind: 'idler' },
+  ...[...range(145, 151), ...range(236, 242)].map((i) => ({ ids: [i], kind: 'roller' as const })),
+  ...[4, 233, 234, 235].map((i) => ({ ids: [i], kind: 'carrier' as const })),
+];
+function range(a: number, b: number) { const r: number[] = []; for (let i = a; i <= b; i++) r.push(i); return r; }
 
 const TRACK_LENGTH_M = 4.45; // real length the undercarriage is scaled to
 const TRACK_BOTTOM_Y = -0.5; // in the physics body's frame
@@ -159,7 +184,9 @@ export async function loadExcavatorRig(url: string): Promise<ExcavatorRig> {
 
   // Rigid parts.
   const lists = new Map<Part, { g: THREE.BufferGeometry; mat: THREE.Material }[]>();
+  const trackOnly = new Set([...SHOES, ...WHEELS.flatMap((w) => w.ids)]);
   meshes.forEach((m, i) => {
+    if (trackOnly.has(i)) return;
     const part = partOf.get(i)!;
     lists.set(part, [...(lists.get(part) ?? []), { g: baked(m), mat: matFor(m) }]);
   });
@@ -257,9 +284,127 @@ export async function loadExcavatorRig(url: string): Promise<ExcavatorRig> {
     }
   };
 
+  const tracks = buildTracks(meshes, G, s, under, baked, matFor, addMerged);
+
   model.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; }
   });
   update();
-  return { model, house, boom, stick, bucket, rest, tipLocal, mouthLocal, openingLocal, bucketWidth, update };
+  return { model, house, boom, stick, bucket, rest, tipLocal, mouthLocal, openingLocal, bucketWidth, update, tracks };
+}
+
+type Baked = (m: THREE.Mesh) => THREE.BufferGeometry;
+type MatFor = (m: THREE.Mesh) => THREE.Material;
+type AddMerged = (parent: THREE.Object3D, list: { g: THREE.BufferGeometry; mat: THREE.Material }[]) => void;
+
+/**
+ * Animated undercarriage: a chain of shoes running round sprocket (rear), bottom run,
+ * idler (front) and over the carrier rollers, plus spinning wheels.
+ * Built in machine space from the file's own wheel and shoe positions.
+ */
+function buildTracks(meshes: THREE.Mesh[], G: THREE.Matrix4, s: number, under: THREE.Group,
+                     baked: Baked, matFor: MatFor, addMerged: AddMerged): RigTracks {
+  const centreOf = (ids: number[]) => {
+    const b = new THREE.Box3();
+    for (const i of ids) b.union(new THREE.Box3().setFromObject(meshes[i]));
+    return { c: b.getCenter(new THREE.Vector3()).applyMatrix4(G), r: (b.max.y - b.min.y) * s / 2 };
+  };
+
+  // Wheels, each in its own group pivoting about its axle.
+  const wheels: { obj: THREE.Group; r: number; left: boolean }[] = [];
+  const geo: Record<string, { z: number; y: number; r: number; x: number }[]> = { sprocket: [], idler: [], roller: [], carrier: [] };
+  for (const w of WHEELS) {
+    const { c, r } = centreOf(w.ids.slice(0, 1));
+    const obj = new THREE.Group();
+    obj.position.copy(c);
+    const list = w.ids.map((i) => ({ g: baked(meshes[i]), mat: matFor(meshes[i]) }));
+    for (const { g } of list) g.translate(-c.x, -c.y, -c.z);
+    addMerged(obj, list);
+    under.add(obj);
+    wheels.push({ obj, r, left: c.x > 0 });
+    geo[w.kind].push({ x: c.x, y: c.y, z: c.z, r });
+  }
+
+  // Shoe template, centred on its own middle; on the bottom run as modelled.
+  const tm = meshes[SHOE_TEMPLATE];
+  const shoeGeo = baked(tm);
+  shoeGeo.computeBoundingBox();
+  const sc = shoeGeo.boundingBox!.getCenter(new THREE.Vector3());
+  shoeGeo.translate(-sc.x, -sc.y, -sc.z);
+  const shoeSize = shoeGeo.boundingBox!.getSize(new THREE.Vector3());
+  const halfThick = (shoeSize.y) / 2;
+  const shoeY = sc.y; // centre height of shoes on the bottom run
+  const halfSpan = Math.abs(sc.x);
+
+  // The loop (y, z) for one side, in the direction shoes travel when the machine drives
+  // forward: bottom run front→rear, round the sprocket, top run rear→front, round the idler.
+  const side = (left: boolean) => (o: { x: number }) => (o.x > 0) === left;
+  const L = side(true);
+  const spr = geo.sprocket.find(L)!, idl = geo.idler.find(L)!;
+  const carriers = geo.carrier.filter(L).sort((a, b) => a.z - b.z);
+  const R = (spr.y + idl.y) / 2 - shoeY; // shoe-centre radius round sprocket and idler
+  const pts: THREE.Vector2[] = []; // (z, y)
+  const arc = (cz: number, cy: number, a0: number, a1: number) => {
+    const n = 28;
+    for (let k = 0; k <= n; k++) {
+      const a = a0 + (a1 - a0) * (k / n);
+      pts.push(new THREE.Vector2(cz + Math.sin(a) * R, cy - Math.cos(a) * R));
+    }
+  };
+  // Bottom run: idler bottom → sprocket bottom (front is +Z).
+  arc(spr.z, spr.y, -0.0001, -Math.PI); // sprocket (rear) from bottom, round the back, to the top
+  pts.reverse(); // now goes top → back → bottom; rebuild in travel order below
+  const sprArc = pts.splice(0).reverse();
+  const loop: THREE.Vector2[] = [];
+  loop.push(new THREE.Vector2(idl.z, idl.y - R));
+  for (const p of sprArc) loop.push(p);
+  for (const c of carriers) loop.push(new THREE.Vector2(c.z, c.y + c.r + halfThick));
+  arc(idl.z, idl.y, Math.PI, 0); // idler: top → front → bottom
+  for (const p of pts) loop.push(p);
+
+  // Arc-length table.
+  const cum = [0];
+  for (let k = 1; k < loop.length; k++) cum.push(cum[k - 1] + loop[k].distanceTo(loop[k - 1]));
+  const loopLen = cum[cum.length - 1] + loop[loop.length - 1].distanceTo(loop[0]);
+  loop.push(loop[0].clone()); cum.push(loopLen);
+  const nShoes = Math.round(loopLen / (0.82 * s));
+  const pitch = loopLen / nShoes;
+  const sample = (u: number, out: THREE.Vector2, tan: THREE.Vector2) => {
+    u = ((u % loopLen) + loopLen) % loopLen;
+    let lo = 0, hi = cum.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (cum[mid] <= u) lo = mid; else hi = mid; }
+    const f = (u - cum[lo]) / Math.max(1e-9, cum[hi] - cum[lo]);
+    out.copy(loop[lo]).lerp(loop[hi], f);
+    tan.copy(loop[hi]).sub(loop[lo]).normalize();
+  };
+
+  const chain = new THREE.InstancedMesh(shoeGeo, matFor(tm), nShoes * 2);
+  chain.castShadow = true; chain.receiveShadow = true;
+  chain.frustumCulled = false;
+  under.add(chain);
+
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+  const p2 = new THREE.Vector2(), t2 = new THREE.Vector2(), xAxis = new THREE.Vector3(1, 0, 0);
+  const update = (phaseLeft: number, phaseRight: number) => {
+    let i = 0;
+    for (const left of [true, false]) {
+      const ph = left ? phaseLeft : phaseRight;
+      const x = left ? halfSpan : -halfSpan;
+      for (let k = 0; k < nShoes; k++) {
+        sample(k * pitch + ph, p2, t2);
+        // Shoe frame: on the bottom run the tangent is -Z (rearward). Rotate about X to match.
+        const ang = Math.atan2(t2.y, -t2.x); // 0 on the bottom run
+        q.setFromAxisAngle(xAxis, ang);
+        pos.set(x, p2.y, p2.x);
+        chain.setMatrixAt(i++, m4.compose(pos, q, one));
+      }
+      for (const w of wheels) if (w.left === left) w.obj.rotation.x = ph / w.r;
+    }
+    chain.instanceMatrix.needsUpdate = true;
+  };
+  update(0, 0);
+
+  const contacts: THREE.Vector3[] = [];
+  for (const o of [...geo.roller, ...geo.idler, ...geo.sprocket]) contacts.push(new THREE.Vector3(o.x, 0, o.z));
+  return { contacts, halfSpan, shoeWidth: shoeSize.x, pitch, update };
 }

@@ -70,12 +70,23 @@ export class Excavator {
   moved = 0; // total m³ dug
   cutting = false;
   spillBuf = 0;
-  private trackPhase = [0, 0];
-  private trackSpeed = [0, 0];
+  /** Belt travel (m, for animation), belt speed (m/s) and commanded speed, per track: [left (+X), right]. */
+  private beltTravel = [0, 0];
+  private belt = [0, 0];
+  private beltCmd = [0, 0];
+  /** Integrated belt position error (m): oil trapped in the travel motor holds the belt. */
+  private beltHold = [0, 0];
+  /** Mean slip ratio per track over the last step (0 = rolling, 1 = spinning in place). */
+  readonly slip = [0, 0];
   private prevMouth = new THREE.Vector3();
   private prevTip = new THREE.Vector3(); // root-local
-  /** Track contacts. eLong/eLat: bristle deflection (m) that holds the track where it grips. */
-  private contacts: { local: THREE.Vector3; side: number; eLong: number; eLat: number; prev: THREE.Vector3 | null }[] = [];
+  /**
+   * Track ground contacts (one per roller / idler / sprocket). jl/jt: soil shear displacement (m)
+   * under that part of the track, along and across it (Janosi-Hanamoto shear model).
+   */
+  private contacts: { local: THREE.Vector3; side: number; jl: number; jt: number; prev: THREE.Vector3 | null; n: number }[] = [];
+  private shoeWidth = 0.6;
+  private segLen = 0.4;
   readonly totalMass: number;
 
   // scratch
@@ -117,12 +128,18 @@ export class Excavator {
       RAPIER.ColliderDesc.ball(0.38).setTranslation(back.x, back.y, back.z).setCollisionGroups(GROUPS.tool),
       this.bucketBody);
 
-    for (const side of [-1, 1]) {
-      for (let k = 0; k < 6; k++) {
-        const zc = -TRACK_LEN / 2 + 0.35 + (k / 5) * (TRACK_LEN - 0.7);
-        this.contacts.push({ local: new THREE.Vector3(side * TRACK_HALF_SPAN, 0, zc), side, eLong: 0, eLat: 0, prev: null });
+    const pts: THREE.Vector3[] = [];
+    if (rig) {
+      pts.push(...rig.tracks.contacts);
+      this.shoeWidth = rig.tracks.shoeWidth;
+    } else {
+      for (const side of [-1, 1]) {
+        for (let k = 0; k < 9; k++) pts.push(new THREE.Vector3(side * TRACK_HALF_SPAN, 0, -TRACK_LEN / 2 + 0.3 + (k / 8) * (TRACK_LEN - 0.6)));
       }
     }
+    const zs = pts.map((p) => p.z);
+    this.segLen = (Math.max(...zs) - Math.min(...zs)) / (pts.length / 2 - 1);
+    for (const p of pts) this.contacts.push({ local: p.clone().setY(0), side: p.x > 0 ? 1 : -1, jl: 0, jt: 0, prev: null, n: 0 });
 
     if (rig) this.root.add(rig.model);
     else this.cleats = this.buildMeshes();
@@ -340,15 +357,22 @@ export class Excavator {
     if (j.angle > j.max) { j.angle = j.max; j.vel = 0; }
   }
 
+  /**
+   * Crawler tracks. Each track is a belt driven by a flow-controlled hydraulic travel motor
+   * (speed set by the joystick, force limited by relief pressure) with a holding brake.
+   * The belt grips the ground through soil shear (Janosi-Hanamoto: force grows with shear
+   * displacement up to cohesion·area + load·tanφ), so tracks hold firmly when parked, pull
+   * with realistic drawbar force, and spin, dig in and throw dirt when they cannot move.
+   */
   private tracks(dt: number, input: ExcavatorInput) {
-    const maxSpeed = 1.7, turnSpeed = 0.75;
+    // Commanded belt speeds (left = +X side). Pump flow ramps rather than jumping.
     const target = [
-      input.throttle * maxSpeed + input.steer * turnSpeed, // left track
-      input.throttle * maxSpeed - input.steer * turnSpeed, // right track
+      THREE.MathUtils.clamp(input.throttle * TRAVEL.maxSpeed + input.steer * TRAVEL.turnSpeed, -TRAVEL.maxSpeed, TRAVEL.maxSpeed),
+      THREE.MathUtils.clamp(input.throttle * TRAVEL.maxSpeed - input.steer * TRAVEL.turnSpeed, -TRAVEL.maxSpeed, TRAVEL.maxSpeed),
     ];
+    const travelling = Math.abs(input.throttle) > 0.02 || Math.abs(input.steer) > 0.02;
     for (let s = 0; s < 2; s++) {
-      const dv = THREE.MathUtils.clamp(target[s] - this.trackSpeed[s], -2.5 * dt, 2.5 * dt);
-      this.trackSpeed[s] += dv;
+      this.beltCmd[s] += THREE.MathUtils.clamp(target[s] - this.beltCmd[s], -TRAVEL.ramp * dt, TRAVEL.ramp * dt);
     }
 
     const t = this.body.translation(), r = this.body.rotation();
@@ -358,65 +382,131 @@ export class Excavator {
     const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(rot);
     const right = new THREE.Vector3(-1, 0, 0).applyQuaternion(rot); // +X is left when facing +Z
     const down = up.clone().negate();
-    const k = 160000, c = 22000;
-    const mPer = this.totalMass / this.contacts.length;
-    let grounded = 0;
+    const nC = this.contacts.length;
+    const kN = SUSP_K * 12 / nC, cN = SUSP_C * 12 / nC;
+    const area = this.shoeWidth * this.segLen;
 
-    for (const ct of this.contacts) {
+    // 1. Normal loads and ground properties at each contact.
+    const st = this.contacts.map((ct) => {
       const origin = ct.local.clone().applyQuaternion(rot).add(pos);
-      // Contact-point velocity from how far it actually moved. (Reading the body's
-      // velocity mid-step carries the gravity increment, which on a tilted machine
-      // shows up as fake slip and made a parked machine creep.)
+      // Contact-point velocity from how far it actually moved (the body's velocity read
+      // mid-step carries the gravity increment, which on a tilt reads as fake slip).
       const pv = ct.prev ? origin.clone().sub(ct.prev).divideScalar(dt) : new THREE.Vector3();
       ct.prev = origin.clone();
-      const ray = new RAPIER.Ray(origin, down);
-      const hit = this.world.castRay(ray, RAY_LEN, true, undefined, GROUPS.groundQuery, undefined, this.body);
-      if (!hit) { ct.eLong = 0; ct.eLat = 0; continue; }
-      grounded++;
-      const dist = hit.timeOfImpact;
-      const compression = RIDE_HEIGHT - dist;
+      const hit = this.world.castRay(new RAPIER.Ray(origin, down), RAY_LEN, true, undefined, GROUPS.groundQuery, undefined, this.body);
+      const dist = hit ? hit.timeOfImpact : RAY_LEN;
       const point = origin.clone().addScaledVector(down, dist);
-      const vUp = pv.dot(up);
-      let normal = compression > 0 ? k * compression - c * vUp : 0;
-      if (compression <= 0) {
-        // Within ray reach but not loaded: no spring force, but tracks still bite lightly.
-        normal = 0;
-      }
-      normal = Math.max(0, normal);
-      // Ground material: loose fill and wet spots grip less.
-      const loose = this.terrain.loose[this.terrain.index(
-        Math.round(this.terrain.toGrid(point.x)), Math.round(this.terrain.toGrid(point.z)))] ?? 0;
-      const mu = loose > 0.15 ? 0.65 : 0.9;
-      const vTrack = this.trackSpeed[ct.side < 0 ? 1 : 0];
-      const vf = pv.dot(fwd), vl = pv.dot(right);
-      // Stick-slip ("bristle") friction: the grousers hold their spot on the ground like a stiff
-      // spring, so a parked machine stays put on slopes and under arm loads instead of creeping.
-      // Only when the needed force exceeds friction does the track slip.
-      const slipLong = vTrack - vf, slipLat = -vl;
-      let fLong = 0, fLat = 0;
-      if (normal > 0) {
-        ct.eLong += slipLong * dt;
-        ct.eLat += slipLat * dt;
-        fLong = GRIP_K * mPer * ct.eLong + GRIP_C * mPer * slipLong;
-        fLat = GRIP_K * mPer * ct.eLat + GRIP_C * mPer * slipLat;
-        const maxLong = mu * normal, maxLat = 0.8 * mu * normal;
-        if (Math.abs(fLong) > maxLong) {
-          fLong = Math.sign(fLong) * maxLong;
-          ct.eLong = THREE.MathUtils.clamp(ct.eLong, -maxLong / (GRIP_K * mPer), maxLong / (GRIP_K * mPer));
+      const compression = RIDE_HEIGHT - dist;
+      const normal = hit && compression > 0 ? Math.max(0, kN * compression - cN * pv.dot(up)) : 0;
+      ct.n = normal;
+      const soil = this.groundAt(point);
+      return {
+        ct, point, normal, vf: pv.dot(fwd), vl: pv.dot(right),
+        fmax: soil.c * area + normal * soil.tanPhi, K: soil.K, soil,
+        fl: 0, ft: 0,
+      };
+    });
+
+    // 2. Belts and soil shear, sub-stepped (stiff hydraulic drive against stiff soil).
+    const SUB = 8, h = dt / SUB;
+    const sideLoad = [0, 0];
+    for (const c of st) sideLoad[c.ct.side > 0 ? 0 : 1] += c.normal;
+    for (let sub = 0; sub < SUB; sub++) {
+      const ground = [0, 0];
+      for (const c of st) {
+        const si = c.ct.side > 0 ? 0 : 1;
+        if (c.normal <= 0) { c.ct.jl = 0; c.ct.jt = 0; continue; }
+        const slipL = this.belt[si] - c.vf, slipT = -c.vl;
+        c.ct.jl += slipL * h;
+        c.ct.jt += slipT * h;
+        let m = Math.hypot(c.ct.jl, c.ct.jt) / c.K;
+        if (m > SHEAR_SAT) { const k = SHEAR_SAT / m; c.ct.jl *= k; c.ct.jt *= k; m = SHEAR_SAT; }
+        let fl = 0, ft = 0;
+        if (m > 1e-9) {
+          const mag = c.fmax * (1 - Math.exp(-m));
+          fl = mag * (c.ct.jl / c.K) / m;
+          ft = TRAVEL.lateral * mag * (c.ct.jt / c.K) / m;
+          if (m < SHEAR_SAT) { // soil is still elastic here: a little damping keeps it from ringing
+            const cd = 0.1 * c.fmax / c.K;
+            fl += cd * slipL; ft += TRAVEL.lateral * cd * slipT;
+            const lim = Math.hypot(fl, ft / TRAVEL.lateral) / c.fmax;
+            if (lim > 1) { fl /= lim; ft /= lim; }
+          }
         }
-        if (Math.abs(fLat) > maxLat) {
-          fLat = Math.sign(fLat) * maxLat;
-          ct.eLat = THREE.MathUtils.clamp(ct.eLat, -maxLat / (GRIP_K * mPer), maxLat / (GRIP_K * mPer));
-        }
-      } else {
-        ct.eLong = 0; ct.eLat = 0;
+        c.fl += fl / SUB; c.ft += ft / SUB;
+        ground[si] += fl;
       }
-      const f = up.clone().multiplyScalar(normal).addScaledVector(fwd, fLong).addScaledVector(right, fLat);
-      this.body.applyImpulseAtPoint(f.multiplyScalar(dt), point, true);
-      if (Math.abs(vf) > 0.05 || Math.abs(vTrack) > 0.05) this.terrain.trample(point.x, point.z);
+      for (let si = 0; si < 2; si++) {
+        const v = this.belt[si];
+        // Travel motor: stiff speed control up to its force limit; the brake holds when idle.
+        const fMax = travelling ? TRAVEL.motorForce : TRAVEL.brakeForce;
+        // Flow-controlled: belt position follows the commanded flow (PI), up to the relief force.
+        const e = this.beltCmd[si] - v;
+        this.beltHold[si] = THREE.MathUtils.clamp(this.beltHold[si] + e * h, -fMax / TRAVEL.hold, fMax / TRAVEL.hold);
+        const motor = THREE.MathUtils.clamp(TRAVEL.stiffness * e + TRAVEL.hold * this.beltHold[si], -fMax, fMax);
+        // Internal undercarriage resistance (rollers, pins, packed dirt).
+        const internal = TRAVEL.internal * sideLoad[si] * Math.tanh(v / 0.05);
+        this.belt[si] += ((motor - internal - ground[si]) / TRAVEL.beltMass) * h;
+      }
     }
-    // Track animation phase
-    for (let s = 0; s < 2; s++) this.trackPhase[s] += this.trackSpeed[s] * dt * (grounded ? 1 : 0.3);
+    for (let si = 0; si < 2; si++) this.beltTravel[si] += this.belt[si] * dt;
+
+    // 3. Push the machine, and let the tracks work the ground.
+    const slipSum = [0, 0], slipN = [0, 0];
+    for (const c of st) {
+      if (c.normal <= 0) continue;
+      const si = c.ct.side > 0 ? 0 : 1;
+      const f = up.clone().multiplyScalar(c.normal).addScaledVector(fwd, c.fl).addScaledVector(right, c.ft);
+      this.body.applyImpulseAtPoint(f.multiplyScalar(dt), c.point, true);
+      const vb = this.belt[si];
+      const slipSpeed = Math.abs(vb - c.vf);
+      slipSum[si] += slipSpeed / Math.max(Math.abs(vb), Math.abs(c.vf), 0.1);
+      slipN[si]++;
+      if (Math.abs(c.vf) > 0.05 || Math.abs(vb) > 0.05) this.terrain.trample(c.point.x, c.point.z);
+      this.workGround(c.point, c.soil, slipSpeed, vb - c.vf, fwd, right, c.normal, area, dt);
+    }
+    for (let si = 0; si < 2; si++) this.slip[si] = slipN[si] ? Math.min(1, slipSum[si] / slipN[si]) : 0;
+  }
+
+  /** Soil under one track contact: cohesion c (Pa), friction tanφ, shear deformation modulus K (m). */
+  private groundAt(p: THREE.Vector3) {
+    const tr = this.terrain;
+    const i = tr.index(Math.round(tr.toGrid(p.x)), Math.round(tr.toGrid(p.z)));
+    const loose = tr.loose[i] ?? 0, soil = tr.soil[i] ?? 0;
+    if (loose + soil < 0.03) return { ...GROUND.rock, loose };
+    if (loose > 0.12) return { ...GROUND.loose, loose };
+    return { ...GROUND.compact, loose };
+  }
+
+  /**
+   * Ruts and spin-outs: a loaded track presses loose fill out to its sides, and a
+   * spinning track shears the soil under it and throws it backwards. Volume is conserved.
+   */
+  private workGround(p: THREE.Vector3, g: { loose: number; dig: number }, slipSpeed: number, slipDir: number,
+                     fwd: THREE.Vector3, right: THREE.Vector3, normal: number, area: number, dt: number) {
+    const tr = this.terrain;
+    if (!tr.inBounds(p.x, p.z, 3)) return;
+    const ground = tr.heightAt(p.x, p.z);
+    // Sinkage in loose fill: material squeezes out sideways into low berms.
+    if (g.loose > 0.06 && normal > 0) {
+      const press = Math.min(1, normal / (this.totalMass * 9.81 / this.contacts.length));
+      const vol = Math.min((g.loose - 0.06) * area, 0.05 * press * dt * area);
+      const got = tr.cut(p.x, p.z, fwd.x, fwd.z, this.shoeWidth / 2, this.segLen / 2, ground - (g.loose - 0.06), vol);
+      if (got > 0) {
+        const off = this.shoeWidth / 2 + 0.3;
+        tr.depositAt(p.x + right.x * off, p.z + right.z * off, got / 2);
+        tr.depositAt(p.x - right.x * off, p.z - right.z * off, got / 2);
+      }
+    }
+    // Spinning: grousers dig and fling soil out behind the direction the belt runs.
+    if (slipSpeed > 0.35 && g.dig > 0) {
+      const vol = g.dig * area * (slipSpeed - 0.35) * dt;
+      const got = tr.cut(p.x, p.z, fwd.x, fwd.z, this.shoeWidth / 2, this.segLen / 2, ground - 0.25, vol);
+      if (got > 0) {
+        const back = -Math.sign(slipDir) * (0.8 + Math.random() * 0.6);
+        tr.depositAt(p.x + fwd.x * back, p.z + fwd.z * back, got);
+      }
+    }
   }
 
   /** Arm, bucket and payload weight act on the chassis where they really are. */
@@ -559,7 +649,7 @@ export class Excavator {
   updateVisual() {
     this.syncVisual();
     this.root.updateMatrixWorld(true);
-    if (this.rig) { this.rig.update(); return; }
+    if (this.rig) { this.rig.update(); this.rig.tracks.update(this.beltTravel[0], this.beltTravel[1]); return; }
     for (const ram of this.rams) ram.update(this.root);
     // Cleats run around a stadium-shaped loop per track.
     const m = new THREE.Matrix4(), p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3(1, 1, 1);
@@ -568,7 +658,7 @@ export class Excavator {
     for (let side = 0; side < 2; side++) {
       const x = (side === 0 ? 1 : -1) * TRACK_HALF_SPAN;
       for (let k = 0; k < CLEATS_PER_TRACK; k++) {
-        let d = ((k / CLEATS_PER_TRACK) * loop - this.trackPhase[side]) % loop;
+        let d = ((k / CLEATS_PER_TRACK) * loop - this.beltTravel[side]) % loop;
         if (d < 0) d += loop;
         let y: number, z: number, ang: number;
         if (d < straight) { z = -half + d; y = -r; ang = 0; } // bottom run, moving forward
@@ -585,9 +675,14 @@ export class Excavator {
   }
 
   get bucketCapacity() { return BUCKET_CAPACITY; }
+  /** Belt speeds (m/s), left and right. */
+  get beltSpeeds() { return this.belt; }
+  /** Shoe pitch (m), for the clank rate. */
+  get shoePitch() { return this.rig ? this.rig.tracks.pitch : TRACK_LEN * 2.4 / CLEATS_PER_TRACK; }
   /** Forget track contact history (after a teleport or reset). */
   resetContacts() {
-    for (const c of this.contacts) { c.prev = null; c.eLong = 0; c.eLat = 0; }
+    for (const c of this.contacts) { c.prev = null; c.jl = 0; c.jt = 0; }
+    this.belt = [0, 0]; this.beltCmd = [0, 0]; this.beltHold = [0, 0];
   }
   /** World-space direction the bucket's open face points (debug/tests). */
   openingDir() {
@@ -605,8 +700,23 @@ const BUCKET_W = 1.15;
 const CLEATS_PER_TRACK = 34;
 const TRACK_Y = -0.12;
 /** Grip stiffness (1/s², per unit contact mass) and damping (1/s). ~2.2 Hz, near-critical. */
-const GRIP_K = 190;
-const GRIP_C = 24;
+/** Track suspension (per contact, scaled for 12 contacts): the frame is near-rigid, the soil gives. */
+const SUSP_K = 160000;
+const SUSP_C = 22000;
+/** Hydraulic travel drive (per track) for a ~22 t machine: 5.4 km/h top speed, ~100 kN drawbar each side. */
+const TRAVEL = {
+  maxSpeed: 1.5, turnSpeed: 0.85, ramp: 1.6,
+  motorForce: 100000, brakeForce: 220000, stiffness: 600000, hold: 400000, beltMass: 1800,
+  internal: 0.035, lateral: 0.8,
+};
+/** Shear displacement (in units of K) past which the soil is fully sheared and slides. */
+const SHEAR_SAT = 4;
+/** Ground: cohesion c (Pa), tanφ, shear modulus K (m), dig: how readily a spinning track digs it. */
+const GROUND = {
+  compact: { c: 9000, tanPhi: 0.65, K: 0.035, dig: 0.02 },
+  loose: { c: 1500, tanPhi: 0.55, K: 0.05, dig: 0.08 },
+  rock: { c: 0, tanPhi: 0.6, K: 0.01, dig: 0 },
+};
 
 /** A hydraulic cylinder drawn between two anchors on different parts. */
 class Ram {
