@@ -28,7 +28,9 @@ const MU_GROUND = 0.9;
 const SUBSTEPS = 2;
 const ITERS = 4;
 const V_MAX = 6;
-const V_FRESH = 2; // newly made grains may not be launched by overlap corrections
+const V_FRESH = 2;
+/** Most a grain slides off a bucket's lip relative to the steel, across (m/s). */
+const SPILL_SLIDE = 0.45; // newly made grains may not be launched by overlap corrections
 const PLATE = 0.06; // side plate thickness (m)
 const GY = -9.81;
 const HASH = 1 << 14;
@@ -1128,6 +1130,10 @@ export class GranularSim {
     const c = bed.centre, r2 = bed.radius * bed.radius;
     const outW = s.halfW + s.wall;
     for (let i = 0; i < this.n; i++) {
+      // Earth inside a bucket's envelope is the bucket's: a bucket lowered into the body passes
+      // through the heap (the tools do not meet the truck), and two solids squeezing the same
+      // grain from both sides would fire it out.
+      if (this.shield[i]) continue;
       const I = i * 3;
       const ex = x[I] - c.x, ey = x[I + 1] - c.y, ez = x[I + 2] - c.z;
       if (ex * ex + ey * ey + ez * ez > r2) continue;
@@ -1221,6 +1227,7 @@ export class GranularSim {
       const I = i * 3;
       this.age[i] += dt;
       let near = false;
+      const was = this.inB[i];
       this.inB[i] = 0;
       for (const bk of this.buckets) {
         const S = bk.shape;
@@ -1238,6 +1245,7 @@ export class GranularSim {
         }
         if (ax < S.halfW + PLATE + 0.3 && loc.y > S.y0 - 0.3 && loc.y < S.y1 + 0.3 && loc.z > S.z0 - 0.3 && loc.z < S.z1 + 0.3) near = true;
       }
+      if (was && !this.inB[i]) this.leaveBucket(i, this.buckets[was - 1], dt);
       if (!this.inB[i] && this.beds.length && this.intoBed(i, dt)) continue;
       const vx = this.v[I], vy = this.v[I + 1], vz = this.v[I + 2];
       const speed = Math.hypot(vx, vy, vz);
@@ -1252,6 +1260,26 @@ export class GranularSim {
         this.bake(i);
       }
     }
+  }
+
+  /**
+   * A grain spilling over a bucket's lip. Soil is cohesive and rubs on the steel: it comes off
+   * the lip as a falling mass, not a jet that has slid freely down the tilted floor. It keeps
+   * the steel's own motion (a swinging bucket still throws its load along) plus a little slide.
+   */
+  private leaveBucket(i: number, bk: Bucket, dt: number) {
+    // Only when it is pouring out (mouth turned well down), not earth rolling off a heaped load.
+    const mouth = bk.openingLocal(this.t3).applyQuaternion(bk.q1);
+    if (mouth.y > 0.5) return;
+    const I = i * 3, loc = this.t1, prev = this.t2;
+    loc.set(this.x[I], this.x[I + 1], this.x[I + 2]).applyMatrix4(bk.inv);
+    prev.copy(loc).applyMatrix4(bk.m0);
+    const sx = (this.x[I] - prev.x) / dt, sy = (this.x[I + 1] - prev.y) / dt, sz = (this.x[I + 2] - prev.z) / dt;
+    let rx = this.v[I] - sx, ry = this.v[I + 1] - sy, rz = this.v[I + 2] - sz;
+    const h = Math.hypot(rx, rz);
+    if (h > SPILL_SLIDE) { rx *= SPILL_SLIDE / h; rz *= SPILL_SLIDE / h; }
+    if (ry > 0) ry = 0;
+    this.v[I] = sx + rx; this.v[I + 1] = Math.min(sy + ry, this.v[I + 1]); this.v[I + 2] = sz + rz;
   }
 
   /** A grain at rest on a bed's heap (moving with the body) joins the heap. Returns true if it did. */
