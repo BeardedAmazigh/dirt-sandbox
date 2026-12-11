@@ -21,6 +21,8 @@ const C = (c: Paint) => new THREE.Color(c);
 class Kit {
   parts: THREE.BufferGeometry[] = [];
   m = new THREE.Matrix4();
+  /** When set, `solid` records the boxes here (in the kit's frame) instead of making static colliders. */
+  collect: { hx: number; hy: number; hz: number; m: THREE.Matrix4 }[] | null = null;
   private stack: THREE.Matrix4[] = [];
   constructor(private world: RAPIER.World, readonly fixed: RAPIER.RigidBody) {}
 
@@ -58,6 +60,7 @@ class Kit {
   /** A static collider box (half extents) at a local position and yaw. */
   solid(hx: number, hy: number, hz: number, x: number, y: number, z: number, yaw = 0, groups = GROUPS_EXTRA.prop) {
     const w = this.m.clone().multiply(new THREE.Matrix4().makeRotationY(yaw).setPosition(x, y, z));
+    if (this.collect) { this.collect.push({ hx, hy, hz, m: w }); return; }
     const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
     w.decompose(p, q, s);
     this.world.createCollider(
@@ -203,31 +206,7 @@ function pallet(k: Kit, x: number, z: number, load: Paint, h: number, yaw = 0) {
   k.pop();
 }
 
-function heap(k: Kit, x: number, z: number, r: number, h: number, a: Paint, b: Paint, seed: number) {
-  const g = new THREE.ConeGeometry(r, h, 14, 3);
-  const p = g.getAttribute('position') as THREE.BufferAttribute;
-  const rr = rng(seed);
-  for (let i = 0; i < p.count; i++) {
-    const y = p.getY(i);
-    if (y > -h / 2 + 0.01 && y < h / 2 - 0.01) { p.setX(i, p.getX(i) * (0.9 + rr() * 0.2)); p.setZ(i, p.getZ(i) * (0.9 + rr() * 0.2)); }
-    if (y > h / 2 - 0.01) p.setY(i, y - h * 0.2); // blunt top
-  }
-  const ca = C(a), cb = C(b), t = new THREE.Color();
-  k.add(g, (px, py, pz) => t.copy(ca).lerp(cb, hash2(Math.round(px * 7), Math.round(pz * 7 + py * 5))), local(x, h * 0.4, z));
-}
 
-/** Concrete interlocking blocks forming a U-shaped bay open to +z. */
-function bay(k: Kit, x: number, z: number, w: number, d: number) {
-  // Back wall at +z, open towards −z.
-  const b = '#a9a59c';
-  for (let row = 0; row < 2; row++) {
-    const y = 0.4 + row * 0.8;
-    for (let i = 0; i * 1.6 < w - 0.1; i++) k.box(1.58, 0.78, 0.78, i % 2 ? b : '#b1ada4', x - w / 2 + 0.8 + i * 1.6, y, z + d / 2 - 0.4);
-    for (const sx of [-1, 1]) for (let i = 0; i * 1.6 < d - 1.0; i++) k.box(0.78, 0.78, 1.58, b, x + sx * (w / 2 - 0.4), y, z + d / 2 - 1.6 - i * 1.6);
-  }
-  k.solid(w / 2, 0.8, 0.4, x, 0.8, z + d / 2 - 0.4);
-  for (const sx of [-1, 1]) k.solid(0.4, 0.8, d / 2 - 0.4, x + sx * (w / 2 - 0.4), 0.8, z - 0.4);
-}
 
 // ---------------------------------------------------------------- farm pieces
 
@@ -332,23 +311,6 @@ function farmhouse(k: Kit) {
   k.solid(W / 2, H / 2, D / 2, 0, H / 2, 0);
 }
 
-function woodFence(k: Kit, x0: number, z0: number, x1: number, z1: number, base: (x: number, z: number) => number) {
-  const L = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.round(L / 2.4));
-  const dx = (x1 - x0) / L, dz = (z1 - z0) / L, yaw = Math.atan2(-dz, dx);
-  const post = '#7d5f40', rail = '#9a7a55';
-  for (let i = 0; i <= n; i++) {
-    const t = i / n, x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t;
-    k.box(0.14, 1.35, 0.14, post, x, base(x, z) + 0.55, z, 0, yaw + hash2(i, 3) * 0.2, 0);
-  }
-  for (let i = 0; i < n; i++) {
-    const t0 = i / n, t1 = (i + 1) / n;
-    const xa = x0 + (x1 - x0) * t0, za = z0 + (z1 - z0) * t0, xb = x0 + (x1 - x0) * t1, zb = z0 + (z1 - z0) * t1;
-    const ya = base(xa, za), yb = base(xb, zb), seg = L / n, pitch = Math.atan2(yb - ya, seg);
-    for (const h of [0.5, 1.0]) k.box(seg + 0.1, 0.1, 0.05, rail, (xa + xb) / 2, (ya + yb) / 2 + h, (za + zb) / 2, 0, yaw, pitch);
-  }
-  const ym = base((x0 + x1) / 2, (z0 + z1) / 2);
-  k.solid(L / 2, 0.65, 0.08, (x0 + x1) / 2, ym + 0.6, (z0 + z1) / 2, yaw);
-}
 
 // ---------------------------------------------------------------- loose props
 
@@ -399,6 +361,28 @@ function barrierGeometry() {
   g.rotateY(Math.PI / 2); // length along x
   const a = C('#c9c5bb'), b = C('#a9a59b'), t = new THREE.Color();
   return painted(g, (x, y) => t.copy(a).lerp(b, hash2(Math.round(x * 3), Math.round(y * 9)) * 0.5));
+}
+
+function blockGeometry() {
+  const a = C('#b1ada4'), b = C('#9d998f'), t = new THREE.Color();
+  const g = new THREE.BoxGeometry(1.58, 0.78, 0.78, 4, 2, 2);
+  const parts = [painted(g, (x, y, z) => t.copy(a).lerp(b, hash2(Math.round(x * 6), Math.round(y * 6 + z * 3)) * 0.6))];
+  for (const sx of [-0.4, 0.4]) {
+    const knob = new THREE.CylinderGeometry(0.17, 0.17, 0.1, 8);
+    knob.translate(sx, 0.44, 0);
+    parts.push(painted(knob, () => b));
+  }
+  return mergeGeometries(parts)!;
+}
+
+/** Tip a cone of loose earth onto the ground (it is real, diggable soil, and slumps to its angle of repose). */
+function depositHeap(terrain: Terrain, x: number, z: number, r: number, h: number) {
+  for (let gz = -r; gz <= r; gz += CELL) for (let gx = -r; gx <= r; gx += CELL) {
+    const d = Math.hypot(gx, gz);
+    if (d >= r) continue;
+    const hh = h * (1 - d / r) * (0.92 + hash2(Math.round(gx * 8), Math.round(gz * 8)) * 0.16);
+    terrain.depositAt(x + gx, z + gz, hh * CELL * CELL);
+  }
 }
 
 // ---------------------------------------------------------------- crops
@@ -501,61 +485,113 @@ class Crops {
 
 // ---------------------------------------------------------------- the whole lot
 
+/** A rigid object that starts free: shoved, tipped and stacked by the machines. */
+interface Mover { body: RAPIER.RigidBody; obj: THREE.Object3D; }
+/** One piece of something breakable, drawn by an instanced box (slot ≥ 0) or its own object. */
+interface Part {
+  obj: THREE.Object3D; slot: number;
+  /** Pose in the world (rotation and position), and the instanced box's size. */
+  pose: THREE.Matrix4; size: THREE.Vector3;
+  colliders: () => RAPIER.ColliderDesc[];
+}
+/** Something anchored in the ground (a fence bay, a pole, a sign) until it is hit hard enough. */
+interface Breakable {
+  x: number; z: number; base: number; height: number; r: number;
+  probes: THREE.Vector3[];
+  sensor: RAPIER.Collider;
+  parts: Part[];
+  broken: boolean;
+  /** How it goes when broken: snapping boards fly apart, a pole topples from its base. */
+  topple: boolean;
+  onBreak?: () => void;
+}
+interface Debris { body: RAPIER.RigidBody; part: Part; }
+
+const WOOD = 600; // kg/m³, seasoned softwood
+const CONCRETE = 2400;
+
 export class Props {
   private loose: Loose[] = [];
+  private movers: Mover[] = [];
+  private breakables: Breakable[] = [];
+  private bgrid = new Map<number, number[]>();
+  private debris: Debris[] = [];
+  private boxes: THREE.InstancedMesh;
   private crops: Crops;
   private m = new THREE.Matrix4();
+  private vcMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, flatShading: true });
+  private fenceMat = new THREE.MeshStandardMaterial({ map: fenceMeshTexture(), alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.6, metalness: 0.3 });
+  private fixed: RAPIER.RigidBody;
+  private prevBucket = new Map<unknown, THREE.Vector3>();
+  /** Pieces broken so far (for the HUD / tests). */
+  broken = 0;
 
-  constructor(scene: THREE.Scene, private world: RAPIER.World, private terrain: Terrain) {
-    const fixed = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+  constructor(private scene: THREE.Scene, private world: RAPIER.World, private terrain: Terrain) {
+    const fixed = this.fixed = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     const k = new Kit(world, fixed);
     const ground = (x: number, z: number) => terrain.heightAt(x, z);
     const yard = PADS.find((p) => p.kind === 'yard')!, farm = PADS.find((p) => p.kind === 'farm')!;
-    const fenceMat = new THREE.MeshStandardMaterial({ map: fenceMeshTexture(), alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.6, metalness: 0.3 });
-    const fenceQuads: THREE.BufferGeometry[] = [];
+    this.boxes = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ roughness: 0.85, flatShading: true }), 1600);
+    this.boxes.count = 0;
+    this.boxes.castShadow = this.boxes.receiveShadow = true;
+    this.boxes.frustumCulled = false;
+    this.boxes.layers.enable(LAYER_OUTLINE);
+    this.boxes.setColorAt(0, C('#fff'));
+    scene.add(this.boxes);
 
-    // ---- Contractor's yard
+    // ---- Contractor's yard: everything in it stands free and can be shoved.
     {
       const { cx, cz, hx, hz } = yard;
       const y0 = ground(cx, cz);
-      k.push(cx, y0, cz);
-      // Site cabins: two side by side, one stacked, with a stair up to it.
-      k.push(-hx + 4.5, 0, -hz + 3.2); officeCabin(k, '#e8e5da'); k.solid(3.03, 1.3, 1.22, 0, 1.3, 0); k.pop();
-      k.push(-hx + 4.5, 2.62, -hz + 3.2); officeCabin(k, '#e8e5da'); k.solid(3.03, 1.3, 1.22, 0, 1.3, 0); k.pop();
-      k.push(-hx + 11.2, 0, -hz + 3.2); officeCabin(k, '#dfe6ea'); k.solid(3.03, 1.3, 1.22, 0, 1.3, 0); k.pop();
-      {
-        const sx = -hx + 9.2, sz = -hz + 5.0;
-        for (let i = 0; i < 13; i++) k.box(1.0, 0.06, 0.3, '#5c6670', sx - i * 0.27, 0.2 * (i + 1), sz);
-        k.box(1.6, 0.08, 1.3, '#5c6670', sx - 3.9, 2.62, sz - 0.25);
+      const at = (lx: number, ly: number, lz: number): [number, number, number] => [cx + lx, y0 + ly + 0.02, cz + lz];
+      const box = (hx_: number, hy: number, hz_: number, y: number) => (k2: Kit) => k2.solid(hx_, hy, hz_, 0, y, 0);
+      // Site cabins (~3.5 t each): two side by side and one stacked, and a free-standing steel stair.
+      const cabin = (col: string) => (k2: Kit) => { officeCabin(k2, col); box(3.03, 1.3, 1.22, 1.3)(k2); };
+      this.movable(cabin('#e8e5da'), 3500, ...at(-hx + 4.5, 0, -hz + 3.2), 0);
+      this.movable(cabin('#e8e5da'), 3500, ...at(-hx + 4.5, 2.62, -hz + 3.2), 0);
+      this.movable(cabin('#dfe6ea'), 3500, ...at(-hx + 11.2, 0, -hz + 3.2), 0);
+      this.movable((k2) => {
+        for (let i = 0; i < 13; i++) k2.box(1.0, 0.06, 0.3, '#5c6670', -i * 0.27, 0.2 * (i + 1), 0);
+        k2.box(1.6, 0.08, 1.3, '#5c6670', -3.9, 2.62, -0.25);
         const len = Math.hypot(3.6, 2.6), a = Math.atan2(2.6, 3.6);
         for (const dz of [-0.5, 0.5]) {
-          k.box(len, 0.06, 0.05, '#f2c230', sx - 1.75, 1.95, sz + dz, 0, 0, -a);
-          k.box(0.05, 1.0, 0.05, '#f2c230', sx, 0.7, sz + dz);
+          k2.box(len, 0.06, 0.05, '#f2c230', -1.75, 1.95, dz, 0, 0, -a);
+          k2.box(0.05, 1.0, 0.05, '#f2c230', 0, 0.7, dz);
+          k2.box(0.1, 2.6, 0.1, '#5c6670', -3.4, 1.3, dz * 0.9);
         }
-        k.box(1.6, 0.05, 0.05, '#f2c230', sx - 3.9, 3.6, sz + 0.4);
-        k.solid(2.2, 0.8, 0.6, sx - 1.8, 0.8, sz);
-      }
-      // Storage containers along the back fence.
-      k.push(1.5, 0, hz - 2.2); shippingContainer(k, '#9a3d2b'); k.solid(3.03, 1.3, 1.22, 0, 1.3, 0); k.pop();
-      k.push(8.5, 0, hz - 2.2); shippingContainer(k, '#3d6a52'); k.solid(3.03, 1.3, 1.22, 0, 1.3, 0); k.pop();
-      // Toilets.
+        k2.box(1.6, 0.05, 0.05, '#f2c230', -3.9, 3.6, 0.4);
+        k2.solid(1.9, 0.75, 0.48, -1.8, 0.75, 0);
+        k2.solid(0.7, 1.3, 0.48, -3.9, 1.3, 0);
+      }, 450, ...at(-hx + 9.2, 0, -hz + 5.05), 0);
+      // Storage containers (with contents, ~3.8 t).
+      const cont = (col: string) => (k2: Kit) => { shippingContainer(k2, col); box(3.03, 1.3, 1.22, 1.3)(k2); };
+      this.movable(cont('#9a3d2b'), 3800, ...at(1.5, 0, hz - 2.2), 0);
+      this.movable(cont('#3d6a52'), 3800, ...at(8.5, 0, hz - 2.2), 0);
+      // Toilets: light (~90 kg) and top-heavy, so they topple easily.
       for (const [i, col] of (['#2f6fb3', '#2f6fb3', '#3f8d4a'] as const).entries()) {
-        k.push(-hx + 15.5 + i * 1.3, 0, -hz + 1.6); portaloo(k, col); k.solid(0.56, 1.1, 0.56, 0, 1.1, 0); k.pop();
+        this.movable((k2) => { portaloo(k2, col); k2.solid(0.56, 1.12, 0.56, 0, 1.13, 0); }, 90, ...at(-hx + 15.5 + i * 1.3, 0, -hz + 1.6), 0);
       }
-      // Fuel, lighting, pipes, pallets, aggregate bays.
-      k.push(hx - 4.5, 0, -hz + 2.6); fuelTank(k); k.solid(1.8, 1.1, 0.9, 0, 1.1, 0); k.pop();
-      k.push(hx - 3.5, 0, hz - 5.5, -0.4); lightTower(k); k.solid(1.3, 0.8, 0.7, 0, 0.8, 0); k.pop();
-      k.push(-3, 0, 1.5);
-      pipe(k, 0, 0.66, -0.67, 2.5, 0.65); pipe(k, 0, 0.66, 0.67, 2.5, 0.65); pipe(k, 0, 1.78, 0, 2.5, 0.65);
-      pipe(k, 3.0, 0.66, 0, 2.5, 0.65);
-      k.solid(1.25, 1.2, 1.35, 0, 1.2, 0); k.solid(1.25, 0.66, 0.66, 3.0, 0.66, 0);
-      k.pop();
-      for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) pallet(k, -8 + i * 1.5, 3.2 + j * 1.3, '#9e9b95', 0.8, hash2(i, j) * 0.1);
-      pallet(k, -12.5, 3.2, '#b5683e', 0.9); pallet(k, -12.5, 4.5, '#b5683e', 0.6);
-      bay(k, -hx + 3.8, hz - 3.2, 6.2, 5.2); heap(k, -hx + 3.8, hz - 3.6, 2.4, 1.7, '#8f8a80', '#76726a', 3);
-      bay(k, -hx + 10.4, hz - 3.2, 6.2, 5.2); heap(k, -hx + 10.4, hz - 3.6, 2.4, 1.5, '#cdb582', '#b39b68', 5);
-      // Perimeter fence: temporary mesh panels on concrete feet, with the gate facing the road.
-      const fy = (x: number, z: number) => ground(cx + x, cz + z) - y0;
+      // Bunded fuel tank, part full (~2.5 t); light tower (~1.1 t).
+      this.movable((k2) => { fuelTank(k2); k2.solid(1.8, 0.28, 0.9, 0, 0.28, 0); k2.solid(1.6, 0.78, 0.78, 0, 1.35, 0); }, 2500, ...at(hx - 4.5, 0, -hz + 2.6), 0);
+      this.movable((k2) => { lightTower(k2); k2.solid(1.3, 0.72, 0.7, 0, 0.72, 0); k2.solid(0.12, 3.8, 0.12, -0.6, 5.2, 0); }, 1100, ...at(hx - 3.5, 0, hz - 5.5), -0.4);
+      // Concrete pipes, 1.3 m across, 2.5 m long, ~2.7 t each, stacked and chocked.
+      for (const [px, py, pz] of [[-3, 0.66, 0.66], [-3, 0.66, 2.34], [-3, 1.83, 1.5], [0, 0.66, 1.5]]) {
+        this.movable((k2) => pipe(k2, 0, 0, 0, 2.5, 0.65), 2700, ...at(px, py, pz), 0, [
+          RAPIER.ColliderDesc.cylinder(1.25, 0.65).setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2)),
+        ], 0.6);
+        // Pipes in a yard are chocked: they roll only when really shoved.
+        this.movers[this.movers.length - 1].body.setAngularDamping(2.5);
+      }
+      // Pallets of blocks (~1.2 t) and of bricks.
+      for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) this.movable((k2) => pallet(k2, 0, 0, '#9e9b95', 0.8), 1200, ...at(-8 + i * 1.5, 0, 3.2 + j * 1.3), hash2(i, j) * 0.1);
+      this.movable((k2) => pallet(k2, 0, 0, '#b5683e', 0.9), 1300, ...at(-12.5, 0, 3.2), 0);
+      this.movable((k2) => pallet(k2, 0, 0, '#b5683e', 0.6), 900, ...at(-12.5, 0, 4.5), 0);
+      // Aggregate bays of loose interlocking concrete blocks (2.4 t each), holding real heaps of
+      // loose earth that can be dug.
+      for (const bx of [-hx + 3.8, -hx + 10.4]) this.bay(cx + bx, y0, cz + hz - 3.2, 6.2, 5.2);
+      depositHeap(terrain, cx - hx + 3.8, cz + hz - 3.9, 2.0, 1.4);
+      depositHeap(terrain, cx - hx + 10.4, cz + hz - 3.9, 2.0, 1.2);
+      // Perimeter: free-standing mesh panels on heavy feet, with the gate facing the road.
       const runs: [number, number, number, number][] = [
         [-hx + 0.4, -hz + 0.4, hx - 0.4, -hz + 0.4], [hx - 0.4, -hz + 0.4, hx - 0.4, -4.5],
         [hx - 0.4, 4.5, hx - 0.4, hz - 0.4], [hx - 0.4, hz - 0.4, -hx + 0.4, hz - 0.4], [-hx + 0.4, hz - 0.4, -hx + 0.4, -hz + 0.4],
@@ -564,83 +600,231 @@ export class Props {
         const L = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.round(L / 3.45));
         const yaw = Math.atan2(-(bz - az), bx - ax), seg = L / n;
         for (let i = 0; i < n; i++) {
-          const t = (i + 0.5) / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t, y = fy(x, z);
-          k.push(x, y, z, yaw);
-          for (const s of [-1, 1]) {
-            k.box(0.045, 2.0, 0.045, '#b4b8bc', s * seg / 2, 1.05, 0);
-            k.box(0.7, 0.14, 0.22, '#a8a49c', s * seg / 2, 0.07, 0);
-          }
-          k.box(seg, 0.04, 0.04, '#b4b8bc', 0, 2.04, 0); k.box(seg, 0.04, 0.04, '#b4b8bc', 0, 0.12, 0);
-          const quad = new THREE.PlaneGeometry(seg - 0.05, 1.9);
-          const uv = quad.getAttribute('uv') as THREE.BufferAttribute;
-          for (let v = 0; v < uv.count; v++) uv.setXY(v, uv.getX(v) * (seg / 1.0), uv.getY(v) * 1.9);
-          quad.translate(0, 1.08, 0);
-          quad.applyMatrix4(k.m);
-          fenceQuads.push(quad);
-          k.pop();
+          const t = (i + 0.5) / n, x = cx + ax + (bx - ax) * t, z = cz + az + (bz - az) * t;
+          this.fencePanel(x, ground(x, z) + 0.01, z, yaw, seg);
         }
-        k.solid(L / 2, 1.0, 0.1, (ax + bx) / 2, fy((ax + bx) / 2, (az + bz) / 2) + 1.0, (az + bz) / 2, yaw);
       }
-      // Sign at the gate.
-      const sgx = hx - 1.6, sgz = -6.6;
-      k.push(sgx, fy(sgx, sgz), sgz, Math.PI / 2);
-      for (const s of [-1, 1]) k.box(0.1, 2.6, 0.1, '#666', s * 1.1, 1.3, 0);
-      k.box(2.5, 1.3, 0.06, '#f4f2ea', 0, 1.95, -0.05);
-      const board = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.2), new THREE.MeshStandardMaterial({ map: signTexture(), roughness: 0.7 }));
-      board.applyMatrix4(k.m.clone().multiply(local(0, 1.95, 0.0)));
-      board.castShadow = true;
-      scene.add(board);
-      k.pop();
-      k.pop();
+      // Sign at the gate, on two posts sunk in the ground.
+      this.sign(cx + hx - 1.6, cz - 6.6, Math.PI / 2);
 
-      // Loose: cones along the gate and the haul road, a line of concrete barriers.
+      // Loose: cones along the gate and across the yard, a line of concrete barriers.
       for (let i = 0; i < 4; i++) for (const sz of [-1, 1]) this.addCone(cx + hx - 1.4 - i * 1.6, cz + sz * 5.3, scene);
       for (let i = 0; i < 6; i++) this.addCone(cx - 4 + i * 1.6, cz - 3.5, scene);
       for (let i = 0; i < 5; i++) this.addBarrier(cx - 3 + i * 3.1, cz + 7, 0, scene);
     }
 
-    // ---- Farm
+    // ---- Farm: buildings on foundations; fences in the ground break when hit.
     {
       const { cx, cz, hx, hz } = farm;
       const y0 = ground(cx, cz);
       k.push(cx + 8, y0, cz + 2); barn(k); k.pop();
       k.push(cx + hx - 3.5, y0, cz + hz - 3.5); silo(k); k.pop();
       k.push(cx - hx + 6.5, y0, cz + 2.5); farmhouse(k); k.pop();
-      // Fences around the yard's sides and back, and round both fields with gates to the road.
-      const fence = (ax: number, az: number, bx: number, bz: number) => woodFence(k, ax, az, bx, bz, ground);
+      const fence = (ax: number, az: number, bx: number, bz: number) => this.woodFence(ax, az, bx, bz);
       fence(cx - hx, cz - hz + 2, cx - hx, cz + hz); fence(cx - hx, cz + hz, cx + hx, cz + hz); fence(cx + hx, cz + hz, cx + hx, cz - hz + 2);
       for (const f of FIELDS) {
         const g0 = (f.x0 + f.x1) / 2 - 3, g1 = g0 + 6;
         fence(f.x0 - 1, f.z0 - 1, g0, f.z0 - 1); fence(g1, f.z0 - 1, f.x1 + 1, f.z0 - 1);
         fence(f.x1 + 1, f.z0 - 1, f.x1 + 1, f.z1 + 1); fence(f.x1 + 1, f.z1 + 1, f.x0 - 1, f.z1 + 1); fence(f.x0 - 1, f.z1 + 1, f.x0 - 1, f.z0 - 1);
       }
-      // Round bales: a row by the barn and a few left out in the stubble.
       for (let i = 0; i < 6; i++) this.addBale(cx - 6 + i * 1.6, cz - 5.5, 0, scene);
       const wheat = FIELDS.find((f) => f.crop === 'wheat')!;
       const r = rng(19);
       for (let i = 0; i < 7; i++) this.addBale(wheat.x0 + 4 + r() * (wheat.x1 - wheat.x0 - 8), wheat.z0 + 3 + r() * (wheat.z1 - wheat.z0 - 6), r() * 3, scene);
     }
 
-    // ---- Power line along the road from the yard to the farm
-    this.powerLine(k);
-    // ---- Bridge where the road crosses the river
+    this.powerLine();
     this.bridge(k);
 
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, flatShading: true });
-    const mesh = new THREE.Mesh(mergeGeometries(k.parts)!, mat);
+    const mesh = new THREE.Mesh(mergeGeometries(k.parts)!, this.vcMat);
     mesh.castShadow = mesh.receiveShadow = true;
     mesh.layers.enable(LAYER_OUTLINE);
     scene.add(mesh);
-    if (fenceQuads.length) {
-      const fm = new THREE.Mesh(mergeGeometries(fenceQuads)!, fenceMat);
-      fm.castShadow = true;
-      scene.add(fm);
-    }
+    this.boxes.instanceMatrix.needsUpdate = true;
+    if (this.boxes.instanceColor) this.boxes.instanceColor.needsUpdate = true;
     this.crops = new Crops(scene, terrain);
     this.sync(true);
   }
 
-  private powerLine(k: Kit) {
+  // ---- free objects
+
+  /**
+   * A free rigid object built with a Kit at its own origin. Its colliders are the boxes the
+   * builder declares (or `colliders`), sharing `mass` by volume.
+   */
+  private movable(build: (k: Kit) => void, mass: number, x: number, y: number, z: number, yaw: number,
+    colliders?: RAPIER.ColliderDesc[], friction = 0.65) {
+    const k = new Kit(this.world, this.fixed);
+    k.collect = [];
+    build(k);
+    const mesh = new THREE.Mesh(mergeGeometries(k.parts)!, this.vcMat);
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.layers.enable(LAYER_OUTLINE);
+    mesh.matrixAutoUpdate = false;
+    this.scene.add(mesh);
+    this.addMover(mesh, mass, x, y, z, yaw, colliders ?? k.collect.map((b) => {
+      const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+      b.m.decompose(p, q, s);
+      return RAPIER.ColliderDesc.cuboid(b.hx, b.hy, b.hz).setTranslation(p.x, p.y, p.z).setRotation(q);
+    }), friction);
+  }
+
+  private addMover(obj: THREE.Object3D, mass: number, x: number, y: number, z: number, yaw: number, cols: RAPIER.ColliderDesc[], friction: number) {
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setRotation(q)
+      .setLinearDamping(0.05).setAngularDamping(0.25));
+    const vol = (c: RAPIER.ColliderDesc) => {
+      const sh = c.shape as unknown as { halfExtents?: { x: number; y: number; z: number }; radius?: number; halfHeight?: number };
+      if (sh.halfExtents) return sh.halfExtents.x * sh.halfExtents.y * sh.halfExtents.z * 8;
+      if (sh.radius !== undefined && sh.halfHeight !== undefined) return Math.PI * sh.radius * sh.radius * sh.halfHeight * 2;
+      return 1;
+    };
+    const total = cols.reduce((s, c) => s + vol(c), 0);
+    for (const c of cols) {
+      this.world.createCollider(c.setMass(mass * vol(c) / total).setFriction(friction).setRestitution(0.05)
+        .setCollisionGroups(GROUPS_EXTRA.prop), body);
+    }
+    this.movers.push({ body, obj });
+    return body;
+  }
+
+  /** A free-standing temporary fence panel: welded mesh in a tube frame on two concrete feet. */
+  private fencePanel(x: number, y: number, z: number, yaw: number, seg: number) {
+    const key = seg.toFixed(2);
+    const store = this as unknown as Record<string, THREE.BufferGeometry>;
+    if (!store['_panel' + key]) {
+      const k = new Kit(this.world, this.fixed);
+      const w = seg - 0.06, fx = w / 2 - 0.3;
+      for (const s of [-1, 1]) {
+        k.box(0.045, 2.0, 0.045, '#b4b8bc', s * w / 2, 1.05, 0);
+        k.box(0.22, 0.14, 0.7, '#a8a49c', s * fx, 0.07, 0);
+      }
+      k.box(w, 0.04, 0.04, '#b4b8bc', 0, 2.04, 0); k.box(w, 0.04, 0.04, '#b4b8bc', 0, 0.12, 0);
+      store['_panel' + key] = mergeGeometries(k.parts)!;
+      const quad = new THREE.PlaneGeometry(w - 0.05, 1.9);
+      const uv = quad.getAttribute('uv') as THREE.BufferAttribute;
+      for (let v = 0; v < uv.count; v++) uv.setXY(v, uv.getX(v) * w, uv.getY(v) * 1.9);
+      quad.translate(0, 1.08, 0);
+      store['_quad' + key] = quad;
+    }
+    const g = new THREE.Group();
+    const frame = new THREE.Mesh(store['_panel' + key], this.vcMat);
+    frame.castShadow = true;
+    frame.layers.enable(LAYER_OUTLINE);
+    const mesh = new THREE.Mesh(store['_quad' + key], this.fenceMat);
+    mesh.castShadow = true;
+    g.add(frame, mesh);
+    g.matrixAutoUpdate = false;
+    this.scene.add(g);
+    const w = seg - 0.06, fx = w / 2 - 0.3;
+    this.addMover(g, 18 + 2 * 28, x, y, z, yaw, [
+      RAPIER.ColliderDesc.cuboid(w / 2, 0.97, 0.03).setTranslation(0, 1.07, 0).setDensity(1),
+      RAPIER.ColliderDesc.cuboid(0.11, 0.07, 0.35).setTranslation(-fx, 0.07, 0),
+      RAPIER.ColliderDesc.cuboid(0.11, 0.07, 0.35).setTranslation(fx, 0.07, 0),
+    ], 0.7);
+    // The feet carry most of the weight: put it there, so a panel stands until it is shoved.
+    const body = this.movers[this.movers.length - 1].body;
+    for (let i = 0; i < body.numColliders(); i++) body.collider(i).setMass(i === 0 ? 18 : 28);
+  }
+
+  /** Three-sided bay of loose interlocking blocks, open towards −z. */
+  private bay(x: number, y: number, z: number, w: number, d: number) {
+    const put = (bx: number, by: number, bz: number, along: boolean) => {
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), along ? 0 : Math.PI / 2);
+      this.addLoose(this.looseMesh('_blocks', this.scene, blockGeometry, 48),
+        RAPIER.RigidBodyDesc.dynamic().setTranslation(bx, by, bz).setRotation(q).setAngularDamping(0.3), [
+          RAPIER.ColliderDesc.cuboid(0.79, 0.39, 0.39).setMass(1.58 * 0.78 * 0.78 * CONCRETE).setFriction(0.75),
+        ]);
+    };
+    for (let row = 0; row < 2; row++) {
+      const yy = y + 0.4 + row * 0.8 + 0.01;
+      for (let i = 0; i * 1.6 < w - 0.1; i++) put(x - w / 2 + 0.8 + i * 1.6, yy, z + d / 2 - 0.4, true);
+      for (const sx of [-1, 1]) for (let i = 0; i * 1.6 < d - 1.0; i++) put(x + sx * (w / 2 - 0.4), yy, z + d / 2 - 1.6 - i * 1.6, false);
+    }
+  }
+
+  // ---- breakable things
+
+  private addBox(pose: THREE.Matrix4, size: THREE.Vector3, col: Paint): Part {
+    const slot = this.boxes.count++;
+    const m = pose.clone().scale(size);
+    this.boxes.setMatrixAt(slot, m);
+    this.boxes.setColorAt(slot, C(col));
+    return {
+      obj: this.boxes, slot, pose, size,
+      colliders: () => [RAPIER.ColliderDesc.cuboid(size.x / 2, size.y / 2, size.z / 2).setDensity(WOOD)],
+    };
+  }
+
+  private addBreakable(b: Omit<Breakable, 'broken' | 'sensor'>, sensor: RAPIER.ColliderDesc) {
+    const s = this.world.createCollider(sensor.setSensor(true).setCollisionGroups(GROUPS_EXTRA.prop), this.fixed);
+    const br: Breakable = { ...b, sensor: s, broken: false };
+    const i = this.breakables.push(br) - 1;
+    const key = Math.floor(b.x / 8) * 4096 + Math.floor(b.z / 8);
+    let l = this.bgrid.get(key);
+    if (!l) this.bgrid.set(key, l = []);
+    l.push(i);
+    return br;
+  }
+
+  /** Post-and-rail fence: each bay (a post and its two rails) breaks on its own. */
+  private woodFence(x0: number, z0: number, x1: number, z1: number) {
+    const ground = (x: number, z: number) => this.terrain.heightAt(x, z);
+    const L = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.round(L / 2.4));
+    const dx = (x1 - x0) / L, dz = (z1 - z0) / L, yaw = Math.atan2(-dz, dx), seg = L / n;
+    const post = (x: number, z: number, i: number) => this.addBox(
+      local(x, ground(x, z) + 0.5, z, 0, yaw + (hash2(Math.round(x * 3), Math.round(z * 3)) - 0.5) * 0.3, 0),
+      new THREE.Vector3(0.14, 1.4, 0.14), i % 3 ? '#7d5f40' : '#735638');
+    for (let i = 0; i < n; i++) {
+      const xa = x0 + dx * seg * i, za = z0 + dz * seg * i, xb = xa + dx * seg, zb = za + dz * seg;
+      const ya = ground(xa, za), yb = ground(xb, zb), pitch = Math.atan2(yb - ya, seg);
+      const parts: Part[] = [post(xa, za, i)];
+      if (i === n - 1) parts.push(post(xb, zb, i + 1));
+      for (const h of [0.5, 1.0]) {
+        parts.push(this.addBox(local((xa + xb) / 2, (ya + yb) / 2 + h, (za + zb) / 2, 0, yaw, pitch), new THREE.Vector3(seg + 0.1, 0.1, 0.05), '#9a7a55'));
+      }
+      const mx = (xa + xb) / 2, mz = (za + zb) / 2, my = (ya + yb) / 2;
+      this.addBreakable({
+        x: mx, z: mz, base: my, height: 1.3, r: 0.12, topple: false, parts,
+        probes: [new THREE.Vector3(xa, my, za), new THREE.Vector3(mx, my, mz), new THREE.Vector3(xb, my, zb)],
+      }, RAPIER.ColliderDesc.cuboid(seg / 2 + 0.08, 0.68, 0.1).setTranslation(mx, my + 0.62, mz)
+        .setRotation(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, pitch, 'YXZ'))));
+    }
+  }
+
+  private sign(x: number, z: number, yaw: number) {
+    const y = this.terrain.heightAt(x, z);
+    const k = new Kit(this.world, this.fixed);
+    for (const s of [-1, 1]) k.box(0.1, 2.6, 0.1, '#666', s * 1.1, 1.3, 0);
+    k.box(2.5, 1.3, 0.06, '#f4f2ea', 0, 1.95, -0.05);
+    const g = new THREE.Group();
+    const frame = new THREE.Mesh(mergeGeometries(k.parts)!, this.vcMat);
+    frame.castShadow = true;
+    frame.layers.enable(LAYER_OUTLINE);
+    const board = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.2), new THREE.MeshStandardMaterial({ map: signTexture(), roughness: 0.7 }));
+    board.position.set(0, 1.95, 0);
+    g.add(frame, board);
+    const pose = local(x, y - 0.3, z, 0, yaw, 0);
+    g.matrixAutoUpdate = false;
+    g.matrix.copy(pose);
+    this.scene.add(g);
+    const fwd = new THREE.Vector3(1.1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    this.addBreakable({
+      x, z, base: y, height: 2.6, r: 0.1, topple: true,
+      probes: [new THREE.Vector3(x + fwd.x, y, z + fwd.z), new THREE.Vector3(x - fwd.x, y, z - fwd.z)],
+      parts: [{
+        obj: g, slot: -1, pose, size: new THREE.Vector3(1, 1, 1),
+        colliders: () => [
+          RAPIER.ColliderDesc.cuboid(0.05, 1.3, 0.05).setTranslation(1.1, 1.3, 0).setMass(12),
+          RAPIER.ColliderDesc.cuboid(0.05, 1.3, 0.05).setTranslation(-1.1, 1.3, 0).setMass(12),
+          RAPIER.ColliderDesc.cuboid(1.25, 0.65, 0.03).setTranslation(0, 1.95, -0.05).setMass(25),
+        ],
+      }],
+    }, RAPIER.ColliderDesc.cuboid(1.3, 1.3, 0.12).setTranslation(x, y + 1.3, z).setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw)));
+  }
+
+  /** Power line on wooden poles along the road from the yard to the farm. A pole hit by a machine snaps and falls, and its wires part. */
+  private powerLine() {
     const pts = roadPath();
     const poles: THREE.Vector3[] = [];
     let next = 0;
@@ -658,27 +842,46 @@ export class Props {
     const wood = '#6e5238';
     const arm = 1.1, top = 9.0;
     const tips: THREE.Vector3[][] = [];
+    const spans: THREE.Mesh[] = [];
+    const wireMat = new THREE.MeshStandardMaterial({ color: '#2a2a2a', roughness: 0.6 });
+    const poleBreaks: Breakable[] = [];
     poles.forEach((q, i) => {
       const nb = poles[Math.min(poles.length - 1, i + 1)], pb = poles[Math.max(0, i - 1)];
       const yaw = Math.atan2(-(nb.z - pb.z), nb.x - pb.x) + Math.PI / 2;
-      k.push(q.x, q.y, q.z, yaw);
+      const k = new Kit(this.world, this.fixed);
       k.cyl(0.11, 0.16, top + 0.6, 7, wood, 0, (top + 0.6) / 2 - 0.6, 0);
       k.box(arm * 2 + 0.3, 0.12, 0.12, wood, 0, top - 0.5, 0);
       k.box(0.06, 0.9, 0.06, wood, 0.55, top - 0.85, 0, 0, 0, 0.7);
       k.box(0.06, 0.9, 0.06, wood, -0.55, top - 0.85, 0, 0, 0, -0.7);
+      const pose = local(q.x, q.y, q.z, 0, yaw, 0);
       const t: THREE.Vector3[] = [];
       for (const ax of [-arm, 0.0, arm]) {
         const y = ax === 0 ? top + 0.1 : top - 0.3;
         k.cyl(0.05, 0.07, 0.22, 6, '#cfd6d8', ax, y, 0);
-        t.push(k.world3(ax, y + 0.12, 0));
+        t.push(new THREE.Vector3(ax, y + 0.12, 0).applyMatrix4(pose));
       }
       tips.push(t);
-      k.pop();
-      this.world.createCollider(RAPIER.ColliderDesc.cylinder(top / 2, 0.16).setTranslation(q.x, q.y + top / 2, q.z)
-        .setCollisionGroups(GROUPS_EXTRA.prop), k.fixed);
+      const mesh = new THREE.Mesh(mergeGeometries(k.parts)!, this.vcMat);
+      mesh.castShadow = true;
+      mesh.layers.enable(LAYER_OUTLINE);
+      mesh.matrixAutoUpdate = false;
+      mesh.matrix.copy(pose);
+      this.scene.add(mesh);
+      poleBreaks.push(this.addBreakable({
+        x: q.x, z: q.z, base: q.y, height: top, r: 0.16, topple: true,
+        probes: [q.clone()],
+        parts: [{
+          obj: mesh, slot: -1, pose, size: new THREE.Vector3(1, 1, 1),
+          colliders: () => [
+            // Snapped off at the ground: the buried butt stays behind.
+            RAPIER.ColliderDesc.cylinder(top / 2, 0.14).setTranslation(0, top / 2 + 0.03, 0).setMass(400),
+            RAPIER.ColliderDesc.cuboid(arm + 0.15, 0.06, 0.06).setTranslation(0, top - 0.5, 0).setMass(30),
+          ],
+        }],
+      }, RAPIER.ColliderDesc.cylinder(1.6, 0.17).setTranslation(q.x, q.y + 1.6, q.z)));
     });
-    // Wires: a gentle catenary between insulators.
     for (let i = 0; i + 1 < tips.length; i++) {
+      const tubes: THREE.BufferGeometry[] = [];
       for (let w = 0; w < 3; w++) {
         const a = tips[i][w], b = tips[i + 1][w];
         const L = a.distanceTo(b), sag = 0.012 * L + 0.2;
@@ -687,12 +890,120 @@ export class Props {
           const t = s / 12;
           curve.push(new THREE.Vector3().lerpVectors(a, b, t).add(new THREE.Vector3(0, -sag * 4 * t * (1 - t), 0)));
         }
-        const tube = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(curve), 12, 0.022, 3, false);
-        const save = k.m; k.m = new THREE.Matrix4();
-        k.add(tube, '#2a2a2a');
-        k.m = save;
+        tubes.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(curve), 12, 0.022, 3, false));
+      }
+      const span = new THREE.Mesh(mergeGeometries(tubes)!, wireMat);
+      this.scene.add(span);
+      spans.push(span);
+    }
+    poleBreaks.forEach((b, i) => { b.onBreak = () => { if (spans[i - 1]) spans[i - 1].visible = false; if (spans[i]) spans[i].visible = false; }; });
+  }
+
+  /** Free a breakable: its parts become rigid bodies, sent off the way it was hit. */
+  private breakPiece(b: Breakable, vx: number, vz: number, speed: number) {
+    if (b.broken) return;
+    b.broken = true;
+    this.broken++;
+    this.world.removeCollider(b.sensor, false);
+    const l = Math.hypot(vx, vz) || 1;
+    const dx = vx / l, dz = vz / l;
+    const r = rng(this.broken * 7919);
+    for (const part of b.parts) {
+      const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+      part.pose.decompose(p, q, s);
+      const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(p.x, p.y, p.z).setRotation(q)
+        .setLinearDamping(0.1).setAngularDamping(0.3).setCcdEnabled(part.slot >= 0));
+      const heavy = b.height > 5; // a pole falls like a log; boards and signs are small wreckage
+      for (const c of part.colliders()) this.world.createCollider(c.setFriction(0.7).setCollisionGroups(heavy ? GROUPS_EXTRA.prop : GROUPS_EXTRA.debris), body);
+      if (b.topple) {
+        // Snaps at the ground and goes over away from the blow: a turn about the base.
+        // The centre of mass moves as w × (its height over the snap), and the snapped butt is
+        // shoved on ahead with the blow, so the stump end never kicks back under the machine.
+        const w = Math.min(1.2, 0.35 + speed * 0.5);
+        const v = w * Math.max(0, body.worldCom().y - b.base) + speed * 0.8;
+        body.setAngvel({ x: dz * w, y: 0, z: -dx * w }, true);
+        body.setLinvel({ x: dx * v, y: 0, z: dz * v }, true);
+      } else {
+        // Splintered boards and a sheared post thrown ahead of the blow, tumbling.
+        const v = speed * (0.9 + r() * 0.5);
+        body.setLinvel({ x: dx * v + (r() - 0.5) * 0.8, y: 0.6 + r() * 1.2 + speed * 0.2, z: dz * v + (r() - 0.5) * 0.8 }, true);
+        body.setAngvel({ x: (r() - 0.5) * 6, y: (r() - 0.5) * 6, z: (r() - 0.5) * 6 }, true);
+      }
+      this.debris.push({ body, part });
+    }
+    b.onBreak?.();
+  }
+
+  /**
+   * Check what the machines are hitting. A breakable goes when a moving machine (hull, tracks,
+   * tyres, body) runs into it, when a moving bucket or blade strikes it, or when a heavy loose
+   * object crashes into it.
+   */
+  step(dt: number, hitters: { bucketTouches(x: number, z: number, r: number, y0: number, y1: number): boolean; bucketPos(out: THREE.Vector3): THREE.Vector3; body: RAPIER.RigidBody; swingSpeed: number }[]) {
+    const bodiesDone = new Set<number>();
+    for (const h of hitters) {
+      const bp = h.bucketPos(new THREE.Vector3());
+      let prev = this.prevBucket.get(h);
+      if (!prev) { prev = bp.clone(); this.prevBucket.set(h, prev); }
+      const bv = bp.clone().sub(prev).divideScalar(Math.max(dt, 1e-4));
+      prev.copy(bp);
+      const mp = h.body.translation(), mv = h.body.linvel();
+      const mSpeed = Math.hypot(mv.x, mv.z);
+      const moving = mSpeed > 0.12 || Math.abs(h.swingSpeed) > 0.1;
+      const bSpeed = Math.hypot(bv.x, bv.y, bv.z);
+      const firstForBody = !bodiesDone.has(h.body.handle);
+      bodiesDone.add(h.body.handle);
+      for (const b of this.near(mp.x, mp.z, 16)) {
+        if (b.broken) continue;
+        // The bucket or blade, by its real shape.
+        if (bSpeed > 0.25 && Math.hypot(b.x - bp.x, b.z - bp.z) < 6) {
+          let hit = false;
+          for (const p of b.probes) if (h.bucketTouches(p.x, p.z, b.r + 0.05, p.y, p.y + b.height)) { hit = true; break; }
+          if (hit) { this.breakPiece(b, bv.x, bv.z, Math.max(bSpeed, 0.5)); continue; }
+        }
+        if (!firstForBody || !moving) continue;
+        // The machine itself.
+        let hit = false;
+        for (let c = 0; c < h.body.numColliders() && !hit; c++) hit = this.world.intersectionPair(b.sensor, h.body.collider(c));
+        if (hit) {
+          const vx = mSpeed > 0.12 ? mv.x : b.x - mp.x, vz = mSpeed > 0.12 ? mv.z : b.z - mp.z;
+          this.breakPiece(b, vx, vz, Math.max(mSpeed, 0.6));
+        }
       }
     }
+    // Heavy loose things (barriers, bales, pipes, cabins, boulders, logs) crashing into them.
+    for (const b of this.near(0, 0, 0, true)) {
+      if (b.broken) continue;
+      let vx = 0, vz = 0, sp = 0;
+      this.world.intersectionPairsWith(b.sensor, (o) => {
+        const body = o.parent();
+        if (!body || !body.isDynamic() || body.isSleeping() || body.mass() < 40) return;
+        const v = body.linvel(), s = Math.hypot(v.x, v.y, v.z);
+        if (s > Math.max(sp, 1.2)) {
+          sp = s; vx = v.x; vz = v.z;
+          // Dropped onto it rather than driven into it: it goes over away from the body.
+          if (Math.hypot(vx, vz) < 0.3) { const t = body.translation(); vx = b.x - t.x; vz = b.z - t.z; }
+        }
+      });
+      if (sp > 0) this.breakPiece(b, vx, vz, sp);
+    }
+  }
+
+  private nearList: Breakable[] = [];
+  /** Breakables within r of (x, z); with `all`, every unbroken one with something awake inside it. */
+  private near(x: number, z: number, r: number, all = false) {
+    const out = this.nearList; out.length = 0;
+    if (all) {
+      // Cheap: only those whose sensor has any intersecting pair at all.
+      for (const b of this.breakables) if (!b.broken) out.push(b);
+      return out;
+    }
+    for (let gx = Math.floor((x - r) / 8); gx <= Math.floor((x + r) / 8); gx++) {
+      for (let gz = Math.floor((z - r) / 8); gz <= Math.floor((z + r) / 8); gz++) {
+        for (const i of this.bgrid.get(gx * 4096 + gz) ?? []) out.push(this.breakables[i]);
+      }
+    }
+    return out;
   }
 
   private bridge(k: Kit) {
@@ -807,10 +1118,38 @@ export class Props {
       l.mesh.setMatrixAt(l.slot, this.m);
       dirty.add(l.mesh);
     }
+    for (const mv of this.movers) {
+      if (!all && mv.body.isSleeping()) continue;
+      const t = mv.body.translation(), r = mv.body.rotation();
+      mv.obj.matrix.compose(new THREE.Vector3(t.x, t.y, t.z), new THREE.Quaternion(r.x, r.y, r.z, r.w), new THREE.Vector3(1, 1, 1));
+    }
+    for (const d of this.debris) {
+      if (d.body.isSleeping()) continue;
+      const t = d.body.translation(), r = d.body.rotation();
+      this.m.compose(new THREE.Vector3(t.x, t.y, t.z), new THREE.Quaternion(r.x, r.y, r.z, r.w), d.part.slot >= 0 ? d.part.size : new THREE.Vector3(1, 1, 1));
+      if (d.part.slot >= 0) { (d.part.obj as THREE.InstancedMesh).setMatrixAt(d.part.slot, this.m); dirty.add(d.part.obj as THREE.InstancedMesh); }
+      else d.part.obj.matrix.copy(this.m);
+    }
     for (const m of dirty) m.instanceMatrix.needsUpdate = true;
   }
 
-  onSurfaceChanged(x0: number, z0: number, x1: number, z1: number) { this.crops.onSurfaceChanged(x0, z0, x1, z1); }
+  /** Crops flatten where the ground is disturbed; a post or pole whose ground is dug away (or buried) goes over. */
+  onSurfaceChanged(x0: number, z0: number, x1: number, z1: number) {
+    this.crops.onSurfaceChanged(x0, z0, x1, z1);
+    const wx0 = x0 * CELL - HALF, wx1 = x1 * CELL - HALF, wz0 = z0 * CELL - HALF, wz1 = z1 * CELL - HALF;
+    for (const b of this.near((wx0 + wx1) / 2, (wz0 + wz1) / 2, Math.max(wx1 - wx0, wz1 - wz0) / 2 + 8).slice()) {
+      if (b.broken) continue;
+      for (const p of b.probes) {
+        if (p.x < wx0 - 0.5 || p.x > wx1 + 0.5 || p.z < wz0 - 0.5 || p.z > wz1 + 0.5) continue;
+        const h = this.terrain.heightAt(p.x, p.z);
+        if (h < p.y - 0.35 || h > p.y + 0.8) {
+          const a = hash2(Math.round(p.x * 10), Math.round(p.z * 10)) * Math.PI * 2;
+          this.breakPiece(b, Math.cos(a), Math.sin(a), 0.2);
+          break;
+        }
+      }
+    }
+  }
 }
 
 export { ROAD_HALF };

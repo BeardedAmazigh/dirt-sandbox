@@ -138,6 +138,16 @@ async function main() {
     body: m.body,
     get swingSpeed() { return m.swingSpeed; },
   })));
+  // A machine with no tool (the truck) still knocks trees down and breaks fences with its hull.
+  for (const m of machines) {
+    if (m.tools.length) continue;
+    treeHitters.push({
+      bucketTouches: () => false,
+      bucketPos: (out: THREE.Vector3) => { const t = m.body.translation(); return out.set(t.x, t.y, t.z); },
+      body: m.body,
+      get swingSpeed() { return m.swingSpeed; },
+    });
+  }
 
   function physicsStep() {
     input.read(ctl);
@@ -149,6 +159,7 @@ async function main() {
     grains.step(PHYSICS_DT);
     world.step();
     forest.step(PHYSICS_DT, treeHitters);
+    props.step(PHYSICS_DT, treeHitters);
     terrain.relax(4);
   }
 
