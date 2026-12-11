@@ -29,8 +29,8 @@ const SUBSTEPS = 2;
 const ITERS = 4;
 const V_MAX = 6;
 const V_FRESH = 2;
-/** Most a grain slides off a bucket's lip relative to the steel, across (m/s). */
-const SPILL_SLIDE = 0.45; // newly made grains may not be launched by overlap corrections
+/** Most a grain pouring off a dumping bucket's lip moves across (m/s). */
+const SPILL_SLIDE = 0.5; // newly made grains may not be launched by overlap corrections
 const PLATE = 0.06; // side plate thickness (m)
 const GY = -9.81;
 const HASH = 1 << 14;
@@ -420,6 +420,8 @@ const BED_CELL = 0.2;
 const REPOSE = Math.tan(34 * Math.PI / 180), SLIDE = 0.22;
 /** Earth waiting at an edge to pour out as grains, at most (m³ per outlet). */
 const POUR_CAP = 0.25;
+/** How far under a bed's floor spilt earth is still lifted onto it (m): a bucket's reach through it. */
+const UNDER_FLOOR = 0.7;
 
 /**
  * Earth carried in a tipping body. Grains that come to rest in it merge into a heap (depth per
@@ -1139,20 +1141,16 @@ export class GranularSim {
       if (ex * ex + ey * ey + ez * ez > r2) continue;
       loc.set(x[I], x[I + 1], x[I + 2]).applyMatrix4(bed.inv);
       const ax = Math.abs(loc.x);
-      if (ax > outW + R || loc.z < s.zTail - R || loc.z > s.zFront + s.wall + R || loc.y < s.bottomY - R) continue;
+      if (ax > outW + R || loc.z < s.zTail - R || loc.z > s.zFront + s.wall + R || loc.y < s.bottomY - UNDER_FLOOR) continue;
       let nx = 0, ny = 0, nz = 0, pen = 0;
       const sgn = Math.sign(loc.x) || 1;
       if (ax < s.halfW && loc.z > s.zTail && loc.z < s.zFront) {
         // Inside the bed.
         this.shield[i] = 1;
-        const floor = bed.floorAt(loc.z);
-        if (loc.y < floor && loc.y < (floor + s.bottomY) / 2) {
-          // Under the floor: out of the bottom.
-          pen = loc.y - (s.bottomY - R); loc.y = s.bottomY - R; ny = -1;
-        } else {
-          const surf = floor + bed.depthAt(loc.x, loc.z) + R;
-          if (loc.y < surf) { pen = surf - loc.y; loc.y = surf; ny = 1; }
-        }
+        // Earth in the floor, or just under it (spilt from a bucket whose teeth reach through the
+        // floor: the tools pass through the truck), belongs on top.
+        const surf = bed.floorAt(loc.z) + bed.depthAt(loc.x, loc.z) + R;
+        if (loc.y < surf) { pen = surf - loc.y; loc.y = surf; ny = 1; }
         if (loc.y < s.wallTop && ax > s.halfW - R) {
           const d = ax - (s.halfW - R);
           loc.x = sgn * (s.halfW - R);
@@ -1245,7 +1243,7 @@ export class GranularSim {
         }
         if (ax < S.halfW + PLATE + 0.3 && loc.y > S.y0 - 0.3 && loc.y < S.y1 + 0.3 && loc.z > S.z0 - 0.3 && loc.z < S.z1 + 0.3) near = true;
       }
-      if (was && !this.inB[i]) this.leaveBucket(i, this.buckets[was - 1], dt);
+      if (was && !this.inB[i]) this.leaveBucket(i, this.buckets[was - 1]);
       if (!this.inB[i] && this.beds.length && this.intoBed(i, dt)) continue;
       const vx = this.v[I], vy = this.v[I + 1], vz = this.v[I + 2];
       const speed = Math.hypot(vx, vy, vz);
@@ -1263,23 +1261,18 @@ export class GranularSim {
   }
 
   /**
-   * A grain spilling over a bucket's lip. Soil is cohesive and rubs on the steel: it comes off
-   * the lip as a falling mass, not a jet that has slid freely down the tilted floor. It keeps
-   * the steel's own motion (a swinging bucket still throws its load along) plus a little slide.
+   * A grain spilling over a bucket's lip. Soil is cohesive and rubs on the steel, and a bucket
+   * dumps by turning its floor away from under the load: the earth drops off the lip as a falling
+   * mass, nearly straight down, not as a jet slid down the tilted floor or flung by the lip.
    */
-  private leaveBucket(i: number, bk: Bucket, dt: number) {
+  private leaveBucket(i: number, bk: Bucket) {
     // Only when it is pouring out (mouth turned well down), not earth rolling off a heaped load.
     const mouth = bk.openingLocal(this.t3).applyQuaternion(bk.q1);
     if (mouth.y > 0.5) return;
-    const I = i * 3, loc = this.t1, prev = this.t2;
-    loc.set(this.x[I], this.x[I + 1], this.x[I + 2]).applyMatrix4(bk.inv);
-    prev.copy(loc).applyMatrix4(bk.m0);
-    const sx = (this.x[I] - prev.x) / dt, sy = (this.x[I + 1] - prev.y) / dt, sz = (this.x[I + 2] - prev.z) / dt;
-    let rx = this.v[I] - sx, ry = this.v[I + 1] - sy, rz = this.v[I + 2] - sz;
-    const h = Math.hypot(rx, rz);
-    if (h > SPILL_SLIDE) { rx *= SPILL_SLIDE / h; rz *= SPILL_SLIDE / h; }
-    if (ry > 0) ry = 0;
-    this.v[I] = sx + rx; this.v[I + 1] = Math.min(sy + ry, this.v[I + 1]); this.v[I + 2] = sz + rz;
+    const I = i * 3;
+    const h = Math.hypot(this.v[I], this.v[I + 2]);
+    if (h > SPILL_SLIDE) { this.v[I] *= SPILL_SLIDE / h; this.v[I + 2] *= SPILL_SLIDE / h; }
+    if (this.v[I + 1] > 0) this.v[I + 1] = 0;
   }
 
   /** A grain at rest on a bed's heap (moving with the body) joins the heap. Returns true if it did. */
@@ -1291,9 +1284,8 @@ export class GranularSim {
       if (ex * ex + ey * ey + ez * ez > bed.radius * bed.radius) continue;
       loc.set(this.x[I], this.x[I + 1], this.x[I + 2]).applyMatrix4(bed.inv);
       if (Math.abs(loc.x) >= s.halfW || loc.z <= s.zTail || loc.z >= s.zFront) continue;
-      const floor = bed.floorAt(loc.z);
-      if (loc.y < (floor + s.bottomY) / 2) continue;
-      const surf = floor + bed.depthAt(loc.x, loc.z) + GRAIN_R;
+      if (loc.y < s.bottomY - UNDER_FLOOR) continue;
+      const surf = bed.floorAt(loc.z) + bed.depthAt(loc.x, loc.z) + GRAIN_R;
       if (loc.y > surf + 0.08) { this.still[i] = 0; return true; }
       // Speed relative to the body under it.
       prev.copy(loc).applyMatrix4(bed.m0);
