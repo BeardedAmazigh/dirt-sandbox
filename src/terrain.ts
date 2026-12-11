@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { fbm, hash2 } from './noise';
+import { surfaceAt, landAt, finishSurface, outcrop, soilNoise, soilDepthAt, waterAt } from './mapgen';
 import { GROUPS_EXTRA } from './groups';
 
 /**
@@ -11,13 +12,18 @@ import { GROUPS_EXTRA } from './groups';
  *   loose – disturbed / dumped material: slumps at its angle of repose (~36°)
  */
 
-export const N = 512; // cells per side
+export const N = 1536; // cells per side
 export const CELL = 0.25; // metres per cell: fine enough to show each bucket bite
-export const SIZE = N * CELL; // 128 m
+export const SIZE = N * CELL; // 384 m: the whole map is diggable
 export const HALF = SIZE / 2;
 const V = N + 1; // vertices per side
 const TILE = 64; // collider tile, in cells
 const TILES = N / TILE;
+/** Render chunks (cells per side) and their level-of-detail vertex steps. */
+const CH = 64;
+const CHUNKS = N / CH;
+const LOD_STEPS = [1, 2, 4, 8];
+const LOD_DIST = [24, 60, 140];
 
 // Loose soil: starts to slide above its static angle of repose and stops at the
 // (lower) dynamic angle, so slopes fail in quick slumps and then hold.
@@ -25,36 +31,7 @@ const TAN_LOOSE = Math.tan((38 * Math.PI) / 180);
 const TAN_LOOSE_STOP = Math.tan((34 * Math.PI) / 180);
 const TAN_COMPACT = Math.tan((72 * Math.PI) / 180);
 
-/** Global height function shared by the play area and the far scenery. */
-export function baseGround(x: number, z: number): number {
-  const hills = fbm(x * 0.012 + 3.1, z * 0.012 - 7.3, 4) * 3.0;
-  const detail = fbm(x * 0.06, z * 0.06, 3) * 0.35;
-  // Bigger hills far away for a vista.
-  const r = Math.hypot(x, z);
-  const far = Math.max(0, r - 90) * 0.12 * (0.6 + 0.4 * fbm(x * 0.004, z * 0.004, 2));
-  return hills + detail + far;
-}
-
-/** A rock bench to the north of the plot: the "quarry face". */
-export function rockTop(x: number, z: number): number {
-  const ground = baseGround(x, z);
-  const edge = -34 + fbm(x * 0.05, 11.0, 3) * 5; // wavy cliff line
-  const t = THREE.MathUtils.clamp((edge - z) / 2.0, 0, 1); // ~2 m wide steep face
-  const cliffH = 7.5 + fbm(x * 0.03, z * 0.03, 2) * 1.5;
-  const bench = ground + t * cliffH;
-  const soilDepth = 2.6 + fbm(x * 0.05 + 40, z * 0.05, 3) * 0.8;
-  if (t <= 0) return ground - soilDepth; // meadow: deep diggable soil
-  if (t >= 1) return bench - 0.35; // bench top: thin soil cap
-  return bench; // the cliff face itself is bare rock
-}
-
-export function surfaceAt(x: number, z: number): number {
-  const ground = baseGround(x, z);
-  const edge = -34 + fbm(x * 0.05, 11.0, 3) * 5;
-  const t = THREE.MathUtils.clamp((edge - z) / 2.0, 0, 1);
-  const cliffH = 7.5 + fbm(x * 0.03, z * 0.03, 2) * 1.5;
-  return ground + t * cliffH;
-}
+export { surfaceAt };
 
 const COL_GRASS_A = new THREE.Color('#4c8733');
 const COL_GRASS_B = new THREE.Color('#72a245');
@@ -65,6 +42,10 @@ const COL_PILE = new THREE.Color('#99522e');
 const COL_ROCK = new THREE.Color('#b9b5ab');
 const COL_ROCK_DARK = new THREE.Color('#8f8b83');
 const COL_TOPSOIL = new THREE.Color('#c97a3e');
+const COL_WET = new THREE.Color('#6d5a44');
+const COL_DEEP = new THREE.Color('#4f5a4c');
+const COL_SAND = new THREE.Color('#c4a979');
+const COL_ROCK_HIGH = new THREE.Color('#cfccc4');
 
 export class Terrain {
   rock = new Float32Array(V * V);
@@ -75,8 +56,15 @@ export class Terrain {
   /** Freshly cut native soil (darker), decays slowly. */
   fresh = new Float32Array(V * V);
 
-  mesh: THREE.Mesh;
-  private geo: THREE.BufferGeometry;
+  /** Water surface height per vertex (-Infinity where dry). */
+  water = new Float32Array(V * V);
+
+  /** All terrain chunk meshes. */
+  readonly mesh = new THREE.Group();
+  private mat: THREE.MeshStandardMaterial;
+  private chunks: { mesh: THREE.Mesh; lod: number; dirty: boolean }[] = [];
+  private lodIndex: THREE.BufferAttribute[] = [];
+  private view = new THREE.Vector3(4, 0, 6);
   private body: RAPIER.RigidBody;
   // The physics collider is split into tiles so a dig only rebuilds the tiles it touched.
   private tiles: (RAPIER.Collider | null)[] = new Array(TILES * TILES).fill(null);
@@ -92,37 +80,37 @@ export class Terrain {
   private sx0 = V; private sz0 = V; private sx1 = -1; private sz1 = -1;
 
   constructor(private world: RAPIER.World) {
-    for (let iz = 0; iz < V; iz++) {
-      for (let ix = 0; ix < V; ix++) {
-        const x = ix * CELL - HALF, z = iz * CELL - HALF;
-        const surf = surfaceAt(x, z);
-        const rk = Math.min(rockTop(x, z), surf);
-        const i = iz * V + ix;
-        this.rock[i] = rk;
-        this.soil[i] = surf - rk;
-      }
+    // The smooth large-scale land is sampled every metre and interpolated; the fine detail,
+    // quarry face and river channel are evaluated per vertex.
+    const C = 4, NC = N / C + 1;
+    const land = new Float32Array(NC * NC), outc = new Float32Array(NC * NC), noise = new Float32Array(NC * NC);
+    for (let cz = 0; cz < NC; cz++) for (let cx = 0; cx < NC; cx++) {
+      const x = cx * C * CELL - HALF, z = cz * C * CELL - HALF, k = cz * NC + cx;
+      land[k] = landAt(x, z); outc[k] = outcrop(x, z); noise[k] = soilNoise(x, z);
     }
-
-    this.geo = new THREE.BufferGeometry();
-    const pos = new Float32Array(V * V * 3);
-    const col = new Float32Array(V * V * 3);
-    const idx = new Uint32Array(N * N * 6);
-    let k = 0;
-    for (let iz = 0; iz < N; iz++) {
-      for (let ix = 0; ix < N; ix++) {
-        const a = iz * V + ix, b = a + 1, c = a + V, d = c + 1;
-        idx[k++] = a; idx[k++] = c; idx[k++] = b;
-        idx[k++] = b; idx[k++] = c; idx[k++] = d;
-      }
+    const lerpC = (a: Float32Array, ix: number, iz: number) => {
+      const gx = Math.min(ix / C, NC - 1.0001), gz = Math.min(iz / C, NC - 1.0001);
+      const x0 = Math.floor(gx), z0 = Math.floor(gz), fx = gx - x0, fz = gz - z0, k = z0 * NC + x0;
+      return (a[k] * (1 - fx) + a[k + 1] * fx) * (1 - fz) + (a[k + NC] * (1 - fx) + a[k + NC + 1] * fx) * fz;
+    };
+    const surf = this.loose; // scratch: surface heights (cleared below)
+    for (let iz = 0; iz < V; iz++) for (let ix = 0; ix < V; ix++) {
+      const x = ix * CELL - HALF, z = iz * CELL - HALF, i = iz * V + ix;
+      surf[i] = finishSurface(x, z, lerpC(land, ix, iz));
+      this.water[i] = waterAt(x, z);
     }
-    this.geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    this.geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    this.geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    this.writeVertices(0, 0, N, N);
-    this.geo.computeVertexNormals();
-    this.geo.computeBoundingSphere();
+    for (let iz = 0; iz < V; iz++) for (let ix = 0; ix < V; ix++) {
+      const i = iz * V + ix;
+      const xl = Math.max(0, ix - 4), xr = Math.min(N, ix + 4), zd = Math.max(0, iz - 4), zu = Math.min(N, iz + 4);
+      const slope = Math.hypot(surf[iz * V + xr] - surf[iz * V + xl], surf[zu * V + ix] - surf[zd * V + ix]) / (8 * CELL);
+      const d = soilDepthAt(ix * CELL - HALF, iz * CELL - HALF, surf[i], slope, lerpC(outc, ix, iz), lerpC(noise, ix, iz));
+      this.rock[i] = surf[i] - d;
+      this.soil[i] = d;
+    }
+    this.loose.fill(0);
 
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+    this.mat = mat;
     // Fine-scale procedural detail so the 0.5 m colour grid never reads as squares.
     mat.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader
@@ -138,12 +126,25 @@ export class Terrain {
           float dn = vn(vWPos.xz * 2.7) * 0.6 + vn(vWPos.xz * 9.0) * 0.4;
           float isDirt = smoothstep(0.05, 0.2, diffuseColor.r - diffuseColor.g);
           // Dirt: clumpy light/dark speckle. Grass: soft mottling.
-          diffuseColor.rgb *= mix(0.9 + dn * 0.2, 0.78 + step(0.62, vn(vWPos.xz * 6.0)) * 0.18 + dn * 0.12, isDirt);`);
+          diffuseColor.rgb *= mix(0.9 + dn * 0.2, 0.78 + step(0.62, vn(vWPos.xz * 6.0)) * 0.18 + dn * 0.12, isDirt);
+          // Rock: layered strata and blocky fractures that read on cliffs and mountain faces.
+          float grey = abs(diffuseColor.r - diffuseColor.g) + abs(diffuseColor.g - diffuseColor.b);
+          float isRock = 1.0 - smoothstep(0.03, 0.09, grey);
+          float strata = vn(vec2((vWPos.x + vWPos.z) * 0.08, vWPos.y * 0.9));
+          float blocks = step(0.55, vn(vec2(vWPos.x * 0.35 - vWPos.z * 0.2, vWPos.y * 0.6)));
+          diffuseColor.rgb *= mix(1.0, 0.74 + strata * 0.3 + blocks * 0.08 + dn * 0.06, isRock);`);
     };
-    this.mesh = new THREE.Mesh(this.geo, mat);
-    this.mesh.receiveShadow = true;
-    this.mesh.castShadow = true;
-    this.mesh.layers.enable(2); // terrain layer for the outline pass
+    this.mat = mat;
+    for (let l = 0; l < LOD_STEPS.length; l++) this.lodIndex.push(chunkIndex(CH / LOD_STEPS[l]));
+    for (let c = 0; c < CHUNKS * CHUNKS; c++) {
+      const m = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+      m.receiveShadow = true;
+      m.castShadow = true;
+      m.layers.enable(2); // terrain layer for the outline pass
+      this.mesh.add(m);
+      this.chunks.push({ mesh: m, lod: -1, dirty: true });
+    }
+    this.updateChunks(Infinity);
 
     this.body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     this.tileDirty.fill(1);
@@ -360,17 +361,23 @@ export class Terrain {
     }
   }
 
+  /** Where the camera is: nearby chunks get full detail. */
+  setView(p: THREE.Vector3) { this.view.copy(p); }
+
   /** Push pending changes to GPU and physics. */
   update(dt: number) {
     if (this.meshDirty) {
-      const x0 = Math.max(0, this.sx0 - 3), x1 = Math.min(N, this.sx1 + 3);
-      const z0 = Math.max(0, this.sz0 - 3), z1 = Math.min(N, this.sz1 + 3);
-      this.writeVertices(x0, z0, x1, z1);
-      this.recomputeNormals(x0, z0, x1, z1);
-      this.onSurfaceChanged?.(x0, z0, x1, z1);
+      // Colours read up to 6 vertices around (ambient occlusion): refresh that far out.
+      const x0 = Math.max(0, this.sx0 - 7), x1 = Math.min(N, this.sx1 + 7);
+      const z0 = Math.max(0, this.sz0 - 7), z1 = Math.min(N, this.sz1 + 7);
+      const c0x = Math.floor(Math.max(0, x0 - 1) / CH), c1x = Math.min(CHUNKS - 1, Math.floor(x1 / CH));
+      const c0z = Math.floor(Math.max(0, z0 - 1) / CH), c1z = Math.min(CHUNKS - 1, Math.floor(z1 / CH));
+      for (let cz = c0z; cz <= c1z; cz++) for (let cx = c0x; cx <= c1x; cx++) this.chunks[cz * CHUNKS + cx].dirty = true;
+      this.onSurfaceChanged?.(Math.max(0, this.sx0 - 3), Math.max(0, this.sz0 - 3), Math.min(N, this.sx1 + 3), Math.min(N, this.sz1 + 3));
       this.sx0 = V; this.sz0 = V; this.sx1 = -1; this.sz1 = -1;
       this.meshDirty = false;
     }
+    this.updateChunks(10);
     this.colliderTimer -= dt;
     if (this.colliderDirty && this.colliderTimer <= 0) {
       this.rebuildCollider();
@@ -379,34 +386,88 @@ export class Terrain {
     }
   }
 
-  private writeVertices(x0: number, z0: number, x1: number, z1: number) {
-    const pos = this.geo.getAttribute('position') as THREE.BufferAttribute;
-    const col = this.geo.getAttribute('color') as THREE.BufferAttribute;
-    const p = pos.array as Float32Array, c = col.array as Float32Array;
-    const tmp = new THREE.Color();
-    for (let iz = z0; iz <= z1; iz++) {
-      for (let ix = x0; ix <= x1; ix++) {
-        const i = iz * V + ix;
-        const x = ix * CELL - HALF, z = iz * CELL - HALF;
-        p[i * 3] = x; p[i * 3 + 1] = this.height(i); p[i * 3 + 2] = z;
-        this.colorFor(i, ix, iz, tmp);
-        c[i * 3] = tmp.r; c[i * 3 + 1] = tmp.g; c[i * 3 + 2] = tmp.b;
+  /** Rebuild edited chunks, and up to `budget` chunks whose level of detail changed. */
+  private updateChunks(budget: number) {
+    const span = CH * CELL;
+    for (let c = 0; c < this.chunks.length; c++) {
+      const ch = this.chunks[c];
+      const cx = c % CHUNKS, cz = (c / CHUNKS) | 0;
+      const wx = -HALF + (cx + 0.5) * span, wz = -HALF + (cz + 0.5) * span;
+      const d = Math.max(0, Math.hypot(this.view.x - wx, this.view.z - wz) - span * 0.71);
+      let lod = 0;
+      while (lod < LOD_DIST.length && d > LOD_DIST[lod]) lod++;
+      if (ch.dirty || (lod !== ch.lod && budget-- > 0)) {
+        this.buildChunk(c, lod);
+        ch.lod = lod;
+        ch.dirty = false;
       }
     }
-    pos.needsUpdate = true;
-    col.needsUpdate = true;
+  }
+
+  private buildChunk(c: number, lod: number) {
+    const s = LOD_STEPS[lod], n = CH / s, row = n + 1, gv = row * row;
+    const ox = (c % CHUNKS) * CH, oz = ((c / CHUNKS) | 0) * CH;
+    const total = gv + 4 * row;
+    const pos = new Float32Array(total * 3), col = new Float32Array(total * 3), nrm = new Float32Array(total * 3);
+    const tmp = TMP2;
+    for (let j = 0; j <= n; j++) {
+      for (let k = 0; k <= n; k++) {
+        const ix = ox + k * s, iz = oz + j * s, i = iz * V + ix, v = (j * row + k) * 3;
+        pos[v] = ix * CELL - HALF; pos[v + 1] = this.height(i); pos[v + 2] = iz * CELL - HALF;
+        this.colorFor(i, ix, iz, tmp);
+        col[v] = tmp.r; col[v + 1] = tmp.g; col[v + 2] = tmp.b;
+        const hl = this.height(iz * V + Math.max(0, ix - s)), hr = this.height(iz * V + Math.min(N, ix + s));
+        const hd = this.height(Math.max(0, iz - s) * V + ix), hu = this.height(Math.min(N, iz + s) * V + ix);
+        const nx = hl - hr, ny = 2 * s * CELL, nz = hd - hu, l = Math.hypot(nx, ny, nz);
+        nrm[v] = nx / l; nrm[v + 1] = ny / l; nrm[v + 2] = nz / l;
+      }
+    }
+    // Skirts hang below the chunk's edges to hide cracks against coarser neighbours.
+    const drop = 0.6 + s * 0.9;
+    for (let side = 0; side < 4; side++) {
+      for (let t = 0; t <= n; t++) {
+        const g = skirtGrid(side, t, n) * 3, v = (gv + side * row + t) * 3;
+        pos[v] = pos[g]; pos[v + 1] = pos[g + 1] - drop; pos[v + 2] = pos[g + 2];
+        col[v] = col[g]; col[v + 1] = col[g + 1]; col[v + 2] = col[g + 2];
+        nrm[v] = nrm[g]; nrm[v + 1] = nrm[g + 1]; nrm[v + 2] = nrm[g + 2];
+      }
+    }
+    const old = this.chunks[c].mesh.geometry;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    geo.setIndex(this.lodIndex[lod]);
+    geo.computeBoundingSphere();
+    this.chunks[c].mesh.geometry = geo;
+    old.dispose();
+  }
+
+  /** Water surface at (x, z), or -Infinity where dry. */
+  waterAt(x: number, z: number) {
+    const ix = Math.round(THREE.MathUtils.clamp(this.toGrid(x), 0, N));
+    const iz = Math.round(THREE.MathUtils.clamp(this.toGrid(z), 0, N));
+    return this.water[iz * V + ix];
   }
 
   private colorFor(i: number, ix: number, iz: number, out: THREE.Color) {
     const n = hash2(ix * 7, iz * 13);
     const cover = this.soil[i] + this.loose[i];
+    const h = this.height(i);
     if (cover < 0.06) {
-      // Exposed rock: streaky grey.
+      // Exposed rock: streaky grey, paler on the heights.
       const streak = hash2(ix * 3, Math.floor(iz / 12)) * 0.6 + n * 0.4;
-      out.copy(COL_ROCK).lerp(COL_ROCK_DARK, streak * 0.7);
+      const patch = hash2(Math.floor(ix / 20), Math.floor(iz / 20) + 911);
+      out.copy(COL_ROCK).lerp(COL_ROCK_DARK, streak * 0.45 + (patch > 0.6 ? 0.35 : 0));
+      if (h > 30) out.lerp(COL_ROCK_HIGH, THREE.MathUtils.smoothstep(h, 30, 60) * 0.7);
       return;
     }
-    const h = this.height(i);
+    const wl = this.water[i];
+    if (h < wl - 0.02) {
+      // River bed: wet earth, greener and darker with depth.
+      out.copy(COL_WET).lerp(COL_DEEP, THREE.MathUtils.clamp((wl - h) / 1.4, 0, 1)).multiplyScalar(0.9 + n * 0.15);
+      return;
+    }
     const hx = this.height(Math.min(i + 1, V * V - 1)), hz = this.height(Math.min(i + V, V * V - 1));
     const slope = Math.hypot(hx - h, hz - h) / CELL;
 
@@ -430,29 +491,13 @@ export class Terrain {
     // Meadow, with an orange topsoil band where the slope is steep (cut edges, cliff tops).
     if (slope > 1.4) {
       out.copy(COL_TOPSOIL).lerp(COL_DIRT_B, n * 0.5);
+    } else if (h < wl + 0.7) {
+      out.copy(COL_SAND).lerp(COL_DIRT_A, n * 0.35); // gravelly bank at the water's edge
     } else {
       const patch = fbmCache(ix, iz);
       out.copy(COL_GRASS_A).lerp(COL_GRASS_B, THREE.MathUtils.clamp(patch * 0.8 + n * 0.3, 0, 1));
     }
     out.lerp(dirt, d).multiplyScalar(ao);
-  }
-
-  private recomputeNormals(x0: number, z0: number, x1: number, z1: number) {
-    const nrm = this.geo.getAttribute('normal') as THREE.BufferAttribute;
-    const a = nrm.array as Float32Array;
-    for (let iz = z0; iz <= z1; iz++) {
-      for (let ix = x0; ix <= x1; ix++) {
-        const i = iz * V + ix;
-        const hl = this.height(iz * V + Math.max(0, ix - 1));
-        const hr = this.height(iz * V + Math.min(N, ix + 1));
-        const hd = this.height(Math.max(0, iz - 1) * V + ix);
-        const hu = this.height(Math.min(N, iz + 1) * V + ix);
-        const nx = hl - hr, ny = 2 * CELL, nz = hd - hu;
-        const l = Math.hypot(nx, ny, nz);
-        a[i * 3] = nx / l; a[i * 3 + 1] = ny / l; a[i * 3 + 2] = nz / l;
-      }
-    }
-    nrm.needsUpdate = true;
   }
 
   private rebuildCollider() {
@@ -487,6 +532,32 @@ export class Terrain {
 }
 
 const TMP = new THREE.Color();
+const TMP2 = new THREE.Color();
+
+/** Grid vertex index of the t-th vertex along a chunk side (0: z-, 1: x+, 2: z+, 3: x-). */
+function skirtGrid(side: number, t: number, n: number) {
+  const row = n + 1;
+  if (side === 0) return t;
+  if (side === 1) return t * row + n;
+  if (side === 2) return n * row + t;
+  return t * row;
+}
+
+/** Shared index buffer for a chunk with n×n cells plus its four skirts. */
+function chunkIndex(n: number) {
+  const row = n + 1, gv = row * row;
+  const idx: number[] = [];
+  for (let j = 0; j < n; j++) for (let k = 0; k < n; k++) {
+    const a = j * row + k, b = a + 1, c = a + row, d = c + 1;
+    idx.push(a, c, b, b, c, d);
+  }
+  for (let side = 0; side < 4; side++) for (let t = 0; t < n; t++) {
+    const g0 = skirtGrid(side, t, n), g1 = skirtGrid(side, t + 1, n);
+    const s0 = gv + side * row + t, s1 = s0 + 1;
+    idx.push(g0, s0, g1, g1, s0, s1, g0, g1, s0, g1, s1, s0); // both windings
+  }
+  return new THREE.BufferAttribute(new Uint16Array(idx), 1);
+}
 const NX = [1, -1, 0, 0, 1, 1, -1, -1];
 const NZ = [0, 0, 1, -1, 1, -1, 1, -1];
 const ND = [1, 1, 1, 1, Math.SQRT2, Math.SQRT2, Math.SQRT2, Math.SQRT2];

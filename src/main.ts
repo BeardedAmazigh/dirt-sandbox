@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Renderer } from './render';
 import { Terrain, HALF } from './terrain';
-import { createSky, createLights, createFarTerrain, Forest, Grass, Boulders } from './scenery';
+import { createSky, createLights, createFarTerrain, Grass, Boulders, Bushes, Rocks, River } from './scenery';
+import { Forest } from './trees';
 import { Clods } from './dirt';
 import { GranularSim } from './granular';
 import { Excavator, ExcavatorInput } from './excavator';
@@ -16,10 +17,13 @@ const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
 
 async function main() {
   await RAPIER.init();
+  const loading = document.getElementById('loading');
+  if (loading) loading.textContent = 'SHAPING THE LAND…';
+  await new Promise((r) => setTimeout(r, 30)); // let the message show before the heavy work
   const app = document.getElementById('app')!;
   const renderer = new Renderer(app);
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 1000);
+  const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 1600);
 
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   world.timestep = PHYSICS_DT;
@@ -30,15 +34,19 @@ async function main() {
 
   const terrain = new Terrain(world);
   scene.add(terrain.mesh);
+  const river = new River(scene);
   const forest = new Forest(scene, world, terrain);
   const grass = new Grass(scene, terrain);
+  const bushes = new Bushes(scene, terrain);
   const clods = new Clods(scene, terrain);
   const grains = new GranularSim(scene, terrain, clods);
   const boulders = new Boulders(scene, world, terrain);
+  new Rocks(scene, world, terrain);
   terrain.onSurfaceChanged = (x0, z0, x1, z1) => {
     grass.onSurfaceChanged(x0, z0, x1, z1);
+    bushes.onSurfaceChanged(x0, z0, x1, z1);
     clods.onSurfaceChanged(x0, z0, x1, z1);
-    forest.onSurfaceChanged(terrain, x0, z0, x1, z1);
+    forest.onSurfaceChanged(x0, z0, x1, z1);
   };
 
   // Invisible walls at the plot boundary.
@@ -79,12 +87,19 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, terrain, grains, boulders, ctl, world, cam,
+    excavator, terrain, grains, boulders, forest, ctl, world, cam, renderer,
     overrideInput: null as null | Partial<ExcavatorInput>,
     stepFixed: (n: number) => { for (let i = 0; i < n; i++) physicsStep(); },
     materialDrift: () => terrain.totalMaterial() + grains.volume - totalAtStart,
   };
   const game = (window as unknown as { __game: { overrideInput: null | Partial<ExcavatorInput> } }).__game;
+
+  const treeHitters = {
+    bucketTouches: (x: number, z: number, r: number, y0: number, y1: number) => grains.bucketTouches(x, z, r, y0, y1),
+    bucketPos: (out: THREE.Vector3) => grains.bucketPos(out),
+    body: excavator.body,
+    get swingSpeed() { return excavator.swing.vel; },
+  };
 
   function physicsStep() {
     input.read(ctl);
@@ -92,6 +107,7 @@ async function main() {
     if (input.consume('reset')) resetMachine();
     excavator.step(PHYSICS_DT, ctl);
     world.step();
+    forest.step(PHYSICS_DT, treeHitters);
     terrain.relax(4);
   }
 
@@ -120,8 +136,10 @@ async function main() {
     }
     if (steps === 4) acc = 0;
 
+    terrain.setView(cam.target);
     terrain.update(dt);
-    grass.update(dt);
+    grass.update(dt, cam.target);
+    river.update(dt);
     boulders.sync();
     grains.sync(dt);
     excavator.updateVisual();
@@ -130,7 +148,7 @@ async function main() {
     const o = input.orbit();
     cam.yaw -= o.dx * 0.005;
     cam.pitch = THREE.MathUtils.clamp(cam.pitch + o.dy * 0.004, 0.05, 1.35);
-    cam.dist = THREE.MathUtils.clamp(cam.dist * Math.pow(1.0015, o.wheel), 5, 45);
+    cam.dist = THREE.MathUtils.clamp(cam.dist * Math.pow(1.0015, o.wheel), 5, 70);
     const tgt = (cam as { focus?: THREE.Vector3 }).focus?.clone() ?? excavator.root.position.clone().add(new THREE.Vector3(0, 2.2, 0));
     cam.target.lerp(tgt, 1 - Math.exp(-dt * 6));
     const off = new THREE.Vector3(
@@ -141,6 +159,7 @@ async function main() {
       ? terrain.heightAt(camera.position.x, camera.position.z) : -1e9;
     if (camera.position.y < groundBelow + 0.8) camera.position.y = groundBelow + 0.8;
     camera.lookAt(cam.target);
+    forest.update(dt, cam.target, camera.position);
 
     // Shadow frustum follows the action.
     sun.target.position.copy(cam.target);
@@ -157,7 +176,7 @@ async function main() {
 
   window.addEventListener('keydown', () => audio.start(), { once: true });
   window.addEventListener('pointerdown', () => audio.start(), { once: true });
-  document.getElementById('loading')?.remove();
+  loading?.remove();
   requestAnimationFrame(frame);
 }
 

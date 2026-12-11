@@ -1,15 +1,16 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { Terrain, surfaceAt, HALF, N, CELL } from './terrain';
+import { Terrain, HALF, N, CELL } from './terrain';
+import { surfaceAt, riverPath, waterAt, MAP_HALF, fertile, riverAt } from './mapgen';
 import { LAYER_OUTLINE } from './render';
-import { fbm, rng } from './noise';
+import { fbm, rng, hash2 } from './noise';
 import { GROUPS_EXTRA } from './groups';
 
 // ---------------------------------------------------------------- sky & light
 
 export function createSky(scene: THREE.Scene) {
-  const geo = new THREE.SphereGeometry(900, 32, 16);
+  const geo = new THREE.SphereGeometry(1400, 32, 16);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -25,7 +26,7 @@ export function createSky(scene: THREE.Scene) {
   const sky = new THREE.Mesh(geo, mat);
   sky.frustumCulled = false;
   scene.add(sky);
-  scene.fog = new THREE.Fog(new THREE.Color('#c4d9e8'), 120, 650);
+  scene.fog = new THREE.Fog(new THREE.Color('#c4d9e8'), 160, 1100);
   return sky;
 }
 
@@ -46,161 +47,109 @@ export function createLights(scene: THREE.Scene) {
 
 // ---------------------------------------------------------------- far terrain
 
+/** The land beyond the map's mountains (and under it, hidden), coarse. */
 export function createFarTerrain(scene: THREE.Scene) {
-  const size = 1200, seg = 300;
+  const size = 2400, seg = 300;
   const geo = new THREE.PlaneGeometry(size, size, seg, seg);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.getAttribute('position') as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
   const a = new THREE.Color('#4c8733'), b = new THREE.Color('#72a245'), rock = new THREE.Color('#a9a49a');
+  const snow = new THREE.Color('#f4f6f8'), bed = new THREE.Color('#5d6650');
   const c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), z = pos.getZ(i);
     let y = surfaceAt(x, z);
     const inside = Math.abs(x) < HALF - 0.01 && Math.abs(z) < HALF - 0.01;
-    if (inside) y -= 4; // hidden under the detailed play area
+    if (inside) y -= 6; // hidden under the detailed map
     else if (Math.abs(x) <= HALF + 0.01 && Math.abs(z) <= HALF + 0.01) y -= 0.15;
     pos.setY(i, y);
     const n = fbm(x * 0.02, z * 0.02, 3) * 0.5 + 0.5;
     c.copy(a).lerp(b, n);
-    const slope = Math.abs(surfaceAt(x + 2, z) - surfaceAt(x - 2, z)) + Math.abs(surfaceAt(x, z + 2) - surfaceAt(x, z - 2));
+    const slope = Math.abs(surfaceAt(x + 3, z) - surfaceAt(x - 3, z)) + Math.abs(surfaceAt(x, z + 3) - surfaceAt(x, z - 3));
     if (slope > 4.5) c.copy(rock);
+    if (y > 62 + n * 14) c.copy(snow);
+    else if (y > 48 && slope > 3) c.lerp(snow, 0.35);
+    if (y < waterAt(x, z) - 0.05) c.copy(bed);
     colors.set([c.r, c.g, c.b], i * 3);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true }));
   mesh.receiveShadow = true;
   scene.add(mesh);
   return mesh;
 }
 
-// ---------------------------------------------------------------- pines
+// ---------------------------------------------------------------- water
 
-function pineGeometry() {
-  const r = rng(7);
-  const tiers: THREE.BufferGeometry[] = [];
-  const levels = 5;
-  for (let t = 0; t < levels; t++) {
-    const f = t / (levels - 1);
-    const radius = THREE.MathUtils.lerp(2.0, 0.55, f);
-    const height = THREE.MathUtils.lerp(2.6, 1.6, f);
-    const cone = new THREE.ConeGeometry(radius, height, 7, 1, true);
-    // Droop the skirt and jitter it so silhouettes look hand-made.
-    const p = cone.getAttribute('position') as THREE.BufferAttribute;
-    for (let i = 0; i < p.count; i++) {
-      if (p.getY(i) < 0) {
-        p.setY(i, p.getY(i) - 0.25 - r() * 0.35);
-        p.setX(i, p.getX(i) * (0.9 + r() * 0.3));
-        p.setZ(i, p.getZ(i) * (0.9 + r() * 0.3));
-      }
-    }
-    cone.rotateY(r() * Math.PI);
-    cone.translate(0, 2.2 + t * 1.45, 0);
-    tiers.push(cone.toNonIndexed());
-  }
-  const g = mergeGeometries(tiers)!;
-  g.computeVertexNormals();
-  return g;
-}
-
-interface TreeRef { x: number; z: number; base: number; inst: number; collider: RAPIER.Collider | null; alive: boolean; }
-
-export class Forest {
-  trees: TreeRef[] = [];
-  private trunks: THREE.InstancedMesh;
-  private crowns: THREE.InstancedMesh;
-  private m = new THREE.Matrix4();
-
-  constructor(scene: THREE.Scene, private world: RAPIER.World, terrain: Terrain) {
-    const r = rng(42);
-    const spots: { x: number; z: number; s: number; play: boolean }[] = [];
-    const tryPlace = (x: number, z: number, play: boolean) => {
-      // Keep the starting work site clear.
-      if (Math.hypot(x - 4, z - 6) < 30) return;
-      const density = fbm(x * 0.025 + 9, z * 0.025 - 4, 3);
-      if (density < -0.05) return;
-      const slope = Math.abs(surfaceAt(x + 1.5, z) - surfaceAt(x - 1.5, z)) + Math.abs(surfaceAt(x, z + 1.5) - surfaceAt(x, z - 1.5));
-      if (slope > 2.2) return; // no trees on the rock face
-      spots.push({ x, z, s: 0.75 + r() * 0.6, play });
-    };
-    for (let i = 0; i < 2600; i++) tryPlace((r() * 2 - 1) * (HALF - 3), (r() * 2 - 1) * (HALF - 3), true);
-    for (let i = 0; i < 9000; i++) {
-      const x = (r() * 2 - 1) * 520, z = (r() * 2 - 1) * 520;
-      if (Math.abs(x) < HALF + 2 && Math.abs(z) < HALF + 2) continue;
-      tryPlace(x, z, false);
-    }
-
-    const trunkGeo = new THREE.CylinderGeometry(0.14, 0.26, 3.2, 6);
-    trunkGeo.translate(0, 1.5, 0);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#8a4f25', roughness: 0.9, flatShading: true });
-    const crownMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85, flatShading: true });
-    this.trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, spots.length);
-    this.crowns = new THREE.InstancedMesh(pineGeometry(), crownMat, spots.length);
-    const greens = ['#2e7d3c', '#25683a', '#3a8f45', '#2b7434'].map((c) => new THREE.Color(c));
-    const q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3();
-    spots.forEach((s, i) => {
-      const base = s.play ? terrain.heightAt(s.x, s.z) : surfaceAt(s.x, s.z);
-      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r() * Math.PI * 2);
-      sc.set(s.s, s.s * (0.9 + r() * 0.35), s.s);
-      p.set(s.x, base - 0.1, s.z);
-      this.m.compose(p, q, sc);
-      this.trunks.setMatrixAt(i, this.m);
-      this.crowns.setMatrixAt(i, this.m);
-      this.crowns.setColorAt(i, greens[Math.floor(r() * greens.length)]);
-      let collider: RAPIER.Collider | null = null;
-      if (s.play) {
-        collider = world.createCollider(
-          RAPIER.ColliderDesc.cylinder(2, 0.25 * s.s).setTranslation(s.x, base + 2, s.z)
-            .setCollisionGroups(GROUPS_EXTRA.prop),
-        );
-      }
-      this.trees.push({ x: s.x, z: s.z, base, inst: i, collider, alive: true });
+/** The river: a ribbon at the water level, with slow streaks drifting downstream and foam at the banks. */
+export class River {
+  private time = { value: 0 };
+  constructor(scene: THREE.Scene) {
+    const pts = riverPath(-1150, 1150, 2);
+    const pos: number[] = [], edge: number[] = [], along: number[] = [], idx: number[] = [];
+    let dist = 0;
+    pts.forEach((p, i) => {
+      if (i > 0) dist += Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z);
+      const w = p.halfW + 2.4;
+      const nx = -p.dz, nz = p.dx; // across the stream
+      pos.push(p.x + nx * w, p.level, p.z + nz * w, p.x - nx * w, p.level, p.z - nz * w);
+      edge.push(-1, 1); along.push(dist, dist);
+      if (i > 0) { const a = (i - 1) * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
     });
-    for (const im of [this.trunks, this.crowns]) {
-      im.castShadow = true;
-      im.receiveShadow = true;
-      im.layers.enable(LAYER_OUTLINE);
-      im.instanceMatrix.needsUpdate = true;
-      scene.add(im);
-    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('edge', new THREE.Float32BufferAttribute(edge, 1));
+    geo.setAttribute('along', new THREE.Float32BufferAttribute(along, 1));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    // Wound so its face points up.
+    const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
+    if (nrm.getY(0) < 0) { geo.setIndex(idx.map((_, k) => idx[k - (k % 3) + [0, 2, 1][k % 3]])); geo.computeVertexNormals(); }
+    const mat = new THREE.MeshStandardMaterial({ color: '#3f93b8', roughness: 0.18, metalness: 0, transparent: true, opacity: 0.8 });
+    const time = this.time;
+    mat.onBeforeCompile = (sh) => {
+      sh.uniforms.uTime = time;
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float edge; attribute float along; varying float vEdge; varying float vAlong; varying vec3 vWp;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvEdge = edge; vAlong = along; vWp = (modelMatrix * vec4(position, 1.0)).xyz;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>
+          uniform float uTime; varying float vEdge; varying float vAlong; varying vec3 vWp;
+          float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }`)
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          float e = abs(vEdge);
+          vec2 q = vec2(vAlong * 0.35 - uTime * 0.9, vEdge * 3.0);
+          float streak = step(0.72, vn(q * vec2(0.6, 2.2)) * 0.7 + vn(vWp.xz * 0.9 + uTime * 0.3) * 0.3);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.85, 0.93), streak * 0.45);
+          float foam = smoothstep(0.62, 0.8, e + (vn(vWp.xz * 2.0 + vec2(uTime * 0.6, 0.0)) - 0.5) * 0.12);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.97, 0.98), foam * 0.75);
+          diffuseColor.a = mix(diffuseColor.a, 0.95, foam);`);
+    };
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    mesh.renderOrder = 1;
+    scene.add(mesh);
   }
-
-  /** Remove trees whose ground was dug out from under them. */
-  onSurfaceChanged(terrain: Terrain, x0: number, z0: number, x1: number, z1: number) {
-    const wx0 = x0 * CELL - HALF, wx1 = x1 * CELL - HALF, wz0 = z0 * CELL - HALF, wz1 = z1 * CELL - HALF;
-    let changed = false;
-    for (const t of this.trees) {
-      if (!t.alive || !t.collider) continue;
-      if (t.x < wx0 || t.x > wx1 || t.z < wz0 || t.z > wz1) continue;
-      const h = terrain.heightAt(t.x, t.z);
-      if (Math.abs(h - t.base) > 0.6) {
-        t.alive = false;
-        this.world.removeCollider(t.collider, false);
-        this.m.makeScale(0, 0, 0);
-        this.trunks.setMatrixAt(t.inst, this.m);
-        this.crowns.setMatrixAt(t.inst, this.m);
-        changed = true;
-      }
-    }
-    if (changed) {
-      this.trunks.instanceMatrix.needsUpdate = true;
-      this.crowns.instanceMatrix.needsUpdate = true;
-    }
-  }
+  update(dt: number) { this.time.value += dt; }
 }
 
 // ---------------------------------------------------------------- grass
 
+/** Grass tufts in a window that follows the camera (the map is too big to cover at once). */
 export class Grass {
   private mesh: THREE.InstancedMesh;
-  private cellOf: Int32Array;
-  private byCellStart: Int32Array;
-  private byCell: Int32Array;
-  private baseMatrices: Float32Array;
   private time = { value: 0 };
+  private centre = new THREE.Vector2(1e9, 1e9);
+  private xs: Float32Array; private zs: Float32Array; private vi: Int32Array; private mats: Float32Array;
+  private n = 0;
+  private static readonly WIN = 72;
+  private static readonly STEP = 0.46;
 
-  constructor(scene: THREE.Scene, private terrain: Terrain, count = 70000) {
+  constructor(scene: THREE.Scene, private terrain: Terrain, private cap = 26000) {
     // A tuft = 3 crossed blades, coloured dark at the root and light at the tip.
     // Each blade is built with both windings (instead of DoubleSide) so back faces
     // keep the upward normal and light like the ground.
@@ -242,67 +191,134 @@ export class Grass {
          transformed.x += sway * 0.08 * smoothstep(0.0, 0.3, position.y);`,
       );
     };
-
-    this.mesh = new THREE.InstancedMesh(geo, mat, count);
+    this.mesh = new THREE.InstancedMesh(geo, mat, cap);
     this.mesh.receiveShadow = true;
-    this.cellOf = new Int32Array(count);
-    this.baseMatrices = new Float32Array(count * 16);
-    const r = rng(99);
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
-    const V = N + 1;
-    let placed = 0;
-    for (let tries = 0; placed < count && tries < count * 4; tries++) {
-      const x = (r() * 2 - 1) * (HALF - 1), z = (r() * 2 - 1) * (HALF - 1);
-      const ix = Math.round(terrain.toGrid(x)), iz = Math.round(terrain.toGrid(z));
-      const i = iz * V + ix;
-      if (terrain.soil[i] < 0.2) continue;
-      const patchy = fbm(x * 0.08, z * 0.08, 2);
-      if (patchy < -0.35) continue;
-      const sc = 0.6 + r() * 0.7;
-      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r() * Math.PI * 2);
-      s.set(sc, sc * (0.8 + r() * 0.6), sc);
-      p.set(x, terrain.heightAt(x, z) - 0.02, z);
-      m.compose(p, q, s);
-      m.toArray(this.baseMatrices, placed * 16);
-      this.mesh.setMatrixAt(placed, m);
-      this.cellOf[placed] = i;
-      placed++;
-    }
-    this.mesh.count = placed;
-    // Bucket tufts by cell (CSR) so terrain edits only touch nearby grass.
-    const counts = new Int32Array(V * V + 1);
-    for (let k = 0; k < placed; k++) counts[this.cellOf[k] + 1]++;
-    for (let i = 0; i < V * V; i++) counts[i + 1] += counts[i];
-    this.byCellStart = counts;
-    this.byCell = new Int32Array(placed);
-    const fill = counts.slice();
-    for (let k = 0; k < placed; k++) this.byCell[fill[this.cellOf[k]]++] = k;
+    this.mesh.frustumCulled = false;
+    this.mesh.count = 0;
+    this.xs = new Float32Array(cap); this.zs = new Float32Array(cap);
+    this.vi = new Int32Array(cap); this.mats = new Float32Array(cap * 16);
     scene.add(this.mesh);
   }
 
-  update(dt: number) { this.time.value += dt; }
+  /** Re-seed the tufts around a new centre (deterministic per spot, so nothing shifts). */
+  private fill(cx: number, cz: number) {
+    this.centre.set(cx, cz);
+    const T = this.terrain, V = N + 1, W = Grass.WIN / 2, sp = Grass.STEP;
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    let k = 0;
+    const gx0 = Math.ceil((cx - W) / sp), gx1 = Math.floor((cx + W) / sp);
+    const gz0 = Math.ceil((cz - W) / sp), gz1 = Math.floor((cz + W) / sp);
+    for (let gz = gz0; gz <= gz1 && k < this.cap; gz++) {
+      for (let gx = gx0; gx <= gx1 && k < this.cap; gx++) {
+        const h1 = hash2(gx, gz), h2 = hash2(gx + 7919, gz - 104729);
+        if (h1 > 0.62) continue; // thin the grid so it never reads as rows
+        const x = (gx + h2 - 0.5) * sp, z = (gz + h1 * 1.6 - 0.5) * sp;
+        if (!T.inBounds(x, z, 1)) continue;
+        const ix = Math.round(T.toGrid(x)), iz = Math.round(T.toGrid(z)), i = iz * V + ix;
+        if (T.soil[i] < 0.2 || T.disturbed[i] > 100) continue;
+        const y = T.heightAt(x, z);
+        if (y < T.water[i] + 0.5) continue;
+        if (Math.abs(T.heightAt(x + 0.5, z) - y) + Math.abs(T.heightAt(x, z + 0.5) - y) > 0.6) continue;
+        if (fbm(x * 0.08, z * 0.08, 2) < -0.35) continue;
+        const sc = 0.6 + h2 * 0.7;
+        q.setFromAxisAngle(up, h1 * 40);
+        s.set(sc, sc * (0.8 + hash2(gx * 3, gz) * 0.6), sc);
+        p.set(x, y - 0.02, z);
+        m.compose(p, q, s);
+        m.toArray(this.mats, k * 16);
+        this.mesh.setMatrixAt(k, m);
+        this.xs[k] = x; this.zs[k] = z; this.vi[k] = i;
+        k++;
+      }
+    }
+    this.n = k;
+    this.mesh.count = k;
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  update(dt: number, view: THREE.Vector3) {
+    this.time.value += dt;
+    if (Math.hypot(view.x - this.centre.x, view.z - this.centre.y) > 12) this.fill(view.x, view.z);
+  }
 
   onSurfaceChanged(x0: number, z0: number, x1: number, z1: number) {
-    const V = N + 1;
-    const m = new THREE.Matrix4();
+    const wx0 = x0 * CELL - HALF, wx1 = x1 * CELL - HALF, wz0 = z0 * CELL - HALF, wz1 = z1 * CELL - HALF;
+    const m = new THREE.Matrix4(), zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    let any = false;
+    for (let k = 0; k < this.n; k++) {
+      const x = this.xs[k], z = this.zs[k];
+      if (x < wx0 || x > wx1 || z < wz0 || z > wz1) continue;
+      if (this.terrain.disturbed[this.vi[k]] > 100) this.mesh.setMatrixAt(k, zero);
+      else {
+        m.fromArray(this.mats, k * 16);
+        m.elements[13] = this.terrain.heightAt(x, z) - 0.02;
+        this.mesh.setMatrixAt(k, m);
+      }
+      any = true;
+    }
+    if (any) this.mesh.instanceMatrix.needsUpdate = true;
+  }
+}
+
+// ---------------------------------------------------------------- bushes
+
+/** Low shrubs along forest edges and in the meadows; trampled away by the machine. */
+export class Bushes {
+  private mesh: THREE.InstancedMesh;
+  private xs: number[] = []; private zs: number[] = []; private vi: number[] = [];
+  constructor(scene: THREE.Scene, private terrain: Terrain) {
+    const r = rng(77);
+    const parts: THREE.BufferGeometry[] = [];
+    const dark = new THREE.Color('#2f6a2e'), light = new THREE.Color('#6fae45');
+    for (let b = 0; b < 5; b++) {
+      const g = new THREE.IcosahedronGeometry(0.42 + r() * 0.25, 0);
+      const p = g.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) * 0.75);
+      const a = (b / 5) * Math.PI * 2;
+      g.translate(Math.cos(a) * 0.4 * (b ? 1 : 0), 0.35 + r() * 0.15, Math.sin(a) * 0.4 * (b ? 1 : 0));
+      const ni = g.toNonIndexed(); ni.computeVertexNormals();
+      const n = ni.getAttribute('normal') as THREE.BufferAttribute;
+      const cols = new Float32Array(n.count * 3), c = new THREE.Color();
+      for (let i = 0; i < n.count; i++) { c.copy(dark).lerp(light, 0.4 + n.getY(i) * 0.45); cols.set([c.r, c.g, c.b], i * 3); }
+      ni.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      ni.deleteAttribute('uv');
+      parts.push(ni);
+    }
+    const geo = mergeGeometries(parts)!;
+    const T = terrain, V = N + 1;
+    const spots: THREE.Matrix4[] = [];
+    const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+    for (let k = 0; k < 9000 && spots.length < 1300; k++) {
+      const x = (r() * 2 - 1) * (MAP_HALF - 4), z = (r() * 2 - 1) * (MAP_HALF - 4);
+      if (Math.hypot(x - 4, z - 6) < 38) continue;
+      const dens = fbm(x * 0.018 + 9, z * 0.018 - 4, 3);
+      if (dens < 0.0 || dens > 0.4) continue; // forest edges
+      const y = T.heightAt(x, z);
+      const sl = Math.hypot(T.heightAt(x + 1, z) - T.heightAt(x - 1, z), T.heightAt(x, z + 1) - T.heightAt(x, z - 1)) / 2;
+      if (!fertile(x, z, y, sl)) continue;
+      const i = Math.round(T.toGrid(z)) * V + Math.round(T.toGrid(x));
+      if (T.soil[i] < 0.3) continue;
+      const s = 0.7 + r() * 0.8;
+      q.setFromAxisAngle(up, r() * 6.28);
+      spots.push(new THREE.Matrix4().compose(new THREE.Vector3(x, y - 0.1, z), q, new THREE.Vector3(s, s * (0.8 + r() * 0.4), s)));
+      this.xs.push(x); this.zs.push(z); this.vi.push(i);
+    }
+    this.mesh = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true }), Math.max(1, spots.length));
+    spots.forEach((m, i) => this.mesh.setMatrixAt(i, m));
+    this.mesh.count = spots.length;
+    this.mesh.castShadow = this.mesh.receiveShadow = true;
+    this.mesh.layers.enable(LAYER_OUTLINE);
+    scene.add(this.mesh);
+  }
+
+  onSurfaceChanged(x0: number, z0: number, x1: number, z1: number) {
+    const wx0 = x0 * CELL - HALF, wx1 = x1 * CELL - HALF, wz0 = z0 * CELL - HALF, wz1 = z1 * CELL - HALF;
     const zero = new THREE.Matrix4().makeScale(0, 0, 0);
     let any = false;
-    for (let iz = z0; iz <= z1; iz++) {
-      for (let ix = x0; ix <= x1; ix++) {
-        const i = iz * V + ix;
-        for (let k = this.byCellStart[i]; k < this.byCellStart[i + 1]; k++) {
-          const t = this.byCell[k];
-          if (this.terrain.disturbed[i] > 100) {
-            this.mesh.setMatrixAt(t, zero);
-          } else {
-            m.fromArray(this.baseMatrices, t * 16);
-            const e = m.elements;
-            e[13] = this.terrain.heightAt(e[12], e[14]) - 0.02;
-            this.mesh.setMatrixAt(t, m);
-          }
-          any = true;
-        }
-      }
+    for (let k = 0; k < this.xs.length; k++) {
+      const x = this.xs[k], z = this.zs[k];
+      if (x < wx0 || x > wx1 || z < wz0 || z > wz1) continue;
+      if (this.terrain.disturbed[this.vi[k]] > 100) { this.mesh.setMatrixAt(k, zero); any = true; }
     }
     if (any) this.mesh.instanceMatrix.needsUpdate = true;
   }
@@ -331,43 +347,140 @@ export function rockGeometry(seed: number, radius: number, detail = 0) {
   return ni;
 }
 
+const ROCK_VARIANTS = 8;
+
+/** Shared low-poly rock shapes (unit radius) and their hull points. */
+function rockShapes() {
+  const geos: THREE.BufferGeometry[] = [];
+  for (let v = 0; v < ROCK_VARIANTS; v++) {
+    const g = rockGeometry(300 + v * 13, 1, v % 3 === 0 ? 1 : 0);
+    // Paint: pale on top, darker, mossy underneath.
+    const n = g.getAttribute('normal') as THREE.BufferAttribute;
+    const cols = new Float32Array(n.count * 3), c = new THREE.Color();
+    const top = new THREE.Color('#d2cec4'), side = new THREE.Color('#a8a39a'), moss = new THREE.Color('#7f8f5a');
+    for (let i = 0; i < n.count; i++) {
+      const ny = n.getY(i);
+      c.copy(side).lerp(top, THREE.MathUtils.clamp(ny * 0.8 + 0.3, 0, 1));
+      if (ny > 0.75 && hash2(v * 31 + i, 5) > 0.55) c.lerp(moss, 0.55);
+      cols.set([c.r, c.g, c.b], i * 3);
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    geos.push(g);
+  }
+  return geos;
+}
+
+function scaledHull(g: THREE.BufferGeometry, s: number) {
+  const src = g.getAttribute('position').array as Float32Array;
+  const out = new Float32Array(src.length);
+  for (let i = 0; i < src.length; i++) out[i] = src[i] * s;
+  return out;
+}
+
+const ROCK_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
+
+/** Loose boulders all over the map: dynamic bodies that roll, tumble and can be shoved. */
 export class Boulders {
-  items: { body: RAPIER.RigidBody; mesh: THREE.Mesh }[] = [];
+  items: { body: RAPIER.RigidBody; variant: number; slot: number; size: number }[] = [];
+  private meshes: THREE.InstancedMesh[] = [];
+  private m = new THREE.Matrix4();
+  private q = new THREE.Quaternion();
+  private p = new THREE.Vector3();
+  private sc = new THREE.Vector3();
 
   constructor(scene: THREE.Scene, world: RAPIER.World, terrain: Terrain) {
     const r = rng(5);
-    const mat = new THREE.MeshStandardMaterial({ color: '#c9c5bb', roughness: 0.9, flatShading: true });
-    const place = (x: number, z: number, size: number, seed: number) => {
-      const geo = rockGeometry(seed, size);
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.castShadow = mesh.receiveShadow = true;
-      mesh.layers.enable(LAYER_OUTLINE);
-      scene.add(mesh);
-      const y = terrain.heightAt(x, z) + size * 0.9;
-      const body = world.createRigidBody(
-        RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setLinearDamping(0.1).setAngularDamping(0.4)
-          .setRotation(new THREE.Quaternion().setFromEuler(new THREE.Euler(r() * 3, r() * 3, r() * 3))),
-      );
-      const verts = geo.getAttribute('position').array as Float32Array;
-      const desc = RAPIER.ColliderDesc.convexHull(verts)!.setDensity(2600).setFriction(0.9)
-        .setCollisionGroups(GROUPS_EXTRA.prop);
-      world.createCollider(desc, body);
-      this.items.push({ body, mesh });
-    };
-    // A rubble pile at the foot of the quarry face, plus a few meadow erratics.
-    for (let i = 0; i < 26; i++) {
-      const x = -6 + (r() * 2 - 1) * 14;
-      const z = -30 + r() * 5;
-      place(x, z, 0.35 + r() * 0.6, 100 + i);
+    const geos = rockShapes();
+    const spots: { x: number; z: number; size: number; v: number }[] = [];
+    // A rubble pile at the foot of the quarry face, plus a few meadow erratics (as before).
+    for (let i = 0; i < 26; i++) spots.push({ x: -6 + (r() * 2 - 1) * 14, z: -30 + r() * 5, size: 0.35 + r() * 0.6, v: i % ROCK_VARIANTS });
+    for (let i = 0; i < 6; i++) spots.push({ x: 10 + (r() * 2 - 1) * 20, z: 14 + (r() * 2 - 1) * 14, size: 0.5 + r() * 0.5, v: (i + 3) % ROCK_VARIANTS });
+    // Scree at the foot of slopes and outcrops, and stones along the river.
+    for (let k = 0; k < 6000 && spots.length < 190; k++) {
+      const x = (r() * 2 - 1) * (MAP_HALF - 12), z = (r() * 2 - 1) * (MAP_HALF - 12);
+      if (Math.hypot(x - 4, z - 6) < 26) continue;
+      const y = terrain.heightAt(x, z);
+      const sl = Math.hypot(terrain.heightAt(x + 2, z) - terrain.heightAt(x - 2, z), terrain.heightAt(x, z + 2) - terrain.heightAt(x, z - 2)) / 4;
+      if (sl > 0.25 || y > 28) continue; // would roll away
+      const rv = Math.abs(riverAt(x, z).sd) - riverAt(x, z).halfW;
+      const rocky = terrain.rockAt(x, z) > y - 1.2;
+      const p = rocky ? 0.35 : rv > 0 && rv < 6 ? 0.25 : 0.01;
+      if (r() > p) continue;
+      const n = 1 + Math.floor(r() * 3);
+      for (let c = 0; c < n; c++) spots.push({ x: x + (r() - 0.5) * 3, z: z + (r() - 0.5) * 3, size: 0.3 + r() * r() * 1.1, v: Math.floor(r() * ROCK_VARIANTS) });
     }
-    for (let i = 0; i < 6; i++) place(10 + (r() * 2 - 1) * 20, 14 + (r() * 2 - 1) * 14, 0.5 + r() * 0.5, 200 + i);
+    const perVar = new Array(ROCK_VARIANTS).fill(0);
+    for (const sp of spots) {
+      const y = terrain.heightAt(sp.x, sp.z) + sp.size * 0.75;
+      const body = world.createRigidBody(
+        RAPIER.RigidBodyDesc.dynamic().setTranslation(sp.x, y, sp.z).setLinearDamping(0.1).setAngularDamping(0.4)
+          .setRotation(this.q.setFromEuler(new THREE.Euler(r() * 3, r() * 3, r() * 3)).clone()),
+      );
+      world.createCollider(
+        RAPIER.ColliderDesc.convexHull(scaledHull(geos[sp.v], sp.size))!.setDensity(2600).setFriction(0.9)
+          .setCollisionGroups(GROUPS_EXTRA.prop), body,
+      );
+      this.items.push({ body, variant: sp.v, slot: perVar[sp.v]++, size: sp.size });
+    }
+    for (let v = 0; v < ROCK_VARIANTS; v++) {
+      const im = new THREE.InstancedMesh(geos[v], ROCK_MAT, Math.max(1, perVar[v]));
+      im.count = perVar[v];
+      im.castShadow = im.receiveShadow = true;
+      im.layers.enable(LAYER_OUTLINE);
+      im.frustumCulled = false;
+      scene.add(im);
+      this.meshes.push(im);
+    }
+    this.sync(true);
   }
 
-  sync() {
-    for (const { body, mesh } of this.items) {
-      const t = body.translation(), q = body.rotation();
-      mesh.position.set(t.x, t.y, t.z);
-      mesh.quaternion.set(q.x, q.y, q.z, q.w);
+  sync(all = false) {
+    const touched = new Set<number>();
+    for (const b of this.items) {
+      if (!all && b.body.isSleeping()) continue;
+      const t = b.body.translation(), q = b.body.rotation();
+      this.m.compose(this.p.set(t.x, t.y, t.z), this.q.set(q.x, q.y, q.z, q.w), this.sc.setScalar(b.size));
+      this.meshes[b.variant].setMatrixAt(b.slot, this.m);
+      touched.add(b.variant);
     }
+    for (const v of touched) this.meshes[v].instanceMatrix.needsUpdate = true;
+  }
+}
+
+/** Big rocks bedded in the ground: fixed, too heavy for the machine to move. */
+export class Rocks {
+  constructor(scene: THREE.Scene, world: RAPIER.World, terrain: Terrain) {
+    const r = rng(11);
+    const geos = rockShapes();
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    const mats: THREE.Matrix4[][] = geos.map(() => []);
+    let placed = 0;
+    for (let k = 0; k < 5000 && placed < 85; k++) {
+      const x = (r() * 2 - 1) * (MAP_HALF - 10), z = (r() * 2 - 1) * (MAP_HALF - 10);
+      if (Math.hypot(x - 4, z - 6) < 40) continue;
+      if (Math.abs(riverAt(x, z).sd) < riverAt(x, z).halfW + 4) continue;
+      const y = terrain.heightAt(x, z);
+      const sl = Math.hypot(terrain.heightAt(x + 2, z) - terrain.heightAt(x - 2, z), terrain.heightAt(x, z + 2) - terrain.heightAt(x, z - 2)) / 4;
+      if (sl > 0.55) continue; // would hang off a cliff
+      const rocky = terrain.rockAt(x, z) > y - 1.0;
+      if (r() > (rocky ? 0.5 : 0.03)) continue;
+      const size = 1.4 + r() * r() * 3.5, v = Math.floor(r() * ROCK_VARIANTS);
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler((r() - 0.5) * 0.5, r() * 6.28, (r() - 0.5) * 0.5));
+      const pos = new THREE.Vector3(x, y - size * (0.3 + sl * 0.4), z);
+      world.createCollider(
+        RAPIER.ColliderDesc.convexHull(scaledHull(geos[v], size))!.setTranslation(pos.x, pos.y, pos.z)
+          .setRotation(q).setFriction(0.9).setCollisionGroups(GROUPS_EXTRA.prop), body,
+      );
+      mats[v].push(new THREE.Matrix4().compose(pos, q, new THREE.Vector3(size, size, size)));
+      placed++;
+    }
+    geos.forEach((g, v) => {
+      if (!mats[v].length) return;
+      const im = new THREE.InstancedMesh(g, ROCK_MAT, mats[v].length);
+      mats[v].forEach((m, i) => im.setMatrixAt(i, m));
+      im.castShadow = im.receiveShadow = true;
+      im.layers.enable(LAYER_OUTLINE);
+      scene.add(im);
+    });
   }
 }

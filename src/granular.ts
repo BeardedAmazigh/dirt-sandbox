@@ -575,6 +575,33 @@ export class GranularSim {
     const o = this.steelA.set(0, 0, 0).applyMatrix4(this.steelInv);
     this.steelB.set(0, 1, 0).applyMatrix4(this.steelInv).sub(o);
   }
+  /** Does the bucket's steel envelope reach into a vertical cylinder at (x, z) between heights y0 and y1? */
+  bucketTouches(x: number, z: number, r: number, y0: number, y1: number): boolean {
+    this.steelFrame();
+    if (!this.steelOk) return false;
+    const pts = [0, 0, r, 0, -r, 0, 0, r, 0, -r, r * 0.7, r * 0.7, -r * 0.7, -r * 0.7, r * 0.7, -r * 0.7, -r * 0.7, r * 0.7];
+    for (let k = 0; k < pts.length; k += 2) {
+      const a = this.steelA.set(x + pts[k], 0, z + pts[k + 1]).applyMatrix4(this.steelInv);
+      if (this.shape!.clip(a, this.steelB, this.steelSpan) && this.steelSpan[1] > y0 && this.steelSpan[0] < y1) return true;
+    }
+    return false;
+  }
+
+  /** The bucket's outer envelope as hull points in its local frame (x, y, z triples), for a collider. */
+  bucketHullPoints(): Float32Array | null {
+    const S = this.shape;
+    if (!S?.ok || S.hull.length < 3) return null;
+    const w = S.halfW + PLATE, out: number[] = [];
+    for (const x of [S.cx - w, S.cx + w]) for (const h of S.hull) out.push(x, h.x, h.y);
+    return new Float32Array(out);
+  }
+
+  /** Bucket pivot in world space. */
+  bucketPos(out: THREE.Vector3) {
+    if (!this.bucket) return out.set(0, -1e6, 0);
+    return this.bucket.getWorldPosition(out);
+  }
+
   /** Would grain i, merged into the ground where it lies, raise the ground into the bucket? */
   private underSteel(i: number): boolean {
     if (!this.steelOk) return false;

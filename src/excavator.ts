@@ -156,6 +156,13 @@ export class Excavator {
     if (rig) this.root.add(rig.model);
     else this.cleats = this.buildMeshes();
     grains.attachBucket(this.bucket);
+    // Boulders and logs meet the bucket's whole outer shell, not just a ball at its back.
+    const hull = grains.bucketHullPoints();
+    const hullDesc = hull ? RAPIER.ColliderDesc.convexHull(hull) : null;
+    if (hullDesc) {
+      world.removeCollider(this.bucketCollider, false);
+      this.bucketCollider = world.createCollider(hullDesc.setCollisionGroups(GROUPS.tool), this.bucketBody);
+    }
     this.root.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) {
         o.castShadow = true; o.receiveShadow = true; o.layers.enable(LAYER_OUTLINE);

@@ -2,7 +2,7 @@
 
 A browser earthmoving and farming sandbox: heavy machines, dirt that behaves like a material, and a world that remembers every change.
 
-Status: **Phase 0, feel prototype.** One 128 × 128 m plot and one excavator that can dig, carry and dump real material.
+Status: **Phase 0, feel prototype.** A 384 × 384 m valley, all of it diggable, and one excavator that can dig, carry and dump real material.
 
 Research and full technical plan: [`docs/research.md`](docs/research.md)
 
@@ -34,11 +34,14 @@ Gamepad (ISO layout): left stick = swing + stick, right stick = boom + bucket, R
 
 ## What's in the prototype
 
-- **Layered terrain** (`src/terrain.ts`): a 128 m plot on a 25 cm grid (513 × 513 vertices). Every vertex stores rock / native soil / loose fill. Loose fill starts to slide above 38° and stops at 34°, so a pile slumps and then holds; native soil holds steep walls (~72°) until undercut, then collapses into loose fill. Rock can't be dug. The physics collider is split into 16 m tiles, so a dig only rebuilds the tiles it touched.
+- **Map** (`src/mapgen.ts`): a 384 m valley ringed by mountains: rolling meadows, a rocky massif and a ridge, a quarry cliff by the start, and a river that runs down the valley at a steadily falling level. The river is shallow with shelving shores, so the excavator can ford it. Soil is deep in the meadows and thin on steep or high ground, where bare rock shows. Beyond the playable square a far-terrain ring of peaks (with snow) closes the horizon.
+- **Layered terrain** (`src/terrain.ts`): the whole map on a 25 cm grid (1537 × 1537 vertices), rendered in 64-cell chunks with four levels of detail and rebuilt only where it changes. Every vertex stores rock / native soil / loose fill. Loose fill starts to slide above 38° and stops at 34°, so a pile slumps and then holds; native soil holds steep walls (~72°) until undercut, then collapses into loose fill. Rock can't be dug. The physics collider is split into 16 m tiles, so a dig only rebuilds the tiles it touched.
 - **Excavator physics** (`src/excavator.ts`): a 22 t rigid body. The hydraulic joints ramp up and slow down under load. Arm and payload weight act where they really are, so a loaded bucket at full reach leans the machine forward on its suspension. The overturning moment of the arm and load is capped below the machine's own stabilising moment, so no load can tip it over. The arm can still lever the machine: every force pushing back on the bucket (the ground under it, a rock face, a boulder it shoves) reaches the machine through the hydraulics. That force is capped at the rams' force, the swing motor's torque and a tilt limit (relief valves). Pressing the bucket down lifts the front, and pushing into a cliff tilts the machine back. The joints stall instead of driving through. A boulder too heavy to shove stalls the swing.
 - **Crawler tracks**: 9 ground contacts per track, one under each bottom roller, the idler and the sprocket. Each track is a belt driven by a flow-controlled hydraulic travel motor (5.4 km/h, ~100 kN drawbar per side) with a holding brake, so a parked machine doesn't creep on slopes. Grip comes from soil shear (Janosi–Hanamoto): it builds up with shear displacement to cohesion·area + load·tanφ, and differs for compact soil, loose fill and bare rock. Sideways grip drops while a track is spinning. A blocked machine spins its tracks, which dig in and throw soil backwards. Loose fill is pressed out into ruts with berms. The shoe chain, sprocket, idler and rollers animate at belt speed, and the clank follows the shoe rate.
 - **Digging** (`src/granular.ts`, `src/excavator.ts`): the bucket is a solid. Its envelope (side plates plus the convex outline of its cross-section, measured from the model) is clipped against every ground column under it each step, and exactly the earth its steel now occupies leaves the ground. Earth inside the cavity was cut: it becomes grains where it was, in the bucket. Earth where the shell now is was pushed by the back, bottom or sides: it becomes grains just outside the shell. A buried bucket only cuts what it newly sweeps, because the earth over it rests on it. The rams cut into the mouth readily and slow down (never below 70% speed) the more earth they move. Shoving earth with the back or sides is harder, but loose spoil counts a tenth as much as undisturbed ground. Only a really heavy shove of firm ground stalls the arm. Then the bucket bears on the ground and levers the machine up (limited so it never flips). When all grains are in use, extra earth the bucket displaces heaves aside as a low berm instead of blocking the bucket, and grains never merge back into ground the bucket occupies. Every scoop leaves a hole of exactly the volume it took out.
 - **Soil grains** (`src/granular.ts`): all moving earth is simulated as ~14 cm grains (2.7 L each) with position-based dynamics: 2 substeps × 4 iterations, a spatial hash for grain–grain contacts, and static/kinetic Coulomb friction against other grains, the moving steel and the ground. The bucket's cavity comes from the model: its mesh is sliced, turned into a distance field, and the hollow is flood-filled from the mouth. Grains fill the cavity under gravity, heap over the rim, ride along by friction, and pour over the lip when the bucket tips. They land without bouncing. Once a grain has come to rest on the ground it merges back into the heightfield as loose fill, which then slumps to its angle of repose. Volume is conserved exactly, from the hole through the bucket to the dump pile.
+- **Trees** (`src/trees.ts`): pines, broadleaves and birches, three shapes each, about 3,700 in the playable area, with forests and clearings. Every tree has a trunk collider. Drive into one, swing the bucket into it or hit it with a falling boulder and it breaks at the base and falls as a physics log with a crown, which can then be pushed around. Trees between the camera and the machine are hidden.
+- **Rocks and boulders** (`src/scenery.ts`): about 190 loose boulders (quarry rubble, scree, river stones) that roll and can be shoved with the bucket, plus bedded rock outcrops that can't be moved.
 - **Look** (`src/render.ts`, `src/scenery.ts`): ink-outline post-process on trees, rocks and machines; faceted pines; instanced grass that disappears where the ground is disturbed; chunky clods on dirt; procedural ground detail and concavity shading.
 
 Stack: TypeScript, Vite, three.js (WebGL2), Rapier (WASM).
@@ -52,7 +55,9 @@ src/
   excavator.ts  machine: tracks, joints, cutting forces, visuals
   granular.ts   soil grains (PBD), the bucket as a collider, digging
   dirt.ts       static clods on disturbed ground
-  scenery.ts    sky, light, far terrain, forest, grass, boulders
+  mapgen.ts     landform: mountains, river, quarry, soil depth
+  trees.ts      forest: instanced trees, colliders, felling
+  scenery.ts    sky, light, far terrain, river water, grass, bushes, boulders, rocks
   render.ts     outline + tone-mapping post-process
   input.ts      keyboard / mouse / gamepad
   hud.ts        HTML overlay
@@ -73,5 +78,5 @@ docs/research.md  research and technical plan
 
 1. Physics in a Web Worker; WebGPU compute for terrain relaxation.
 2. Dump truck and wheel loader (load mass carried in the bed).
-3. Moisture, rain and water flow.
+3. Moisture, rain and water flow (the river is still a fixed surface).
 4. Farming layer on the same soil grids.

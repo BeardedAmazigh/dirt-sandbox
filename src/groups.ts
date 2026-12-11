@@ -12,4 +12,6 @@ export const GROUPS_EXTRA = {
   particle: g(PARTICLE, 0xffff),
   prop: g(PROP, 0xffff),
   terrain: g(TERRAIN, 0xffff),
+  /** Foliage of a fallen tree: rests on the ground and other props; machines pass through it. */
+  foliage: g(PROP, TERRAIN | PROP),
 };
