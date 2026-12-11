@@ -15,9 +15,11 @@ import { loadLoaderRig } from './loaderModel';
 import { WheelLoader } from './loader';
 import { loadGraderRig } from './graderModel';
 import { MotorGrader } from './grader';
+import { loadTruckRig } from './truckModel';
+import { DumpTruck } from './truck';
 import type { TreeHitters } from './trees';
 
-type Machine = Excavator | WheelLoader | MotorGrader;
+type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck;
 
 const PHYSICS_DT = 1 / 60;
 const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
@@ -83,7 +85,14 @@ async function main() {
   } catch (e) {
     console.warn('Motor grader model failed to load; the grader is not available.', e);
   }
-  const machines: Machine[] = [excavator, loader, grader].filter((m): m is Machine => !!m);
+  let truck: DumpTruck | null = null;
+  try {
+    const trig = await loadTruckRig(`${import.meta.env.VITE_TRUCK_URL || `${import.meta.env.BASE_URL}models/truck.glb`}`);
+    truck = new DumpTruck(scene, world, terrain, grains, trig, 12, -4, Math.PI * 0.62);
+  } catch (e) {
+    console.warn('Dump truck model failed to load; the truck is not available.', e);
+  }
+  const machines: Machine[] = [excavator, loader, grader, truck].filter((m): m is Machine => !!m);
   let active: Machine = excavator;
 
   const input = new Input(renderer.gl.domElement);
@@ -111,7 +120,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, grader, machines, terrain, grains, boulders, forest, ctl, world, cam, renderer,
+    excavator, loader, grader, truck, machines, terrain, grains, boulders, forest, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,

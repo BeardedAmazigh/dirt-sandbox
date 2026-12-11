@@ -396,6 +396,238 @@ export class Bucket {
   }
 }
 
+/**
+ * The load space of a tipping body (a dump truck's), in its object's local frame: x across,
+ * z along (the front wall towards +z, the open tail towards −z), y up from the hinge.
+ */
+export interface BedSpec {
+  halfW: number; // inside half width
+  zTail: number; // the tail lip
+  zRamp: number; // the floor rises from here to the lip
+  zFront: number; // inside face of the front wall
+  floorY: number; // floor surface
+  lipY: number; // top of the tail lip
+  bottomY: number; // underside of the floor
+  wallTop: number; // top of the side walls
+  frontTop: number; // top of the front wall
+  wall: number; // wall thickness
+}
+
+const BED_CELL = 0.2;
+/** Loose earth's angle of repose (tangent), and the share of an over-steep step that slides per pass. */
+const REPOSE = Math.tan(34 * Math.PI / 180), SLIDE = 0.22;
+/** Earth waiting at an edge to pour out as grains, at most (m³ per outlet). */
+const POUR_CAP = 0.25;
+
+/**
+ * Earth carried in a tipping body. Grains that come to rest in it merge into a heap (depth per
+ * cell over the floor), which costs nothing to simulate however much is loaded. The heap keeps
+ * to its angle of repose in whatever direction gravity now points in the body's frame: tip the
+ * body and it slides towards the tail, and what rises over the lip (or over a side wall) pours
+ * out as grains again. Grains falling in land on the heap's surface.
+ */
+export class Bed {
+  readonly nx: number; readonly nz: number;
+  readonly cx: number; readonly cz: number; // cell size across / along
+  /** Earth depth over the floor per cell (m), index iz * nx + ix; iz = 0 at the tail. */
+  readonly h: Float32Array;
+  private dh: Float32Array;
+  /** Earth on its way out at each outlet: tail per column, then left wall, right wall per row (m³). */
+  readonly pour: Float32Array;
+  /** Earth that has poured out of the bed (m³). */
+  poured = 0;
+  readonly mesh: THREE.Mesh;
+  private geo: THREE.BufferGeometry;
+  private dirty = true;
+  m0 = new THREE.Matrix4(); m1 = new THREE.Matrix4(); mk = new THREE.Matrix4(); mkPrev = new THREE.Matrix4(); inv = new THREE.Matrix4();
+  pos0 = new THREE.Vector3(); pos1 = new THREE.Vector3(); q0 = new THREE.Quaternion(); q1 = new THREE.Quaternion();
+  centre = new THREE.Vector3(); readonly radius: number; readonly localCentre: THREE.Vector3;
+
+  constructor(readonly obj: THREE.Object3D, readonly spec: BedSpec) {
+    const s = spec;
+    this.nx = Math.max(2, Math.round((2 * s.halfW) / BED_CELL));
+    this.nz = Math.max(2, Math.round((s.zFront - s.zTail) / BED_CELL));
+    this.cx = (2 * s.halfW) / this.nx; this.cz = (s.zFront - s.zTail) / this.nz;
+    this.h = new Float32Array(this.nx * this.nz);
+    this.dh = new Float32Array(this.nx * this.nz);
+    this.pour = new Float32Array(this.nx + 2 * this.nz);
+    this.localCentre = new THREE.Vector3(0, (s.bottomY + s.wallTop) / 2, (s.zTail + s.zFront) / 2);
+    this.radius = Math.hypot(s.halfW + s.wall, (s.wallTop - s.bottomY) / 2 + 2, (s.zFront - s.zTail) / 2) + 0.3;
+    obj.updateWorldMatrix(true, false);
+    this.m0.copy(obj.matrixWorld); this.m0.decompose(this.pos0, this.q0, new THREE.Vector3());
+    this.m1.copy(this.m0); this.pos1.copy(this.pos0); this.q1.copy(this.q0);
+
+    // The heap's surface: a grid of vertices over the cell corners, tinted like the grains.
+    const W = this.nx + 1, H = this.nz + 1;
+    const pos = new Float32Array(W * H * 3), col = new Float32Array(W * H * 3), idx: number[] = [];
+    const r = rng(53);
+    for (let k = 0; k < W * H; k++) {
+      const c = TINTS[Math.floor(r() * TINTS.length)].clone().lerp(TINTS[Math.floor(r() * TINTS.length)], 0.5);
+      col[k * 3] = c.r; col[k * 3 + 1] = c.g; col[k * 3 + 2] = c.b;
+    }
+    for (let iz = 0; iz < this.nz; iz++) for (let ix = 0; ix < this.nx; ix++) {
+      const a = iz * W + ix, b = a + 1, c = a + W, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+    this.geo = new THREE.BufferGeometry();
+    this.geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    this.geo.setIndex(idx);
+    this.mesh = new THREE.Mesh(this.geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true }));
+    this.mesh.castShadow = true; this.mesh.receiveShadow = true;
+    this.mesh.frustumCulled = false;
+    this.mesh.visible = false;
+    obj.add(this.mesh);
+  }
+
+  /** Floor height at z (the tail ramp rises to the lip). */
+  floorAt(z: number) {
+    const s = this.spec;
+    if (z >= s.zRamp) return s.floorY;
+    return s.floorY + ((s.lipY - s.floorY) * (s.zRamp - Math.max(z, s.zTail))) / (s.zRamp - s.zTail);
+  }
+  /** Earth depth at a local point (bilinear over cell centres). */
+  depthAt(x: number, z: number) {
+    const s = this.spec;
+    const fx = THREE.MathUtils.clamp((x + s.halfW) / this.cx - 0.5, 0, this.nx - 1);
+    const fz = THREE.MathUtils.clamp((z - s.zTail) / this.cz - 0.5, 0, this.nz - 1);
+    const x0 = Math.min(this.nx - 2, Math.floor(fx)), z0 = Math.min(this.nz - 2, Math.floor(fz));
+    const tx = fx - x0, tz = fz - z0, H = this.h, n = this.nx;
+    return (H[z0 * n + x0] * (1 - tx) + H[z0 * n + x0 + 1] * tx) * (1 - tz) + (H[(z0 + 1) * n + x0] * (1 - tx) + H[(z0 + 1) * n + x0 + 1] * tx) * tz;
+  }
+  /** Earth in the bed, including what is about to pour out (m³). */
+  get volume() {
+    let v = 0;
+    for (let k = 0; k < this.h.length; k++) v += this.h[k];
+    v *= this.cx * this.cz;
+    for (let k = 0; k < this.pour.length; k++) v += this.pour[k];
+    return v;
+  }
+  /** Centre of the heap's mass in the bed's frame (null when empty). */
+  massCentre(out: THREE.Vector3): THREE.Vector3 | null {
+    const s = this.spec;
+    let m = 0, x = 0, y = 0, z = 0;
+    for (let iz = 0; iz < this.nz; iz++) for (let ix = 0; ix < this.nx; ix++) {
+      const d = this.h[iz * this.nx + ix];
+      if (d <= 0) continue;
+      const cz = s.zTail + (iz + 0.5) * this.cz;
+      m += d; x += d * (-s.halfW + (ix + 0.5) * this.cx); y += d * (this.floorAt(cz) + d / 2); z += d * cz;
+    }
+    if (m < 1e-6) return null;
+    return out.set(x / m, y / m, z / m);
+  }
+  /** Add earth at a local point (a grain coming to rest). */
+  deposit(x: number, z: number, vol: number) {
+    const s = this.spec;
+    const ix = THREE.MathUtils.clamp(Math.floor((x + s.halfW) / this.cx), 0, this.nx - 1);
+    const iz = THREE.MathUtils.clamp(Math.floor((z - s.zTail) / this.cz), 0, this.nz - 1);
+    this.h[iz * this.nx + ix] += vol / (this.cx * this.cz);
+    this.dirty = true;
+  }
+  /** Debug/tests: spread `vol` m³ evenly over the floor (taken from nowhere). */
+  fill(vol: number) {
+    const d = vol / (this.cx * this.cz * this.h.length);
+    for (let k = 0; k < this.h.length; k++) this.h[k] += d;
+    this.dirty = true;
+  }
+
+  /**
+   * Let the heap slide to its angle of repose with gravity as it now points in the bed's frame;
+   * earth above the tail lip or a side wall moves to that outlet's pour.
+   */
+  relax(passes = 2) {
+    const s = this.spec, nx = this.nx, nz = this.nz, H = this.h, D = this.dh, area = this.cx * this.cz;
+    const up = this.t.set(0, 1, 0).applyQuaternion(this.qi.copy(this.q1).invert());
+    const c = Math.max(0.25, up.y);
+    // Height along gravity of a point (x, y, z) in the bed frame.
+    const e = (x: number, y: number, z: number) => up.x * x + up.y * y + up.z * z;
+    // Horizontal (across gravity) length of a step (dx, dy, dz) in the bed frame.
+    const across = (dx: number, dy: number, dz: number) => { const a = up.x * dx + up.y * dy + up.z * dz; return Math.sqrt(Math.max(1e-6, dx * dx + dy * dy + dz * dz - a * a)); };
+    const xs = (ix: number) => -s.halfW + (ix + 0.5) * this.cx, zs = (iz: number) => s.zTail + (iz + 0.5) * this.cz;
+    let moved = false;
+    for (let pass = 0; pass < passes; pass++) {
+      D.fill(0);
+      const flow = (a: number, xa: number, za: number, b: number, xb: number, zb: number) => {
+        const ya = this.floorAt(za) + H[a], yb = this.floorAt(zb) + H[b];
+        let E = e(xa, ya, za) - e(xb, yb, zb);
+        const sgn = E > 0 ? 1 : -1;
+        E = Math.abs(E) - REPOSE * across(xb - xa, yb - ya, zb - za);
+        if (E <= 0) return;
+        const from = sgn > 0 ? a : b, to = sgn > 0 ? b : a;
+        const d = Math.min(H[from] * 0.25, (SLIDE * E) / (2 * c));
+        if (d <= 1e-6) return;
+        D[from] -= d; D[to] += d;
+      };
+      for (let iz = 0; iz < nz; iz++) for (let ix = 0; ix < nx; ix++) {
+        const a = iz * nx + ix;
+        if (ix + 1 < nx) flow(a, xs(ix), zs(iz), a + 1, xs(ix + 1), zs(iz));
+        if (iz + 1 < nz) flow(a, xs(ix), zs(iz), a + nx, xs(ix), zs(iz + 1));
+      }
+      // Outlets: over the tail lip, and over the side walls.
+      const out = (a: number, xa: number, za: number, xl: number, yl: number, zl: number, k: number) => {
+        const ya = this.floorAt(za) + H[a];
+        const E = e(xa, ya, za) - e(xl, yl, zl) - REPOSE * 0.5 * across(xl - xa, yl - ya, zl - za);
+        if (E <= 0) return;
+        const room = POUR_CAP - this.pour[k];
+        const d = Math.min(H[a] * 0.25 + D[a] * 0.25, (SLIDE * E) / c, room / area);
+        if (d <= 1e-6) return;
+        D[a] -= d; this.pour[k] += d * area;
+      };
+      for (let ix = 0; ix < nx; ix++) out(ix, xs(ix), zs(0), xs(ix), s.lipY, s.zTail, ix);
+      for (let iz = 0; iz < nz; iz++) {
+        out(iz * nx, xs(0), zs(iz), -s.halfW - s.wall, s.wallTop, zs(iz), nx + iz);
+        out(iz * nx + nx - 1, xs(nx - 1), zs(iz), s.halfW + s.wall, s.wallTop, zs(iz), nx + nz + iz);
+      }
+      for (let k = 0; k < H.length; k++) {
+        if (D[k] === 0) continue;
+        H[k] = Math.max(0, H[k] + D[k]);
+        moved = true;
+      }
+    }
+    if (moved) this.dirty = true;
+  }
+  private t = new THREE.Vector3(); private qi = new THREE.Quaternion();
+
+  /** Local point and outward direction of outlet k (for pouring grains). */
+  outlet(k: number, r: number, pos: THREE.Vector3, dir: THREE.Vector3) {
+    const s = this.spec, nx = this.nx, nz = this.nz;
+    if (k < nx) {
+      pos.set(-s.halfW + (k + r) * this.cx, s.lipY + 0.1, s.zTail - 0.12);
+      dir.set(0, 0, -1);
+    } else {
+      const left = k < nx + nz, iz = (k - nx) % nz;
+      pos.set((left ? -1 : 1) * (s.halfW + s.wall + 0.12), s.wallTop + 0.1, s.zTail + (iz + r) * this.cz);
+      dir.set(left ? -1 : 1, 0, 0);
+    }
+  }
+
+  /** Rebuild the heap's surface mesh if it changed. */
+  sync() {
+    if (!this.dirty) return;
+    this.dirty = false;
+    const s = this.spec, nx = this.nx, nz = this.nz, W = nx + 1;
+    const pos = this.geo.attributes.position as THREE.BufferAttribute;
+    let any = false;
+    for (let vz = 0; vz <= nz; vz++) for (let vx = 0; vx <= nx; vx++) {
+      let sum = 0, cnt = 0, mx = 0;
+      for (const [ix, iz] of [[vx - 1, vz - 1], [vx, vz - 1], [vx - 1, vz], [vx, vz]]) {
+        if (ix < 0 || iz < 0 || ix >= nx || iz >= nz) continue;
+        const d = this.h[iz * nx + ix]; sum += d; cnt++; mx = Math.max(mx, d);
+      }
+      const z = s.zTail + vz * this.cz, x = -s.halfW + vx * this.cx;
+      const d = sum / Math.max(1, cnt);
+      // Lumps: a little noise on the surface where there is earth to show it.
+      const lump = mx > 0.06 ? (Math.sin(x * 7.3 + z * 3.1) * Math.cos(z * 5.7 - x * 2.3)) * 0.03 : 0;
+      const y = mx > 0.015 ? this.floorAt(z) + d + lump : this.floorAt(z) - 0.06;
+      if (mx > 0.015) any = true;
+      pos.setXYZ(vz * W + vx, x, y, z);
+    }
+    pos.needsUpdate = true;
+    this.geo.computeVertexNormals();
+    this.mesh.visible = any;
+  }
+}
+
 export class GranularSim {
   readonly mesh: THREE.InstancedMesh;
   private n = 0;
@@ -418,6 +650,7 @@ export class GranularSim {
   private cell = new Int32Array(MAX * 3);
 
   private buckets: Bucket[] = [];
+  private beds: Bed[] = [];
   private qk = new THREE.Quaternion(); private pk = new THREE.Vector3(); private one = new THREE.Vector3(1, 1, 1);
   private t1 = new THREE.Vector3(); private t2 = new THREE.Vector3(); private t3 = new THREE.Vector3(); private t4 = new THREE.Vector3(); private t5 = new THREE.Vector3();
   private v2 = new THREE.Vector2();
@@ -441,12 +674,19 @@ export class GranularSim {
 
   get count() { return this.n; }
   /** All earth currently in grains, plus the part-grain carry (for conservation checks). */
-  get volume() { return this.n * GRAIN_VOL + this.carry; }
+  get volume() { return this.n * GRAIN_VOL + this.carry + this.beds.reduce((v, b) => v + b.volume, 0); }
 
   /** Register a machine's bucket (the object whose children are its steel). */
   attachBucket(obj: THREE.Object3D, opts: { open?: boolean } = {}): Bucket {
     const b = new Bucket(obj, this.buckets.length + 1, this, !!opts.open);
     this.buckets.push(b);
+    return b;
+  }
+
+  /** Register a tipping body's load space (see Bed). */
+  attachBed(obj: THREE.Object3D, spec: BedSpec): Bed {
+    const b = new Bed(obj, spec);
+    this.beds.push(b);
     return b;
   }
 
@@ -701,17 +941,18 @@ export class GranularSim {
 
   /** Advance one physics step. Every machine has already moved its bucket to its new pose. */
   step(dt: number) {
-    for (const bk of this.buckets) {
+    for (const bk of [...this.buckets, ...this.beds]) {
       bk.obj.updateWorldMatrix(true, false);
       bk.m1.copy(bk.obj.matrixWorld);
       bk.m1.decompose(bk.pos1, bk.q1, this.t1);
     }
+    const movers = [...this.buckets, ...this.beds];
     if (this.n > 0) {
       const h = dt / SUBSTEPS;
-      for (const bk of this.buckets) bk.mkPrev.copy(bk.m0);
+      for (const bk of movers) bk.mkPrev.copy(bk.m0);
       for (let s = 1; s <= SUBSTEPS; s++) {
         const f = s / SUBSTEPS;
-        for (const bk of this.buckets) {
+        for (const bk of movers) {
           this.pk.lerpVectors(bk.pos0, bk.pos1, f);
           this.qk.slerpQuaternions(bk.q0, bk.q1, f);
           bk.mk.compose(this.pk, this.qk, this.one);
@@ -719,11 +960,32 @@ export class GranularSim {
           bk.centre.copy(bk.localCentre).applyMatrix4(bk.mk);
         }
         this.substep(h);
-        for (const bk of this.buckets) bk.mkPrev.copy(bk.mk);
+        for (const bk of movers) bk.mkPrev.copy(bk.mk);
       }
       this.settle(dt);
     } else for (const bk of this.buckets) bk.load = 0;
-    for (const bk of this.buckets) { bk.m0.copy(bk.m1); bk.pos0.copy(bk.pos1); bk.q0.copy(bk.q1); }
+    for (const bed of this.beds) { bed.relax(2); this.pourBed(bed, dt); }
+    for (const bk of movers) { bk.m0.copy(bk.m1); bk.pos0.copy(bk.pos1); bk.q0.copy(bk.q1); }
+  }
+
+  /** Earth over a bed's lip or walls leaves it as grains, moving with the body plus a slide outwards. */
+  private pourBed(bed: Bed, dt: number) {
+    const pos = this.t1, dir = this.t2, prev = this.t3;
+    let budget = 24; // grains per step at most
+    for (let k = 0; k < bed.pour.length && budget > 0; k++) {
+      while (bed.pour[k] >= GRAIN_VOL && budget > 0 && this.n < MAX) {
+        bed.outlet(k, this.r(), pos, dir);
+        pos.y += this.r() * 0.08;
+        prev.copy(pos).applyMatrix4(bed.m0);
+        pos.applyMatrix4(bed.m1);
+        dir.transformDirection(bed.m1);
+        const i = this.add(pos.x, pos.y, pos.z,
+          (pos.x - prev.x) / dt + dir.x * 0.9, (pos.y - prev.y) / dt + dir.y * 0.9 - 0.3, (pos.z - prev.z) / dt + dir.z * 0.9);
+        bed.pour[k] -= GRAIN_VOL;
+        bed.poured += GRAIN_VOL;
+        budget--;
+      }
+    }
   }
 
   private substep(h: number) {
@@ -741,6 +1003,7 @@ export class GranularSim {
       this.solveContacts();
       this.shield.fill(0, 0, this.n);
       for (const bk of this.buckets) if (bk.ok) this.solveBucket(bk);
+      for (const bed of this.beds) this.solveBed(bed);
       this.solveGround();
     }
     const ih = 1 / h;
@@ -855,6 +1118,72 @@ export class GranularSim {
     }
   }
 
+  /**
+   * A bed: grains rest on the heap's surface (or the floor), and the side and front walls keep
+   * them in; grains outside are kept out of the walls. Friction against the moving body.
+   */
+  private solveBed(bed: Bed) {
+    const s = bed.spec, { x, p } = this, R = GRAIN_R;
+    const loc = this.t1, wPrev = this.t2, wNow = this.t3;
+    const c = bed.centre, r2 = bed.radius * bed.radius;
+    const outW = s.halfW + s.wall;
+    for (let i = 0; i < this.n; i++) {
+      const I = i * 3;
+      const ex = x[I] - c.x, ey = x[I + 1] - c.y, ez = x[I + 2] - c.z;
+      if (ex * ex + ey * ey + ez * ez > r2) continue;
+      loc.set(x[I], x[I + 1], x[I + 2]).applyMatrix4(bed.inv);
+      const ax = Math.abs(loc.x);
+      if (ax > outW + R || loc.z < s.zTail - R || loc.z > s.zFront + s.wall + R || loc.y < s.bottomY - R) continue;
+      let nx = 0, ny = 0, nz = 0, pen = 0;
+      const sgn = Math.sign(loc.x) || 1;
+      if (ax < s.halfW && loc.z > s.zTail && loc.z < s.zFront) {
+        // Inside the bed.
+        this.shield[i] = 1;
+        const floor = bed.floorAt(loc.z);
+        if (loc.y < floor && loc.y < (floor + s.bottomY) / 2) {
+          // Under the floor: out of the bottom.
+          pen = loc.y - (s.bottomY - R); loc.y = s.bottomY - R; ny = -1;
+        } else {
+          const surf = floor + bed.depthAt(loc.x, loc.z) + R;
+          if (loc.y < surf) { pen = surf - loc.y; loc.y = surf; ny = 1; }
+        }
+        if (loc.y < s.wallTop && ax > s.halfW - R) {
+          const d = ax - (s.halfW - R);
+          loc.x = sgn * (s.halfW - R);
+          if (d > pen) { pen = d; nx = -sgn; ny = 0; nz = 0; }
+        }
+        if (loc.y < s.frontTop && loc.z > s.zFront - R) {
+          const d = loc.z - (s.zFront - R);
+          loc.z = s.zFront - R;
+          if (d > pen) { pen = d; nx = 0; ny = 0; nz = -1; }
+        }
+      } else if (loc.y < s.wallTop && loc.y > s.bottomY - R && loc.z > s.zTail - R) {
+        // In or against a wall from outside: out to the nearest face.
+        if (ax >= s.halfW && ax < outW + R) {
+          const d = outW + R - ax;
+          loc.x = sgn * (outW + R); pen = d; nx = sgn;
+        } else if (loc.z >= s.zFront && loc.y < s.frontTop) {
+          const d = s.zFront + s.wall + R - loc.z;
+          loc.z = s.zFront + s.wall + R; pen = d; nz = 1;
+        }
+      }
+      if (pen <= 0) continue;
+      wNow.copy(loc).applyMatrix4(bed.mk);
+      wPrev.copy(loc).applyMatrix4(bed.mkPrev);
+      x[I] = wNow.x; x[I + 1] = wNow.y; x[I + 2] = wNow.z;
+      const nn = this.t4.set(nx, ny, nz).transformDirection(bed.mk);
+      let rx = (x[I] - p[I]) - (wNow.x - wPrev.x), ry = (x[I + 1] - p[I + 1]) - (wNow.y - wPrev.y), rz = (x[I + 2] - p[I + 2]) - (wNow.z - wPrev.z);
+      const rn = rx * nn.x + ry * nn.y + rz * nn.z;
+      // Earth does not bounce off the steel or the heap.
+      if (rn > 0) { p[I] += nn.x * rn; p[I + 1] += nn.y * rn; p[I + 2] += nn.z * rn; rx -= rn * nn.x; ry -= rn * nn.y; rz -= rn * nn.z; }
+      else { rx -= rn * nn.x; ry -= rn * nn.y; rz -= rn * nn.z; }
+      const rt = Math.hypot(rx, ry, rz);
+      if (rt < 1e-9) continue;
+      const k = rt < MU_S * pen ? 1 : Math.min(1, (MU_K * pen) / rt);
+      x[I] -= rx * k; x[I + 1] -= ry * k; x[I + 2] -= rz * k;
+    }
+  }
+
   /** The ground surface (heightfield), with friction. */
   private solveGround() {
     const { x, p } = this;
@@ -887,6 +1216,7 @@ export class GranularSim {
   private settle(dt: number) {
     const T = this.terrain;
     for (const bk of this.buckets) { bk.inv.copy(bk.m1).invert(); bk.steelFrame(); bk.load = 0; bk.dragged = 0; bk.centre.copy(bk.localCentre).applyMatrix4(bk.m1); }
+    for (const bed of this.beds) { bed.inv.copy(bed.m1).invert(); bed.centre.copy(bed.localCentre).applyMatrix4(bed.m1); }
     for (let i = this.n - 1; i >= 0; i--) {
       const I = i * 3;
       this.age[i] += dt;
@@ -908,6 +1238,7 @@ export class GranularSim {
         }
         if (ax < S.halfW + PLATE + 0.3 && loc.y > S.y0 - 0.3 && loc.y < S.y1 + 0.3 && loc.z > S.z0 - 0.3 && loc.z < S.z1 + 0.3) near = true;
       }
+      if (!this.inB[i] && this.beds.length && this.intoBed(i, dt)) continue;
       const vx = this.v[I], vy = this.v[I + 1], vz = this.v[I + 2];
       const speed = Math.hypot(vx, vy, vz);
       this.still[i] = speed < 0.25 ? this.still[i] + dt : 0;
@@ -921,6 +1252,32 @@ export class GranularSim {
         this.bake(i);
       }
     }
+  }
+
+  /** A grain at rest on a bed's heap (moving with the body) joins the heap. Returns true if it did. */
+  private intoBed(i: number, dt: number): boolean {
+    const I = i * 3, loc = this.t1, prev = this.t2;
+    for (const bed of this.beds) {
+      const s = bed.spec;
+      const ex = this.x[I] - bed.centre.x, ey = this.x[I + 1] - bed.centre.y, ez = this.x[I + 2] - bed.centre.z;
+      if (ex * ex + ey * ey + ez * ez > bed.radius * bed.radius) continue;
+      loc.set(this.x[I], this.x[I + 1], this.x[I + 2]).applyMatrix4(bed.inv);
+      if (Math.abs(loc.x) >= s.halfW || loc.z <= s.zTail || loc.z >= s.zFront) continue;
+      const floor = bed.floorAt(loc.z);
+      if (loc.y < (floor + s.bottomY) / 2) continue;
+      const surf = floor + bed.depthAt(loc.x, loc.z) + GRAIN_R;
+      if (loc.y > surf + 0.08) { this.still[i] = 0; return true; }
+      // Speed relative to the body under it.
+      prev.copy(loc).applyMatrix4(bed.m0);
+      const vx = this.v[I] - (this.x[I] - prev.x) / dt, vy = this.v[I + 1] - (this.x[I + 1] - prev.y) / dt, vz = this.v[I + 2] - (this.x[I + 2] - prev.z) / dt;
+      this.still[i] = Math.hypot(vx, vy, vz) < 0.35 ? this.still[i] + dt : 0;
+      if (this.still[i] > 0.15) {
+        bed.deposit(loc.x, loc.z, GRAIN_VOL);
+        this.removeAt(i);
+      }
+      return true;
+    }
+    return false;
   }
 
   /** Merge grain i into the ground where it lies (exact volume) and free it. */
@@ -968,6 +1325,7 @@ export class GranularSim {
     }
     this.mesh.count = this.n;
     this.mesh.instanceMatrix.needsUpdate = true;
+    for (const bed of this.beds) bed.sync();
     if (colours && this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
   }
 }

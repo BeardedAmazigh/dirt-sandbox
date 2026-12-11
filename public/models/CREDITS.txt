@@ -20,3 +20,11 @@ grader.glb
   Changes: textures baked into blurred, brightened vertex colours (brand markings and model
   numbers removed), small parts and tool hoses dropped, mesh simplified, regrouped into parts
   and rigged for animation, rescaled.
+
+truck.glb
+  Derived from "Kraz 250 dump truck" by Randonavt (https://sketchfab.com/Randonavt)
+  Source: https://sketchfab.com/3d-models/kraz-250-dump-truck-eaa14e4b77e544dcb10b6db2f378dabe
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: textures baked into blurred vertex colours (brand markings removed), number plates,
+  stickers and small cab-interior parts dropped, mesh simplified, regrouped into parts and
+  rigged for animation.

@@ -2,7 +2,7 @@
 
 A browser earthmoving and farming sandbox: heavy machines, dirt that behaves like a material, and a world that remembers every change.
 
-Status: **Phase 0, feel prototype.** A 384 × 384 m valley, all of it diggable, and three machines, an excavator, a wheel loader and a motor grader, that dig, carry, spread and dump real material.
+Status: **Phase 0, feel prototype.** A 384 × 384 m valley, all of it diggable, and four machines, an excavator, a wheel loader, a motor grader and a dump truck, that dig, carry, spread and dump real material.
 
 Research and full technical plan: [`docs/research.md`](docs/research.md)
 
@@ -17,7 +17,7 @@ Open the printed URL (default http://localhost:5173). `npm run build` produces a
 
 ## Controls
 
-**V** or **Tab** switches between the excavator, the wheel loader and the motor grader (gamepad: Back/View button). The machine you leave parks with its brakes on.
+**V** or **Tab** switches between the excavator, the wheel loader, the motor grader and the dump truck (gamepad: Back/View button). The machine you leave parks with its brakes on.
 
 Excavator:
 
@@ -60,6 +60,16 @@ Motor grader:
 | T / G | front push blade up / down (gamepad: D-pad up / down) |
 | B / N | ripper up / down (gamepad: D-pad left / right) |
 
+Dump truck:
+
+| Key | Action |
+|---|---|
+| W / S | drive forward / reverse (about 58 km/h top speed); against the motion, brake |
+| A / D | steer (front wheels; less lock at speed) |
+| I / K | tip the body up / lower it |
+
+Park it next to the excavator or the loader and drop earth into the body; drive to where it is wanted and tip it out. Pull forward while it pours to spread the load.
+
 ## What's in the prototype
 
 - **Map** (`src/mapgen.ts`): a 384 m valley ringed by mountains: rolling meadows, a rocky massif and a ridge, a quarry cliff by the start, and a river that runs down the valley at a steadily falling level. The river is shallow with shelving shores, so the excavator can ford it. Soil is deep in the meadows and thin on steep or high ground, where bare rock shows. Beyond the playable square a far-terrain ring of peaks (with snow) closes the horizon.
@@ -72,6 +82,7 @@ Motor grader:
 - **Rocks and boulders** (`src/scenery.ts`): about 190 loose boulders (quarry rubble, scree, river stones) that roll and can be shoved with the bucket, plus bedded rock outcrops that can't be moved.
 - **Wheel loader** (`src/loader.ts`, `src/loaderModel.ts`): a 19 t articulated loader. One rigid body carries the rear frame; the front frame, its tyres and the lift arm swing about the centre hinge. Each tyre is a spring-damper ray contact; the rear axle oscillates, so its two tyres share their load. Each wheel has its own hydrostatic drive, with speeds set by the turning circle, and the same soil shear grip as the excavator's tracks. The Z-bar linkage (lift arm, bellcrank, tilt link and rams) is solved from its real pin positions each frame. The bucket uses the same grain simulation as the excavator's: drive it into a pile and it fills, curl and lift to carry, dump to tip. Pressing the bucket into firm ground lifts the front axle; the tipping moment of the arm is capped, so the loader never flips forward.
 - **Motor grader** (`src/grader.ts`, `src/graderModel.ts`): a 16 t grader with a 3.5 m moldboard, a front push blade and a rear ripper. Six ray-contact tyres: the front axle oscillates and each side's tandem rocks on its pivot, so each pair shares its load. The four tandem wheels drive; the front wheels roll free and steer with Ackermann geometry. The moldboard hangs from a drawbar on a ball joint: the lift cylinders pitch it (blade up and down) and roll it (bank), the circle turns it and it side-shifts; the cylinders telescope to follow. The moldboard and the push blade cut and shove earth with the same grain simulation as the buckets, but open-ended: with the blade angled, the earth rolls off its trailing end into a windrow. The earth pushes back on the blade's face, so an angled blade also pulls the machine sideways (side draft), and a heap shoved ahead of a blade drags on the machine. The ripper's shanks turn native soil into loose soil to their depth (it then blades off far more easily) and drag in proportion to their depth; rock stops them.
+- **Dump truck** (`src/truck.ts`, `src/truckModel.ts`): a 6×4 truck, 11.7 t empty, carrying up to ~13 m³ (over 20 t) of earth. Six ray-contact wheels on springs that settle ~4 cm empty and ~10 cm loaded, damped so a bump is gone in one swing; each side's rear tandem rocks on its pivot and the front pair shares most of its load through the frame's twist. The four tandem wheels are driven through a gearbox the engine's power limits (170 kW), so a loaded truck pulls away slowly; all six brake. Earth dropped into the body settles into a heap (`Bed` in `src/granular.ts`), so a full load costs no more to simulate than an empty truck. The heap's weight sits on the frame where the heap is, so a loaded truck is heavy to start, stop and turn. The heap keeps to its angle of repose with gravity as it points in the body's frame: tip the body and the load slides back and pours over the tail as grains, which pile up behind the truck. A load heaped too high spills off the back or over the sides by itself. The body is lifted by a two-stage ram that telescopes to follow.
 - **Look** (`src/render.ts`, `src/scenery.ts`): ink-outline post-process on trees, rocks and machines; faceted pines; instanced grass that disappears where the ground is disturbed; chunky clods on dirt; procedural ground detail and concavity shading.
 
 Stack: TypeScript, Vite, three.js (WebGL2), Rapier (WASM).
@@ -87,7 +98,9 @@ src/
   loaderModel.ts  loads and rigs the wheel loader model
   grader.ts     motor grader: tyres, steering, moldboard, push blade, ripper
   graderModel.ts  loads and rigs the motor grader model
-  granular.ts   soil grains (PBD, up to 1800), buckets and blades as colliders, digging
+  truck.ts      dump truck: tyres, steering, drive and brakes, tipping body
+  truckModel.ts  loads and rigs the dump truck model
+  granular.ts   soil grains (PBD, up to 1800), buckets and blades as colliders, digging, truck beds
   dirt.ts       static clods on disturbed ground
   mapgen.ts     landform: mountains, river, quarry, soil depth
   trees.ts      forest: instanced trees, colliders, felling
@@ -99,6 +112,7 @@ src/
   groups.ts     physics collision groups
 tools/prep-loader.mjs  converts the source loader model into public/models/loader.glb
 tools/prep-grader.mjs  converts the source grader model into public/models/grader.glb
+tools/prep-truck.mjs  converts the source truck model into public/models/truck.glb
 docs/research.md  research and technical plan
 ```
 
@@ -118,10 +132,14 @@ docs/research.md  research and technical plan
   by [Stanz](https://sketchfab.com/arxwizard) on Sketchfab, licensed **CC BY 4.0** (credit required).
   `tools/prep-grader.mjs` bakes its textures into blurred vertex colours (no brand markings or model numbers remain),
   simplifies it to about 64k triangles, and splits it into rigged parts.
+- Dump truck model: derived from ["Kraz 250 dump truck"](https://sketchfab.com/3d-models/kraz-250-dump-truck-eaa14e4b77e544dcb10b6db2f378dabe)
+  by [Randonavt](https://sketchfab.com/Randonavt) on Sketchfab, licensed **CC BY 4.0** (credit required).
+  `tools/prep-truck.mjs` bakes its textures into blurred vertex colours and drops the number plates and
+  stickers (no brand markings remain), simplifies it to about 58k triangles, and splits it into rigged parts.
 
 ## Next up (see roadmap in docs)
 
 1. Physics in a Web Worker; WebGPU compute for terrain relaxation.
-2. Dump truck (load mass carried in the bed).
+2. Trucks: tailgate, and loading guidance (where to park for the excavator).
 3. Moisture, rain and water flow (the river is still a fixed surface).
 4. Farming layer on the same soil grids.

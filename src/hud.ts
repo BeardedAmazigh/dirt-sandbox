@@ -26,6 +26,10 @@ const HELP: Record<string, string> = {
           <kbd>Q</kbd><kbd>E</kbd><span>side-shift blade left / right</span>
           <kbd>T</kbd><kbd>G</kbd><span>front blade up / down</span>
           <kbd>B</kbd><kbd>N</kbd><span>ripper up / down</span>`,
+  'DUMP TRUCK': `
+          <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse (brake)</span>
+          <kbd>A</kbd><kbd>D</kbd><span>steer</span>
+          <kbd>I</kbd><kbd>K</kbd><span>tip body up / lower</span>`,
 };
 
 /** HTML overlay: machine panel, stats and key help. */
@@ -56,7 +60,7 @@ export class Hud {
         <div class="hint"><kbd>H</kbd> controls</div>
       </div>
       <div class="stats" data-k="stats"></div>
-      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0</div>
+      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck” by Randonavt, CC BY 4.0</div>
       <div class="panel help" data-k="help">
         <div class="title">CONTROLS</div>
         <div class="grid" data-k="keys"></div>
