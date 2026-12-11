@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { BucketFill } from './bucketFill';
+import { BucketSim, SOIL_VOL } from './bucketSim';
 import { Terrain } from './terrain';
 import { DirtParticles } from './dirt';
 import { LAYER_OUTLINE } from './render';
@@ -37,7 +37,6 @@ const TRACK_LEN = 4.2;
 const RIDE_HEIGHT = 0.6;
 const RAY_LEN = 0.95;
 const BUCKET_CAPACITY = 0.9; // m³
-const PARTICLE_VOLUME = 0.003; // m³ per dirt particle (a ~15 cm clump of soil)
 
 export class Excavator {
   readonly root = new THREE.Group();
@@ -49,7 +48,8 @@ export class Excavator {
   private boom: THREE.Group = new THREE.Group();
   private stick: THREE.Group = new THREE.Group();
   private bucket: THREE.Group = new THREE.Group();
-  private fill: BucketFill;
+  /** The soil in the bucket, simulated as particles. */
+  readonly sim: BucketSim;
   private rams: Ram[] = [];
   private cleats: THREE.InstancedMesh | null = null;
   private rig: ExcavatorRig | null;
@@ -78,7 +78,6 @@ export class Excavator {
   private beltHold = [0, 0];
   /** Mean slip ratio per track over the last step (0 = rolling, 1 = spinning in place). */
   readonly slip = [0, 0];
-  private prevMouth = new THREE.Vector3();
   private prevTip = new THREE.Vector3(); // root-local
   /**
    * Track ground contacts (one per roller / idler / sprocket). jl/jt: soil shear displacement (m)
@@ -143,7 +142,7 @@ export class Excavator {
 
     if (rig) this.root.add(rig.model);
     else this.cleats = this.buildMeshes();
-    this.fill = new BucketFill(this.bucket, this.openingLocal, this.tipLocal);
+    this.sim = new BucketSim(scene, this.bucket, this.tipLocal, this.openingLocal);
     this.root.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) {
         o.castShadow = true; o.receiveShadow = true; o.layers.enable(LAYER_OUTLINE);
@@ -152,7 +151,6 @@ export class Excavator {
     scene.add(this.root);
     this.syncVisual();
     this.bucket.updateWorldMatrix(true, true);
-    this.mouthWorld(this.prevMouth);
     this.root.worldToLocal(this.tipWorld(this.prevTip));
   }
 
@@ -331,7 +329,6 @@ export class Excavator {
       this.root.updateMatrixWorld(true);
       // The snap-back is not bucket motion: don't let next step read it as pressing down.
       this.root.worldToLocal(this.tipWorld(this.prevTip));
-      this.mouthWorld(this.prevMouth);
     }
 
     // Move the kinematic bucket collider.
@@ -339,6 +336,11 @@ export class Excavator {
     this.bucket.getWorldQuaternion(this.q);
     this.bucketBody.setNextKinematicTranslation(this.v3);
     this.bucketBody.setNextKinematicRotation(this.q);
+
+    // The soil in the bucket: gravity, grain contacts and friction against the moving steel.
+    // Whatever leaves the bucket becomes a free clod in the world.
+    this.sim.step(dt, (pos, vel) => this.dirt.spawn(pos, vel, SOIL_VOL));
+    this.load = this.sim.volume;
   }
 
   private driveJoint(j: Joint, cmd: number, dt: number, factor: number) {
@@ -559,7 +561,8 @@ export class Excavator {
       const cut = this.terrain.cut(tip.x - fwd.x * 0.3, tip.z - fwd.z * 0.3, fwd.x, fwd.z,
         this.bucketW / 2, 0.45, floor, swept);
       if (cut > 0) {
-        const take = scooping ? Math.min(room, cut) : 0;
+        // Into the bucket, as far as there is space in it.
+        const take = scooping ? this.sim.add(Math.min(Math.max(room, 0), cut), dt) : 0;
         this.load += take;
         this.moved += take;
         this.cutting = true;
@@ -589,36 +592,6 @@ export class Excavator {
     }
     this.prevPen = Math.max(pen, 0);
 
-    // Retention: how much the bucket can hold at its current tilt. Upright it holds the
-    // full load; tilted, only the part that no longer fits pours out over the lip.
-    const mouthN = opening;
-    const openUp = mouthN.y; // 1 = opening straight up
-    const mouth = this.mouthWorld(new THREE.Vector3());
-    const mouthVel = mouth.clone().sub(this.prevMouth).divideScalar(Math.max(dt, 1e-4));
-    this.prevMouth.copy(mouth);
-    const buried = this.mouthWorld(this.v3b).y < this.terrain.heightAt(this.v3b.x, this.v3b.z);
-    const holdable = BUCKET_CAPACITY * THREE.MathUtils.smoothstep(openUp, -0.55, 0.35);
-    const excess = this.load - holdable;
-    if (excess > 1e-4 && !buried) {
-      const rate = 0.4 + 3.0 * THREE.MathUtils.clamp(excess / BUCKET_CAPACITY, 0, 1); // trickle → pour
-      const dv = Math.min(excess, rate * dt);
-      this.load -= dv;
-      this.spillBuf += dv;
-      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(bq);
-      while (this.spillBuf >= PARTICLE_VOLUME) {
-        this.spillBuf -= PARTICLE_VOLUME;
-        const p = mouth.clone()
-          .addScaledVector(right, (Math.random() - 0.5) * (this.bucketW - 0.3))
-          .addScaledVector(mouthN, 0.12 + Math.random() * 0.2);
-        const v = mouthVel.clone().multiplyScalar(0.8).addScaledVector(mouthN, 0.6);
-        this.dirt.spawn(p, v, PARTICLE_VOLUME);
-      }
-    }
-    if (this.load <= 1e-4 && this.spillBuf > 0) {
-      // Return the sub-particle remainder to the ground so volume is conserved.
-      this.terrain.deposit(mouth.x, mouth.z, this.spillBuf);
-      this.spillBuf = 0;
-    }
     return stall;
   }
 
@@ -632,11 +605,11 @@ export class Excavator {
     this.boom.rotation.x = -(this.boomJ.angle - this.rest.boom);
     this.stick.rotation.x = -(this.stickJ.angle - this.rest.stick);
     this.bucket.rotation.x = -(this.bucketJ.angle - this.rest.bucket);
-    this.fill.set(this.load / BUCKET_CAPACITY);
   }
 
   /** Per-frame visual extras (rams, cleats). */
   updateVisual() {
+    this.sim.sync();
     this.syncVisual();
     this.root.updateMatrixWorld(true);
     if (this.rig) { this.rig.update(); this.rig.tracks.update(this.beltTravel[0], this.beltTravel[1]); return; }
@@ -665,6 +638,8 @@ export class Excavator {
   }
 
   get bucketCapacity() { return BUCKET_CAPACITY; }
+  /** Debug/tests: fill the bucket with a settled load of soil taken from nowhere. */
+  debugFill(volume: number) { this.sim.prefill(volume); this.load = this.sim.volume; }
   /** Belt speeds (m/s), left and right. */
   get beltSpeeds() { return this.belt; }
   /** Shoe pitch (m), for the clank rate. */
