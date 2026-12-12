@@ -7,6 +7,7 @@ import type { Vegetation } from './vegetation';
 import { LAYER_OUTLINE } from './render';
 import { fbm, rng, hash2 } from './noise';
 import { GROUPS_EXTRA } from './groups';
+import { waterShader, waterUniforms } from './watershade';
 
 // ---------------------------------------------------------------- sky & light
 
@@ -115,10 +116,9 @@ export function createFarTerrain(scene: THREE.Scene) {
 
 /** The river: a ribbon at the water level, with slow streaks drifting downstream and foam at the banks. */
 export class River {
-  private time = { value: 0 };
   constructor(scene: THREE.Scene) {
     const pts = riverPath(-1150, 1150, 2);
-    const pos: number[] = [], edge: number[] = [], along: number[] = [], idx: number[] = [];
+    const pos: number[] = [], edge: number[] = [], along: number[] = [], flow: number[] = [], idx: number[] = [];
     let dist = 0;
     pts.forEach((p, i) => {
       if (i > 0) dist += Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z);
@@ -126,45 +126,45 @@ export class River {
       const nx = -p.dz, nz = p.dx; // across the stream
       pos.push(p.x + nx * w, p.level, p.z + nz * w, p.x - nx * w, p.level, p.z - nz * w);
       edge.push(-1, 1); along.push(dist, dist);
+      const l = Math.hypot(p.dx, p.dz) || 1;
+      flow.push(p.dx / l, p.dz / l, p.dx / l, p.dz / l);
       if (i > 0) { const a = (i - 1) * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
     });
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('edge', new THREE.Float32BufferAttribute(edge, 1));
     geo.setAttribute('along', new THREE.Float32BufferAttribute(along, 1));
+    geo.setAttribute('flow', new THREE.Float32BufferAttribute(flow, 2));
     geo.setIndex(idx);
     geo.computeVertexNormals();
     // Wound so its face points up.
     const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
     if (nrm.getY(0) < 0) { geo.setIndex(idx.map((_, k) => idx[k - (k % 3) + [0, 2, 1][k % 3]])); geo.computeVertexNormals(); }
     const mat = new THREE.MeshStandardMaterial({ color: '#3f93b8', roughness: 0.18, metalness: 0, transparent: true, opacity: 0.8 });
-    const time = this.time;
-    mat.onBeforeCompile = (sh) => {
-      sh.uniforms.uTime = time;
-      sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float edge; attribute float along; varying float vEdge; varying float vAlong; varying vec3 vWp;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvEdge = edge; vAlong = along; vWp = (modelMatrix * vec4(position, 1.0)).xyz;');
-      sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', `#include <common>
-          uniform float uTime; varying float vEdge; varying float vAlong; varying vec3 vWp;
-          float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-          float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-            return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }`)
-        .replace('#include <color_fragment>', `#include <color_fragment>
-          float e = abs(vEdge);
-          vec2 q = vec2(vAlong * 0.35 - uTime * 0.9, vEdge * 3.0);
-          float streak = step(0.72, vn(q * vec2(0.6, 2.2)) * 0.7 + vn(vWp.xz * 0.9 + uTime * 0.3) * 0.3);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.85, 0.93), streak * 0.45);
-          float foam = smoothstep(0.62, 0.8, e + (vn(vWp.xz * 2.0 + vec2(uTime * 0.6, 0.0)) - 0.5) * 0.12);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.97, 0.98), foam * 0.75);
-          diffuseColor.a = mix(diffuseColor.a, 0.95, foam);`);
-    };
+    mat.onBeforeCompile = (sh) => waterShader(sh,
+      'attribute float edge; attribute float along; attribute vec2 flow; varying float vEdge; varying float vAlong; varying vec2 vFlow;',
+      'vEdge = edge; vAlong = along; vFlow = flow;',
+      'varying float vEdge; varying float vAlong; varying vec2 vFlow;',
+      `float e = abs(vEdge);
+       // The current: about 1 m/s mid-stream, slack at the banks.
+       wVel = normalize(vFlow) * 1.0 * (1.0 - e * e);
+       vec2 q = vec2(vAlong * 0.35 - uTime * 0.9, vEdge * 3.0);
+       float streak = step(0.72, vn(q * vec2(0.6, 2.2)) * 0.7 + vn(vWp.xz * 0.9 + uTime * 0.3) * 0.3);
+       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.85, 0.93), streak * 0.4);
+       float foam = smoothstep(0.62, 0.8, e + (vn(vWp.xz * 2.0 + vec2(uTime * 0.6, 0.0)) - 0.5) * 0.12);
+       // Flecks of foam riding the current.
+       vec2 fq = vec2(vAlong - uTime * 1.0 * (1.0 - e * e), vEdge * 9.0);
+       float fleck = step(0.86, vn(fq * vec2(1.6, 1.0))) * step(0.5, vn(fq * vec2(4.0, 3.0) + 9.0)) * (1.0 - e);
+       foam = max(foam * 0.75, fleck * 0.6);
+       wFoam = foam;
+       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.97, 0.98), foam);
+       diffuseColor.a = mix(diffuseColor.a, 0.95, foam);`);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     mesh.renderOrder = 1;
     scene.add(mesh);
   }
-  update(dt: number) { this.time.value += dt; }
+  update(dt: number) { waterUniforms.uTime.value += dt; }
 }
 
 // ---------------------------------------------------------------- grass
