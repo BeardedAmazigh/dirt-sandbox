@@ -1014,10 +1014,10 @@ const SUSP_K = 160000;
 const SUSP_C = 22000;
 /** Hydraulic travel drive (per track) for a ~22 t machine: 4.5 km/h top speed, ~100 kN drawbar each side. */
 const TRAVEL = {
-  maxSpeed: 1.25, turnSpeed: 0.6, ramp: 0.6,
+  maxSpeed: 1.5, turnSpeed: 0.72, ramp: 0.72,
   motorForce: 100000, brakeForce: 220000, stiffness: 600000, hold: 400000, beltMass: 1800,
   internal: 0.035, lateral: 0.8,
-  power: 55000, // W per track
+  power: 66000, // W per track
 };
 /** Angles (deg from straight down) of the contacts round the front of the idler and back of the sprocket. */
 const ARC_CONTACTS = [35, 60, 82];

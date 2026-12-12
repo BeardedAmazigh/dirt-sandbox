@@ -21,7 +21,7 @@ import type { LegRig, LegName } from './walkerModel';
 /** Height of the body's origin over the ground under the feet when standing (m). */
 const STAND = 2.75;
 /** Top walking speed (m/s), turning rate (rad/s), how fast the command ramps (m/s², rad/s²). */
-const WALK = { speed: 0.32, turn: 0.15, accel: 0.25, turnAccel: 0.2 };
+const WALK = { speed: 0.384, turn: 0.18, accel: 0.3, turnAccel: 0.24 };
 /** How far each foot travels under the body in one stroke (m), and step height (m). */
 const STROKE = 1.0;
 const STEP_HIGH = 0.45;

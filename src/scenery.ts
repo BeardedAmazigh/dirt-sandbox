@@ -442,8 +442,14 @@ export function rockGeometry(seed: number, radius: number, detail = 0) {
 
 const ROCK_VARIANTS = 8;
 
-/** Shared low-poly rock shapes (unit radius) and their hull points. */
-function rockShapes() {
+/**
+ * Shared rock shapes (about unit size): the stylised rock models recoloured by tools/prep-rocks.mjs,
+ * or, if they did not load, faceted procedural ones.
+ */
+function rockShapes(pack?: Vegetation | null) {
+  const loaded: THREE.BufferGeometry[] = [];
+  for (let v = 0; pack?.geo.has(`rock${v}`); v++) loaded.push(pack.geo.get(`rock${v}`)!);
+  if (loaded.length) return loaded;
   const geos: THREE.BufferGeometry[] = [];
   for (let v = 0; v < ROCK_VARIANTS; v++) {
     const g = rockGeometry(300 + v * 13, 1, v % 3 === 0 ? 1 : 0);
@@ -463,11 +469,24 @@ function rockShapes() {
   return geos;
 }
 
+/** The shape's distinct corner points, scaled, for its convex hull collider. */
 function scaledHull(g: THREE.BufferGeometry, s: number) {
   const src = g.getAttribute('position').array as Float32Array;
-  const out = new Float32Array(src.length);
-  for (let i = 0; i < src.length; i++) out[i] = src[i] * s;
-  return out;
+  const seen = new Set<string>(), out: number[] = [];
+  for (let i = 0; i < src.length; i += 3) {
+    const key = `${src[i].toFixed(3)},${src[i + 1].toFixed(3)},${src[i + 2].toFixed(3)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(src[i] * s, src[i + 1] * s, src[i + 2] * s);
+  }
+  return new Float32Array(out);
+}
+
+/** Largest half-extent of a shape (how far it reaches from its centre, whichever way up it lands). */
+function reach(g: THREE.BufferGeometry) {
+  g.computeBoundingBox();
+  const b = g.boundingBox!;
+  return Math.max(-b.min.x, b.max.x, -b.min.y, b.max.y, -b.min.z, b.max.z);
 }
 
 const ROCK_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
@@ -481,13 +500,13 @@ export class Boulders {
   private p = new THREE.Vector3();
   private sc = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene, world: RAPIER.World, terrain: Terrain) {
+  constructor(scene: THREE.Scene, world: RAPIER.World, terrain: Terrain, pack?: Vegetation | null) {
     const r = rng(5);
-    const geos = rockShapes();
+    const geos = rockShapes(pack), NV = geos.length, far = geos.map(reach);
     const spots: { x: number; z: number; size: number; v: number }[] = [];
     // A rubble pile at the foot of the quarry face, plus a few meadow erratics (as before).
-    for (let i = 0; i < 26; i++) spots.push({ x: -6 + (r() * 2 - 1) * 14, z: -30 + r() * 5, size: 0.35 + r() * 0.6, v: i % ROCK_VARIANTS });
-    for (let i = 0; i < 6; i++) spots.push({ x: 10 + (r() * 2 - 1) * 20, z: 14 + (r() * 2 - 1) * 14, size: 0.5 + r() * 0.5, v: (i + 3) % ROCK_VARIANTS });
+    for (let i = 0; i < 26; i++) spots.push({ x: -6 + (r() * 2 - 1) * 14, z: -30 + r() * 5, size: 0.35 + r() * 0.6, v: i % NV });
+    for (let i = 0; i < 6; i++) spots.push({ x: 10 + (r() * 2 - 1) * 20, z: 14 + (r() * 2 - 1) * 14, size: 0.5 + r() * 0.5, v: (i + 3) % NV });
     // Scree at the foot of slopes and outcrops, and stones along the river.
     for (let k = 0; k < 6000 && spots.length < 190; k++) {
       const x = (r() * 2 - 1) * (MAP_HALF - 12), z = (r() * 2 - 1) * (MAP_HALF - 12);
@@ -501,11 +520,11 @@ export class Boulders {
       const p = rocky ? 0.35 : rv > 0 && rv < 6 ? 0.25 : 0.01;
       if (r() > p) continue;
       const n = 1 + Math.floor(r() * 3);
-      for (let c = 0; c < n; c++) spots.push({ x: x + (r() - 0.5) * 3, z: z + (r() - 0.5) * 3, size: 0.3 + r() * r() * 1.1, v: Math.floor(r() * ROCK_VARIANTS) });
+      for (let c = 0; c < n; c++) spots.push({ x: x + (r() - 0.5) * 3, z: z + (r() - 0.5) * 3, size: 0.3 + r() * r() * 1.1, v: Math.floor(r() * NV) });
     }
-    const perVar = new Array(ROCK_VARIANTS).fill(0);
+    const perVar = new Array(NV).fill(0);
     for (const sp of spots) {
-      const y = terrain.heightAt(sp.x, sp.z) + sp.size * 0.75;
+      const y = terrain.heightAt(sp.x, sp.z) + sp.size * Math.max(0.75, far[sp.v] * 0.8);
       const body = world.createRigidBody(
         RAPIER.RigidBodyDesc.dynamic().setTranslation(sp.x, y, sp.z).setLinearDamping(0.1).setAngularDamping(0.4)
           .setRotation(this.q.setFromEuler(new THREE.Euler(r() * 3, r() * 3, r() * 3)).clone()),
@@ -516,7 +535,7 @@ export class Boulders {
       );
       this.items.push({ body, variant: sp.v, slot: perVar[sp.v]++, size: sp.size });
     }
-    for (let v = 0; v < ROCK_VARIANTS; v++) {
+    for (let v = 0; v < NV; v++) {
       const im = new THREE.InstancedMesh(geos[v], ROCK_MAT, Math.max(1, perVar[v]));
       im.count = perVar[v];
       im.castShadow = im.receiveShadow = true;
@@ -543,9 +562,9 @@ export class Boulders {
 
 /** Big rocks bedded in the ground: fixed, too heavy for the machine to move. */
 export class Rocks {
-  constructor(scene: THREE.Scene, world: RAPIER.World, terrain: Terrain) {
+  constructor(scene: THREE.Scene, world: RAPIER.World, terrain: Terrain, pack?: Vegetation | null) {
     const r = rng(11);
-    const geos = rockShapes();
+    const geos = rockShapes(pack);
     const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     const mats: THREE.Matrix4[][] = geos.map(() => []);
     let placed = 0;
@@ -559,7 +578,7 @@ export class Rocks {
       if (sl > 0.55) continue; // would hang off a cliff
       const rocky = terrain.rockAt(x, z) > y - 1.0;
       if (r() > (rocky ? 0.5 : 0.03)) continue;
-      const size = 1.4 + r() * r() * 3.5, v = Math.floor(r() * ROCK_VARIANTS);
+      const size = 1.4 + r() * r() * 3.5, v = Math.floor(r() * geos.length);
       const q = new THREE.Quaternion().setFromEuler(new THREE.Euler((r() - 0.5) * 0.5, r() * 6.28, (r() - 0.5) * 0.5));
       const pos = new THREE.Vector3(x, y - size * (0.3 + sl * 0.4), z);
       world.createCollider(

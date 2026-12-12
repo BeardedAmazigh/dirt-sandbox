@@ -17,7 +17,8 @@ export interface Vegetation {
   dims: Partial<Record<Species, Dims>>;
 }
 
-export async function loadVegetation(url: string): Promise<Vegetation> {
+/** Loads a pack of flat-coloured models (vegetation.glb, rocks.glb): geometry by node name, plus any measured sizes. */
+export async function loadModelPack(url: string): Promise<Vegetation> {
   const gltf = await new GLTFLoader().loadAsync(url);
   const geo = new Map<string, THREE.BufferGeometry>();
   gltf.scene.updateMatrixWorld(true);

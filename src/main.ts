@@ -4,7 +4,7 @@ import { Renderer } from './render';
 import { Terrain, HALF } from './terrain';
 import { createSky, createLights, createFarTerrain, Grass, Boulders, Bushes, Rocks, River } from './scenery';
 import { Forest } from './trees';
-import { loadVegetation, type Vegetation } from './vegetation';
+import { loadModelPack, type Vegetation } from './vegetation';
 import { Props } from './props';
 import { Clods } from './dirt';
 import { GranularSim } from './granular';
@@ -66,7 +66,7 @@ async function main() {
   const river = new River(scene);
   let veg: Vegetation | null = null;
   try {
-    veg = await loadVegetation(import.meta.env.VITE_VEGETATION_URL || `${import.meta.env.BASE_URL}models/vegetation.glb`);
+    veg = await loadModelPack(import.meta.env.VITE_VEGETATION_URL || `${import.meta.env.BASE_URL}models/vegetation.glb`);
   } catch (e) {
     console.warn('vegetation models failed to load; using the built-in shapes', e);
   }
@@ -75,8 +75,14 @@ async function main() {
   const bushes = new Bushes(scene, terrain, veg);
   const clods = new Clods(scene, terrain);
   const grains = new GranularSim(scene, terrain, clods);
-  const boulders = new Boulders(scene, world, terrain);
-  new Rocks(scene, world, terrain);
+  let rockPack: Vegetation | null = null;
+  try {
+    rockPack = await loadModelPack(import.meta.env.VITE_ROCKS_URL || `${import.meta.env.BASE_URL}models/rocks.glb`);
+  } catch (e) {
+    console.warn('rock models failed to load; using the built-in shapes', e);
+  }
+  const boulders = new Boulders(scene, world, terrain, rockPack);
+  new Rocks(scene, world, terrain, rockPack);
   const props = new Props(scene, world, terrain);
   terrain.onSurfaceChanged = (x0, z0, x1, z1) => {
     grass.onSurfaceChanged(x0, z0, x1, z1);

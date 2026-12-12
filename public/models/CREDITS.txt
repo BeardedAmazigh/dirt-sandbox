@@ -67,3 +67,11 @@ vegetation.glb
   (tools/prep-vegetation.mjs), rescaled, simplified into three levels of detail, and recoloured
   from the original gradient textures to the game's palette with flat per-face colours
   (birch bark repainted white with dark bands); grass blades rearranged into a tuft.
+
+rocks.glb
+  Derived from "Free Pack - Rocks Stylized" by PolyOne Studio (https://sketchfab.com/polyone)
+  Source: https://sketchfab.com/3d-models/free-pack-rocks-stylized-7c60b4d1b8ab4187965f30c5e0212fc0
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: the eleven rocks recentred and rescaled to a common size (tools/prep-rocks.mjs); the
+  hand-painted texture replaced by flat per-face colours from the game's rock palette, shaded by the
+  painting's brightness, with moss added on some upward faces.
