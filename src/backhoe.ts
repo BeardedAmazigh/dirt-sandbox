@@ -42,7 +42,7 @@ const HOE = {
   swing: { min: -88 * DEG, max: 88 * DEG, speed: 32 * DEG, accel: 60 * DEG },
   boom: { min: -118 * DEG, max: 4 * DEG, speed: 26 * DEG, accel: 60 * DEG },
   dipper: { min: -32 * DEG, max: 112 * DEG, speed: 36 * DEG, accel: 80 * DEG },
-  bucket: { min: -62 * DEG, max: 95 * DEG, speed: 55 * DEG, accel: 110 * DEG },
+  bucket: { min: -95 * DEG, max: 125 * DEG, speed: 55 * DEG, accel: 110 * DEG },
 };
 /**
  * Stabilisers: swing range and rate; pad, ram and ground as a stiff, hard-damped spring; the pad's grip sideways.
@@ -261,7 +261,7 @@ export class BackhoeLoader {
     }
 
     this.root.add(rig.model);
-    this.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.layers.enable(LAYER_OUTLINE); });
+    this.root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && !(m.material as THREE.Material).transparent) o.layers.enable(LAYER_OUTLINE); });
     scene.add(this.root);
     this.syncVisual();
     this.root.updateMatrixWorld(true);

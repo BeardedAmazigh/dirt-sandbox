@@ -132,15 +132,18 @@ export async function loadBackhoeRig(url: string): Promise<BackhoeRig> {
     g.applyMatrix4(m.matrixWorld);
     for (const a of Object.keys(g.attributes)) if (!['position', 'color'].includes(a)) g.deleteAttribute(a);
     if (g.index) g = g.toNonIndexed();
-    repaint(g, { paintHue: [22, 66], paintV: 0.53, greyScale: 0.8, groundY: 0, dirtHeight: 0.9 });
+    if (name !== 'glass') repaint(g, { paintHue: [22, 66], paintV: 0.53, greyScale: 0.8, groundY: 0, dirtHeight: 0.9 });
     g.translate(-origin.x, -OY - origin.y, -origin.z);
     const s = toCreasedNormals(g, CREASE);
     s.computeBoundingSphere();
     return s;
   };
+  // Cab windows: tinted, see-through glass (the cab's frame, seat and controls show through it).
+  const glass = new THREE.MeshStandardMaterial({ color: '#a9bccb', roughness: 0.08, metalness: 0.2, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide });
   const mesh = (name: string, origin: THREE.Vector3) => {
-    const m = new THREE.Mesh(geo(name, origin), paint);
-    m.castShadow = true; m.receiveShadow = true;
+    const isGlass = name === 'glass';
+    const m = new THREE.Mesh(geo(name, origin), isGlass ? glass : paint);
+    m.castShadow = !isGlass; m.receiveShadow = !isGlass;
     return m;
   };
   /** A group at `pivot` (machine frame, at rest) inside `parent` (whose own pivot is `parentPivot`), holding the part. */
@@ -179,6 +182,7 @@ export async function loadBackhoeRig(url: string): Promise<BackhoeRig> {
   const O = new THREE.Vector3();
   const model = new THREE.Group();
   model.add(mesh('frame', O));
+  if (meshes.has('glass')) model.add(mesh('glass', O));
 
   // Wheels.
   const wheels: BackhoeWheel[] = [];

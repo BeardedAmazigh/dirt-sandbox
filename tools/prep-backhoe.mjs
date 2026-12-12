@@ -40,7 +40,7 @@ const sat = new Float64Array((TW + 1) * (TH + 1) * 4);
 for (let y = 0; y < TH; y++) {
   for (let x = 0; x < TW; x++) {
     const i = (y * TW + x) * 4, o = ((y + 1) * (TW + 1) + (x + 1)) * 4;
-    const a = 1 - 0.8 * (1 - occ.data[(y * TW + x) * 4] / 255);
+    const a = 1 - 0.5 * (1 - occ.data[(y * TW + x) * 4] / 255);
     const v = [srgbToLin(base.data[i] / 255) * a, srgbToLin(base.data[i + 1] / 255) * a, srgbToLin(base.data[i + 2] / 255) * a, base.data[i + 3] / 255];
     for (let c = 0; c < 4; c++) {
       sat[o + c] = v[c] + sat[o - 4 + c] + sat[o - (TW + 1) * 4 + c] - sat[o - (TW + 1) * 4 - 4 + c];
@@ -246,7 +246,8 @@ pieces.forEach((p, i) => {
   if (partOf[i]) return;
   for (const w of WHEELS) {
     if (p.lo[0] < w.x[0] || p.hi[0] > w.x[1]) continue;
-    const far = Math.max(...[[p.lo[1], p.lo[2]], [p.lo[1], p.hi[2]], [p.hi[1], p.lo[2]], [p.hi[1], p.hi[2]]].map(([y, z]) => Math.hypot(y - w.c[0], z - w.c[1])));
+    // Its extent about the axle (a whole tyre's box is the circle's own square, so compare per axis).
+    const far = Math.max(Math.abs(p.lo[1] - w.c[0]), Math.abs(p.hi[1] - w.c[0]), Math.abs(p.lo[2] - w.c[1]), Math.abs(p.hi[2] - w.c[1]));
     if (far <= w.r) { partOf[i] = w.name; return; }
   }
 });
@@ -264,10 +265,23 @@ pieces.forEach((p, i) => {
 // Both sides of the loader and its linkage move as one; only the two stabilisers move on their own.
 const finalName = (n) => (n.startsWith('stab') || n.startsWith('wheel') ? n : n.replace(/[LRC]$/, ''));
 const parts = new Map();
+// The glass: the texture's see-through texels (cab windows, lamps' lenses), taken out of the frame as a part of its own.
+const GLASS_ALPHA = 0.85;
+const glassTris = [];
+pieces.forEach((p, i) => {
+  if (partOf[i] !== 'frame') return;
+  const keep = p.tris.filter((t) => tris[t].c[3] >= GLASS_ALPHA);
+  if (keep.length === p.tris.length) return;
+  for (const t of p.tris) if (tris[t].c[3] < GLASS_ALPHA) glassTris.push(t);
+  p.tris = keep;
+});
+console.log(glassTris.length, 'glass triangles');
 pieces.forEach((p, i) => { const n = finalName(partOf[i]); if (!parts.has(n)) parts.set(n, []); parts.get(n).push(i); });
 
+const trisOf = (name, ids) => (name === 'glass' ? glassTris : ids.flatMap((i) => pieces[i].tris));
+parts.set('glass', []);
 if (mode === '--parts') {
-  for (const [name, ids] of [...parts.entries()].sort()) writeMesh(outDoc, buffer, scene, paint, name, ids.flatMap((i) => pieces[i].tris), null);
+  for (const [name, ids] of [...parts.entries()].sort()) writeMesh(outDoc, buffer, scene, paint, name, trisOf(name, ids), null);
   outDoc.getRoot().getAsset().extras = { parts: Object.fromEntries([...parts.entries()].map(([n, ids]) => [n, ids])) };
   await new NodeIO().write(out, outDoc);
   for (const [n, ids] of [...parts.entries()].sort()) console.log(n.padEnd(12), ids.length, 'pieces');
@@ -277,7 +291,7 @@ if (mode === '--parts') {
 // ---- the game's model: one node per part, simplified --------------------------------------------
 let total = 0;
 for (const [name, ids] of [...parts.entries()].sort()) {
-  const n = writeMesh(outDoc, buffer, scene, paint, name, ids.flatMap((i) => pieces[i].tris), name === 'frame' ? [0.02, 0.08] : name.startsWith('wheel') ? [0.015, 0.15] : [0.008, 0.25]);
+  const n = writeMesh(outDoc, buffer, scene, paint, name, trisOf(name, ids), name === 'frame' ? [0.02, 0.08] : name.startsWith('wheel') ? [0.015, 0.15] : [0.008, 0.25]);
   total += n;
   console.log(name.padEnd(12), ids.length, 'pieces', n, 'tris');
 }
