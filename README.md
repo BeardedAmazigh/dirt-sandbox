@@ -211,8 +211,8 @@ docs/research.md  research and technical plan
 - Backhoe loader model: derived from ["JCB Backhoe Loader 3CX Tractor"](https://sketchfab.com/3d-models/jcb-backhoe-loader-3cx-tractor-5b2d02e1c1c14deba0f9c8d75fff54b6)
   by [Kyle Burton](https://sketchfab.com/chimeracreations) on Sketchfab, licensed **CC BY 4.0** (credit required).
   `tools/prep-backhoe.mjs` colours each triangle with its texture averaged over the triangle, which removes the
-  maker's lettering (no brand markings remain; in the game it is a generic "BL-8"), simplifies it to about 28k
-  triangles, and splits it into rigged parts.
+  maker's lettering (no brand markings remain; in the game it is a generic "BL-8"), simplifies it to about 30k
+  triangles, and splits it into rigged parts (cab glass becomes its own translucent part).
 
 ## Next up (see roadmap in docs)
 
