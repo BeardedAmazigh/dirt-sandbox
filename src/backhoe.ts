@@ -34,21 +34,21 @@ const DRIVE = {
   stiffness: 150000, hold: 100000, wheelMass: 320, roll: 0.02,
 };
 const STEER = { max: 36 * DEG, speed: 30 * DEG, accel: 70 * DEG };
-const ARM = { min: -4 * DEG, max: 62 * DEG, up: 16 * DEG, down: 24 * DEG, accel: 40 * DEG };
+const ARM = { min: 2 * DEG, max: 62 * DEG, up: 16 * DEG, down: 24 * DEG, accel: 40 * DEG };
 /** Loader bucket relative to the arm (+ rolled back) and to the ground. */
 const TILT = { min: -95 * DEG, max: 42 * DEG, groundMin: -60 * DEG, speed: 45 * DEG, accel: 90 * DEG };
 /** Backhoe joints: range, rate. */
 const HOE = {
   swing: { min: -88 * DEG, max: 88 * DEG, speed: 32 * DEG, accel: 60 * DEG },
-  boom: { min: -118 * DEG, max: 4 * DEG, speed: 26 * DEG, accel: 60 * DEG },
-  dipper: { min: -32 * DEG, max: 112 * DEG, speed: 36 * DEG, accel: 80 * DEG },
-  bucket: { min: -95 * DEG, max: 125 * DEG, speed: 55 * DEG, accel: 110 * DEG },
+  boom: { min: -85 * DEG, max: 25 * DEG, speed: 26 * DEG, accel: 60 * DEG },
+  dipper: { min: -35 * DEG, max: 115 * DEG, speed: 36 * DEG, accel: 80 * DEG },
+  bucket: { min: -150 * DEG, max: 60 * DEG, speed: 55 * DEG, accel: 110 * DEG },
 };
 /**
- * Stabilisers: swing range and rate; pad, ram and ground as a stiff, hard-damped spring; the pad's grip sideways.
+ * Stabilisers: stroke (m) and rate (m/s); pad, ram and ground as a stiff, hard-damped spring; the pad's grip sideways.
  * Let down, each leg stops once its pad bears and the rear tyre beside it is `clear` off the ground.
  */
-const STAB = { max: 104 * DEG, speed: 38 * DEG, k: 1.0e6, c: 2.5e4, mu: 0.7, kLat: 4e5, cLat: 2.5e4, clear: 0.05 };
+const STAB = { max: 0.68, speed: 0.2, k: 1.0e6, c: 2.5e4, mu: 0.7, kLat: 4e5, cLat: 2.5e4, clear: 0.05 };
 const GROUND = {
   compact: { mu: 0.8, K: 0.025 },
   loose: { mu: 0.6, K: 0.04 },
@@ -188,10 +188,6 @@ class Tool {
   }
 }
 
-/** Points on the backhoe bucket (its frame) kept out of the machine: teeth, hinge, back and corners. */
-const HOE_PROBES = [new THREE.Vector3(0, 0.78, 0.49), new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -0.24, 0.3),
-  new THREE.Vector3(0.4, 0.3, 0.6), new THREE.Vector3(-0.4, 0.3, 0.6), new THREE.Vector3(0.4, -0.1, 0.2), new THREE.Vector3(-0.4, -0.1, 0.2)];
-
 export type Seat = 'loader' | 'backhoe';
 
 export class BackhoeLoader {
@@ -208,14 +204,15 @@ export class BackhoeLoader {
   seat: Seat = 'loader';
 
   steer = 0; steerVel = 0;
-  arm = 7 * DEG; armVel = 0; // carrying: bucket just off the ground
+  arm = 12 * DEG; armVel = 0; // carrying: bucket off the ground
   /** Loader bucket angle relative to the machine (+ rolled back): held as the arm moves, so the load stays level. */
   bucketF = 0; bucketFVel = 0;
   get tilt() { return this.bucketF - this.arm; }
+  // The backhoe starts folded up for travel.
   swing = 0; swingVel = 0;
-  boom = 0; boomVel = 0;
-  dipper = 0; dipperVel = 0;
-  bucket = 0; bucketVel = 0;
+  boom = 22 * DEG; boomVel = 0;
+  dipper = -28 * DEG; dipperVel = 0;
+  bucket = 15 * DEG; bucketVel = 0;
   stab = [0, 0]; stabVel = 0;
   /** Pad forces (N) and how far each pad is pressed in (m), last step. */
   padN = [0, 0];
@@ -234,17 +231,17 @@ export class BackhoeLoader {
   constructor(scene: THREE.Scene, private world: RAPIER.World, private terrain: Terrain,
               grains: GranularSim, rig: BackhoeRig, x: number, z: number, yaw = 0) {
     this.rig = rig;
-    const y = terrain.heightAt(x, z) + 0.51 + 0.15;
+    const y = terrain.heightAt(x, z) + rig.axleHeight + 0.15;
     this.body = world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z)
         .setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw))
         .setLinearDamping(0.05).setAngularDamping(0.5).setCanSleep(false),
     );
     const vg = GROUPS.vehicle;
-    // Chassis with engine and the backhoe's mount (ground clearance ~0.35 m), and the cab.
-    world.createCollider(RAPIER.ColliderDesc.cuboid(0.62, 0.4, 1.75).setTranslation(0, 0.24, 0.05)
+    // Chassis with engine and the backhoe's mount (ground clearance ~0.45 m), and the cab.
+    world.createCollider(RAPIER.ColliderDesc.cuboid(0.62, 0.48, 2.1).setTranslation(0, 0.4, 0.2)
       .setMass(MASS.chassis).setFriction(0.5).setCollisionGroups(vg), this.body);
-    world.createCollider(RAPIER.ColliderDesc.cuboid(0.66, 0.78, 0.72).setTranslation(0, 1.55, -0.5)
+    world.createCollider(RAPIER.ColliderDesc.cuboid(0.85, 0.8, 1.0).setTranslation(0, 1.75, -0.2)
       .setMass(MASS.cab).setFriction(0.5).setCollisionGroups(vg), this.body);
     this.totalMass = MASS.chassis + MASS.cab + MASS.arm + MASS.ldrBucket + MASS.hoe;
 
@@ -338,17 +335,17 @@ export class BackhoeLoader {
     const inside = () => {
       let worst = 0;
       const p = new THREE.Vector3();
-      // The stabiliser legs, as segments from pin to pad (machine frame).
+      // The stabiliser legs, as segments from the top of their housings to their pads (machine frame).
       const legs = this.rig.stabs.map((leg, i) => [
         this.root.worldToLocal(leg.getWorldPosition(new THREE.Vector3())),
         this.root.worldToLocal(leg.localToWorld(this.rig.padLocal[i].clone())),
       ]);
       const seg = new THREE.Line3(), c = new THREE.Vector3();
-      for (const q of HOE_PROBES) {
+      for (const q of this.rig.hoeProbes) {
         p.copy(q); this.rig.hoeBucket.localToWorld(p); this.root.worldToLocal(p);
-        // The machine, seen from the backhoe: up to its back face at z = -2.05 within the wheels' width and below
+        // The machine, seen from the backhoe: up to its back face at z = -2 within the wheels' width and below
         // the cab roof; and the stabiliser legs.
-        worst = Math.max(worst, Math.min(p.z + 2.05, 1.35 - Math.abs(p.x), 2.9 - p.y));
+        worst = Math.max(worst, Math.min(p.z + 2.0, 1.35 - Math.abs(p.x), 3.1 - p.y));
         for (const [a, b] of legs) {
           seg.set(a, b).closestPointToPoint(p, true, c);
           worst = Math.max(worst, 0.42 - c.distanceTo(p));
@@ -359,7 +356,7 @@ export class BackhoeLoader {
     const now = inside();
     if (now <= 0) return true;
     const cur = { swing: this.swing, boom: this.boom, dipper: this.dipper, bucket: this.bucket };
-    Object.assign(this, saved);
+    Object.assign(this, { swing: saved.swing, boom: saved.boom, dipper: saved.dipper, bucket: saved.bucket });
     this.syncVisual(); this.root.updateMatrixWorld(true);
     const before = inside();
     if (now <= before + 1e-4) { Object.assign(this, cur); this.syncVisual(); this.root.updateMatrixWorld(true); return true; }
@@ -488,7 +485,7 @@ export class BackhoeLoader {
     return GROUND.compact;
   }
 
-  /** T: each leg swings down until its pad bears and the rear tyre on its side is just off the ground. G: both come up. */
+  /** T: each leg slides down until its pad bears and the rear tyre on its side is just off the ground. G: both come up. */
   private stabControl(dt: number, cmd: number) {
     this.stabVel = 0;
     for (let i = 0; i < 2; i++) {
@@ -512,7 +509,7 @@ export class BackhoeLoader {
       const pad = this.rig.stabs[i].localToWorld(this.rig.padLocal[i].clone());
       const g = this.terrain.inBounds(pad.x, pad.z, 0) ? this.terrain.heightAt(pad.x, pad.z) : -1e9;
       const pen = g - pad.y;
-      if (pen <= 0 || this.stab[i] < 30 * DEG) {
+      if (pen <= 0 || this.stab[i] < 0.1) {
         this.padN[i] = 0; this.padPrev[i] = null; this.padRate[i] = 0; this.padAnchor[i] = null;
         continue;
       }

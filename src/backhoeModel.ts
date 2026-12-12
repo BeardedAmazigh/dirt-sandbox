@@ -4,47 +4,50 @@ import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.j
 import { paintMaterial, repaint } from './paint';
 
 /**
- * Rig for the backhoe loader, from "JCB Backhoe Loader 3CX Tractor" by Kyle Burton (CC BY 4.0, see
- * public/models/CREDITS.txt; the maker's markings were removed), split into its moving parts by
- * tools/prep-backhoe.mjs. The file is in metres with the ground at y = 0, +X the machine's left and
- * +Z forward (the loader end); the backhoe is at the back. Pins below were measured in that frame,
- * as (y, z) on the machine's centre plane unless an x is given.
+ * Rig for the backhoe loader, from "JCB Backhoe loader" by sarvesh12 (CC BY 4.0, see public/models/CREDITS.txt;
+ * the maker's markings were removed), split into its moving parts by tools/prep-backhoe.mjs. The file is in
+ * metres with the ground at y = 0, +X the machine's left and +Z forward (the loader end); the backhoe is at the
+ * back. Pins below were measured in that frame, as (y, z) on the machine's centre plane.
  *
  * Machine frame: the file's, lowered so its origin is at front-axle height.
  */
-const OY = 0.51;
+const OY = 0.527;
 const PIN = {
-  // Loader: lift arms on the frame, bucket on the arm tips; the tilt ram runs from a lever on the
-  // arms (taken as part of the arm) to the joint J of the dog link (on the arm) and the bucket link.
-  arm: [1.697, 0.465],
-  ldrBucket: [0.2, 2.777],
-  ldrBucketLink: [0.508, 2.893],
-  dogLink: [0.556, 2.351],
-  J: [0.957, 2.54],
-  tiltBase: [1.897, 1.268],
-  liftBase: [1.095, 0.485],
-  liftEnd: [0.94, 1.535],
-  levelBase: [1.504, 0.554],
-  levelEnd: [1.147, 1.261],
-  // Backhoe: the swing post turns about a vertical axis at z = SWING_Z; boom on the post, dipper
-  // on the boom, bucket on the dipper, with a rocker and link between the bucket ram and the bucket.
-  boom: [0.568, -2.468],
-  dipper: [2.989, -2.742],
-  dipperRamBase: [1.635, -2.055],
-  dipperRamEnd: [3.417, -2.618],
-  hoeBucket: [1.195, -3.423],
-  hoeBucketLink: [0.994, -3.155],
-  rocker: [1.474, -3.356],
-  rockerRam: [1.214, -3.628],
-  rockerLink: [1.03, -3.561],
-  bucketRamBase: [2.94, -3.215],
+  // Loader: lift arms on the frame, bucket on the arm tips. A bell crank on each arm (taken as part of the arm)
+  // carries the tilt ram, which drives the joint J of the dog link (on the arm) and the bucket link; the lift
+  // ram and the crank's levelling link run from the frame to the arm.
+  arm: [1.927, 1.044],
+  ldrBucket: [0.317, 3.075],
+  ldrBucketLink: [0.58, 3.171],
+  dogLink: [0.851, 2.7],
+  J: [1.177, 2.869],
+  tiltBase: [1.765, 2.047],
+  liftBase: [1.162, 1.18],
+  liftEnd: [1.025, 2.213],
+  levelBase: [1.458, 1.165],
+  levelEnd: [1.203, 2.037],
+  // Backhoe: the swing post turns about a vertical axis at z = SWING_Z; boom on the post (its ram from the
+  // post), dipper on the boom (its ram from the boom's foot), bucket on the dipper (its ram from the dipper's
+  // head to the bucket's ear behind the pin).
+  boom: [0.72, -2.45],
+  boomRamBase: [1.1, -2.2],
+  boomRamEnd: [1.56, -2.84],
+  dipper: [2.8, -3.33],
+  dipperRamBase: [1.548, -2.445],
+  dipperRamEnd: [3.08, -3.31],
+  hoeBucket: [0.703, -3.94],
+  bucketRamBase: [3.01, -3.42],
+  bucketRamEnd: [0.748, -4.085],
 } as const;
-const SWING_Z = -2.13;
-/** Stabilisers (left side, (x, y); the right mirrors it): they swing down about a fore-aft pin. */
-const STAB = { pivot: [0.48, 0.46], ramBase: [0.51, 0.765], ramEnd: [0.777, 1.511], z: -1.925 } as const;
+const SWING_Z = -2.05;
+/**
+ * Stabilisers (left side; the right mirrors it): telescopic legs that slide down out of housings at the back
+ * corners. The source has them let down to the ground; stowed they are drawn up by `stow`.
+ */
+const STAB = { x: 1.055, z: -1.931, top: 2.0, stow: 0.42 } as const;
 const WHEELS = {
-  front: { z: 1.321, y: 0.514, x: 1.005, r: 0.505, width: 0.33 },
-  rear: { z: -0.811, y: 0.701, x: 0.945, r: 0.695, width: 0.43 },
+  front: { z: 1.854, y: 0.527, x: 0.964, r: 0.526, width: 0.38 },
+  rear: { z: -0.761, y: 0.728, x: 0.845, r: 0.728, width: 0.6 },
 };
 
 export interface BackhoeWheel {
@@ -62,7 +65,7 @@ export interface BackhoePose {
   arm: number; tilt: number;
   /** Swing (rad, + swings the backhoe to the machine's right: the operator's left, facing it), boom (+ raises), dipper (+ out), bucket (+ curls in). */
   swing: number; boom: number; dipper: number; bucket: number;
-  /** Stabiliser legs: 0 stowed upright, + swung out and down (rad). */
+  /** Stabiliser legs: 0 stowed, + let down (m). */
   stabL: number; stabR: number;
 }
 
@@ -74,8 +77,12 @@ export interface BackhoeRig {
   stabs: THREE.Group[];
   /** Cutting edges, in their bucket's frame. */
   ldrTipLocal: THREE.Vector3; hoeTipLocal: THREE.Vector3;
-  /** Each stabiliser's pad (the end of the leg), in the leg's frame. */
+  /** Each stabiliser's pad (the foot of the leg), in the leg's frame. */
   padLocal: THREE.Vector3[];
+  /** Points on the backhoe bucket (its frame) to keep out of the machine: its corners and teeth. */
+  hoeProbes: THREE.Vector3[];
+  /** Front-axle height above the ground (the machine frame's origin). */
+  axleHeight: number;
   pose(p: BackhoePose): void;
 }
 
@@ -83,11 +90,6 @@ export interface BackhoeRig {
 const rotX = (p: THREE.Vector3, c: THREE.Vector3, a: number, out = new THREE.Vector3()) => {
   const y = p.y - c.y, z = p.z - c.z, co = Math.cos(a), s = Math.sin(a);
   return out.set(p.x, c.y + y * co - z * s, c.z + y * s + z * co);
-};
-/** Point in the (x, y) plane turned by `a` about `c` (as rotation.z = a turns it). */
-const rotZ = (p: THREE.Vector3, c: THREE.Vector3, a: number, out = new THREE.Vector3()) => {
-  const x = p.x - c.x, y = p.y - c.y, co = Math.cos(a), s = Math.sin(a);
-  return out.set(c.x + x * co - y * s, c.y + x * s + y * co, p.z);
 };
 
 /**
@@ -117,8 +119,8 @@ export async function loadBackhoeRig(url: string): Promise<BackhoeRig> {
   const meshes = new Map<string, THREE.Mesh>();
   gltf.scene.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes.set(o.name || o.parent!.name, o as THREE.Mesh); });
   const need = ['frame', 'arm', 'ldrBucket', 'ldrRocker', 'ldrLink', 'liftRam', 'levelLink', 'tiltRamA', 'tiltRamB',
-    'kingpost', 'boom', 'dipper', 'hoeBucket', 'hoeRocker', 'hoeLink', 'dipperRamA', 'dipperRamB', 'bucketRamA', 'bucketRamB',
-    'stabL', 'stabR', 'stabRamAL', 'stabRamBL', 'stabRamAR', 'stabRamBR', 'wheelFL', 'wheelFR', 'wheelRL', 'wheelRR'];
+    'kingpost', 'boom', 'dipper', 'hoeBucket', 'hoeEar', 'boomRamA', 'boomRamB', 'dipperRamA', 'dipperRamB', 'bucketRamA', 'bucketRamB',
+    'stabL', 'stabR', 'wheelFL', 'wheelFR', 'wheelRL', 'wheelRR'];
   for (const n of need) if (!meshes.has(n)) throw new Error(`backhoe model is missing part ${n}`);
 
   const P = (yz: readonly number[], x = 0) => new THREE.Vector3(x, yz[0] - OY, yz[1]);
@@ -211,45 +213,34 @@ export async function loadBackhoeRig(url: string): Promise<BackhoeRig> {
 
   // Backhoe.
   const K = new THREE.Vector3(0, P(PIN.boom).y, SWING_Z);
-  const BF = P(PIN.boom), DP = P(PIN.dipper), HB = P(PIN.hoeBucket), RP = P(PIN.rocker);
-  const RL0 = P(PIN.rockerLink), RR0 = P(PIN.rockerRam), HL0 = P(PIN.hoeBucketLink), BRB = P(PIN.bucketRamBase);
+  const BF = P(PIN.boom), DP = P(PIN.dipper), HB = P(PIN.hoeBucket);
   const kingpost = part('kingpost', model, K, O);
   const boom = part('boom', kingpost, BF, K);
   const dipper = part('dipper', boom, DP, BF);
   const hoeBucket = part('hoeBucket', dipper, HB, DP);
-  const hoeRocker = part('hoeRocker', dipper, RP, DP);
-  const hoeLink = strut('hoeLink', dipper, RL0, HL0, DP);
-  const bucketBarrel = strut('bucketRamA', dipper, BRB, RR0, DP);
-  const bucketRod = strut('bucketRamB', dipper, RR0, BRB, DP);
+  // The bucket's ear (with the ram's pin) turns with it, but kept apart from its shell, which the soil sees.
+  const hoeEar = part('hoeEar', dipper, HB, DP);
+  const BMB = P(PIN.boomRamBase), BME = P(PIN.boomRamEnd);
+  const boomBarrel = strut('boomRamA', kingpost, BMB, BME, K);
+  const boomRod = strut('boomRamB', kingpost, BME, BMB, K);
   const DRB = P(PIN.dipperRamBase), DRE = P(PIN.dipperRamEnd);
   const dipperBarrel = strut('dipperRamA', boom, DRB, DRE, BF);
   const dipperRod = strut('dipperRamB', boom, DRE, DRB, BF);
-  const hoeLinkLen = RL0.distanceTo(HL0);
+  const BRB = P(PIN.bucketRamBase), BRE = P(PIN.bucketRamEnd);
+  const bucketBarrel = strut('bucketRamA', dipper, BRB, BRE, DP);
+  const bucketRod = strut('bucketRamB', dipper, BRE, BRB, DP);
 
-  // Stabilisers.
+  // Stabilisers: each leg's group sits at the top of its housing and slides straight down.
   const stabs: THREE.Group[] = [];
-  const stabRams: ((a: number) => void)[] = [];
   for (const side of [1, -1]) {
-    const s = side > 0 ? 'L' : 'R';
-    const pv = new THREE.Vector3(side * STAB.pivot[0], STAB.pivot[1] - OY, STAB.z);
-    const leg = part(`stab${s}`, model, pv, O);
-    stabs.push(leg);
-    const rb = new THREE.Vector3(side * STAB.ramBase[0], STAB.ramBase[1] - OY, STAB.z);
-    const re0 = new THREE.Vector3(side * STAB.ramEnd[0], STAB.ramEnd[1] - OY, STAB.z);
-    const barrel = strut(`stabRamA${s}`, model, rb, re0, O);
-    const rod = strut(`stabRamB${s}`, model, re0, rb, O);
-    const re = new THREE.Vector3();
-    stabRams.push((a) => { rotZ(re0, pv, a, re); barrel(rb, re); rod(re, rb); });
+    stabs.push(part(`stab${side > 0 ? 'L' : 'R'}`, model, new THREE.Vector3(side * STAB.x, STAB.top - OY, STAB.z), O));
   }
-  // The pad: the far end of each leg from its pin.
+  const stabY = stabs[0].position.y;
+  // The pad: the bottom of each leg's foot, across its middle.
   const padLocal = stabs.map((leg) => {
     const g = (leg.children[0] as THREE.Mesh).geometry;
-    const pa = g.attributes.position as THREE.BufferAttribute;
-    const v = new THREE.Vector3(), best = new THREE.Vector3();
-    let bd = -1;
-    for (let i = 0; i < pa.count; i++) { v.fromBufferAttribute(pa, i); const d = v.x * v.x + v.y * v.y; if (d > bd) { bd = d; best.copy(v); } }
-    best.z = STAB.z - leg.position.z; // across the pad's middle
-    return best;
+    g.computeBoundingBox();
+    return new THREE.Vector3(0, g.boundingBox!.min.y, 0);
   });
 
   /** The point of a bucket farthest from its hinge, along `dir` if given (its cutting edge), on the centre plane. */
@@ -261,11 +252,16 @@ export async function loadBackhoeRig(url: string): Promise<BackhoeRig> {
     best.x = 0;
     return best;
   };
-  const ldrTipLocal = tipOf(ldrBucket, (v) => v.z - 2 * Math.abs(v.y - (0.01 - OY - ldrBucket.position.y - A.y)));
+  const ldrTipLocal = tipOf(ldrBucket, (v) => v.z);
   const hoeTipLocal = tipOf(hoeBucket, (v) => v.lengthSq());
+  const hb = (hoeBucket.children[0] as THREE.Mesh).geometry;
+  hb.computeBoundingBox();
+  const { min: bl0, max: bh0 } = hb.boundingBox!;
+  const hoeProbes = [hoeTipLocal.clone()];
+  for (const x of [bl0.x, bh0.x]) for (const y of [bl0.y, bh0.y]) for (const z of [bl0.z, bh0.z]) hoeProbes.push(new THREE.Vector3(x * 0.9, y, z));
 
   // Pose.
-  let ldrRock = 0, hoeRock = 0;
+  let ldrRock = 0;
   const tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3(), tmp3 = new THREE.Vector3();
   const pose = (p: BackhoePose) => {
     for (const w of wheels) if (w.steer) w.steer.rotation.y = w.left ? p.steerL : p.steerR;
@@ -284,20 +280,19 @@ export async function loadBackhoeRig(url: string): Promise<BackhoeRig> {
     kingpost.rotation.y = p.swing;
     boom.rotation.x = p.boom;
     dipper.rotation.x = p.dipper;
-    hoeBucket.rotation.x = p.bucket;
-    const hl = rotX(HL0, HB, p.bucket, tmp);
-    hoeRock = rockerAngle(RP, RL0, hl, hoeLinkLen, hoeRock);
-    hoeRocker.rotation.x = hoeRock;
-    hoeLink(rotX(RL0, RP, hoeRock, tmp2), hl);
-    const rr = rotX(RR0, RP, hoeRock, tmp2);
-    bucketBarrel(BRB, rr); bucketRod(rr, BRB);
-    const de = rotX(DRE, DP, p.dipper, tmp3);
+    // This bucket's file pose is half curled: + curls it further in, towards the dipper.
+    hoeBucket.rotation.x = -p.bucket; hoeEar.rotation.x = -p.bucket;
+    const be = rotX(BME, BF, p.boom, tmp);
+    boomBarrel(BMB, be); boomRod(be, BMB);
+    const de = rotX(DRE, DP, p.dipper, tmp2);
     dipperBarrel(DRB, de); dipperRod(de, DRB);
-    // Stabilisers: + swings each leg outwards.
-    stabs[0].rotation.z = -p.stabL; stabs[1].rotation.z = p.stabR;
-    stabRams[0](-p.stabL); stabRams[1](p.stabR);
+    const ke = rotX(BRE, HB, -p.bucket, tmp3);
+    bucketBarrel(BRB, ke); bucketRod(ke, BRB);
+    // Stabilisers: drawn up by `stow` when stowed.
+    stabs[0].position.y = stabY - STAB.stow + p.stabL;
+    stabs[1].position.y = stabY - STAB.stow + p.stabR;
   };
   pose({ steerL: 0, steerR: 0, arm: 0, tilt: 0, swing: 0, boom: 0, dipper: 0, bucket: 0, stabL: 0, stabR: 0 });
 
-  return { model, wheels, arm, ldrBucket, kingpost, boom, dipper, hoeBucket, stabs, ldrTipLocal, hoeTipLocal, padLocal, pose };
+  return { model, wheels, arm, ldrBucket, kingpost, boom, dipper, hoeBucket, stabs, ldrTipLocal, hoeTipLocal, padLocal, hoeProbes, axleHeight: OY, pose };
 }

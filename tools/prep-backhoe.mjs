@@ -4,18 +4,20 @@
 //   node tools/prep-backhoe.mjs <source.glb> <pieces.glb> --pieces     (every piece on its own, for inspection)
 //   node tools/prep-backhoe.mjs <source.glb> <parts.glb> --parts       (the parts, unsimplified, for inspection)
 //
-// Source: "JCB Backhoe Loader 3CX Tractor" by Kyle Burton (Sketchfab), CC BY 4.0. See public/models/CREDITS.txt.
-// The source is one 150k-triangle mesh (split in three for its index size) on a single texture atlas, with
-// the maker's lettering painted on the boom, the loader arms and the cab. For the game we:
-//  - split it into its connected pieces and sort them into the machine's moving parts by where they are
-//    (the frame with cab and engine, the four wheels, the loader arm and bucket and their rams, the swing
-//    post, boom, dipper, bucket and linkage of the backhoe and their rams, and the two stabiliser legs),
-//  - colour each triangle with the texture averaged over the triangle itself (the atlas is a patchwork of
-//    small islands, so a blurred map would run the yellow paint into the black steel next to it); that also
-//    averages the lettering away: a panel's colour is its paint, not its decal,
+// Source: "JCB Backhoe loader" by sarvesh12 (Sketchfab), CC BY 4.0. See public/models/CREDITS.txt.
+// The source is ~420 meshes (147k triangles) on 65 materials and 39 textures, with the maker's lettering
+// painted on the boom and the bonnet. For the game we:
+//  - split it into its connected pieces and sort them into the machine's moving parts (the frame with cab
+//    and engine, the four wheels, the loader arms and bucket and their rams, the backhoe's swing post, boom,
+//    dipper, bucket and linkage and their rams, and the two telescopic stabiliser legs), by the source's
+//    own grouping and by where they are,
+//  - colour each triangle with its material's colour times its texture averaged over the triangle itself;
+//    that also averages the lettering away (a panel's colour is its paint, not its decal),
+//  - take the see-through window panes out as a part of their own (drawn as glass by the game),
 //  - and simplify each part (welding faces of similar colour so panels simplify as one surface).
-// Output is in metres (×0.0062 of the file's units) in the source's frame: x across (+x the machine's left),
-// Y up with the ground at y = 0, +z forward (the loader end); the game's rig (src/backhoeModel.ts) moves it.
+// Output is in metres (×58 of the file's units: rear tyres 1.45 m across) with the ground at y = 0:
+// x across (+x the machine's left), y up, +z forward (the loader end); the game's rig (src/backhoeModel.ts)
+// moves it.
 import { NodeIO, Document } from '@gltf-transform/core';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { PNG } from 'pngjs';
@@ -24,39 +26,46 @@ const [src, out, mode] = process.argv.slice(2);
 if (!src || !out) { console.error('usage: node tools/prep-backhoe.mjs <source.glb> <out.glb> [--pieces|--parts]'); process.exit(1); }
 await MeshoptSimplifier.ready;
 
-const S = 0.0062;
-const doc = await new NodeIO().read(src);
+const S = 58;
+const doc = await new NodeIO().read(src) // (its specular and clearcoat extensions are optional and not needed);
 const root = doc.getRoot();
-if (root.listMeshes().length !== 3) throw new Error(`unexpected source model (${root.listMeshes().length} meshes)`);
+if (root.listMeshes().length !== 420) throw new Error(`unexpected source model (${root.listMeshes().length} meshes)`);
 
-// ---- texture ------------------------------------------------------------------------------
+// ---- materials --------------------------------------------------------------------------------
 const srgbToLin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-const mat = root.listMaterials()[0];
-const base = PNG.sync.read(Buffer.from(mat.getBaseColorTexture().getImage()));
-const occ = PNG.sync.read(Buffer.from(mat.getOcclusionTexture().getImage()));
-const TW = base.width, TH = base.height;
-// Summed-area tables of the linear colour (with occlusion folded in) and of the alpha, for box averages.
-const sat = new Float64Array((TW + 1) * (TH + 1) * 4);
-for (let y = 0; y < TH; y++) {
-  for (let x = 0; x < TW; x++) {
-    const i = (y * TW + x) * 4, o = ((y + 1) * (TW + 1) + (x + 1)) * 4;
-    const a = 1 - 0.5 * (1 - occ.data[(y * TW + x) * 4] / 255);
-    const v = [srgbToLin(base.data[i] / 255) * a, srgbToLin(base.data[i + 1] / 255) * a, srgbToLin(base.data[i + 2] / 255) * a, base.data[i + 3] / 255];
-    for (let c = 0; c < 4; c++) {
-      sat[o + c] = v[c] + sat[o - 4 + c] + sat[o - (TW + 1) * 4 + c] - sat[o - (TW + 1) * 4 - 4 + c];
+const MAX_TEX = 512;
+const texCache = new Map();
+/** Summed-area table of a texture's linear colour and alpha, box-filtered down to at most MAX_TEX. */
+function texSat(tex) {
+  if (texCache.has(tex)) return texCache.get(tex);
+  const png = PNG.sync.read(Buffer.from(tex.getImage()));
+  const f = Math.max(1, Math.ceil(Math.max(png.width, png.height) / MAX_TEX));
+  const TW = Math.floor(png.width / f), TH = Math.floor(png.height / f);
+  const sat = new Float64Array((TW + 1) * (TH + 1) * 4);
+  const v = [0, 0, 0, 0];
+  for (let y = 0; y < TH; y++) {
+    for (let x = 0; x < TW; x++) {
+      v.fill(0);
+      for (let yy = 0; yy < f; yy++) for (let xx = 0; xx < f; xx++) {
+        const i = ((y * f + yy) * png.width + (x * f + xx)) * 4;
+        v[0] += srgbToLin(png.data[i] / 255); v[1] += srgbToLin(png.data[i + 1] / 255); v[2] += srgbToLin(png.data[i + 2] / 255); v[3] += png.data[i + 3] / 255;
+      }
+      const o = ((y + 1) * (TW + 1) + (x + 1)) * 4;
+      for (let c = 0; c < 4; c++) sat[o + c] = v[c] / (f * f) + sat[o - 4 + c] + sat[o - (TW + 1) * 4 + c] - sat[o - (TW + 1) * 4 - 4 + c];
     }
   }
+  const t = { sat, TW, TH };
+  texCache.set(tex, t);
+  return t;
 }
-const wrap = (u) => u - Math.floor(u);
-/** Mean colour and alpha of the texture over a triangle's UVs (its bounding box, shrunk to the triangle's area). */
-function faceColour(uv, out) {
+/** Mean colour and alpha of a texture over a triangle's UVs (its bounding box, shrunk to the triangle's area). */
+function texMean({ sat, TW, TH }, uv, out) {
   let u0 = Math.min(uv[0], uv[2], uv[4]), u1 = Math.max(uv[0], uv[2], uv[4]);
   let v0 = Math.min(uv[1], uv[3], uv[5]), v1 = Math.max(uv[1], uv[3], uv[5]);
-  // Shrink the box about the centroid to the triangle's own area (a box twice its size otherwise).
   const cu = (uv[0] + uv[2] + uv[4]) / 3, cv = (uv[1] + uv[3] + uv[5]) / 3, k = Math.SQRT1_2;
   u0 = cu + (u0 - cu) * k; u1 = cu + (u1 - cu) * k; v0 = cv + (v0 - cv) * k; v1 = cv + (v1 - cv) * k;
-  const off = Math.floor(cu); const ov = Math.floor(cv);
-  let x0 = Math.floor((u0 - off) * TW), x1 = Math.ceil((u1 - off) * TW), y0 = Math.floor((v0 - ov) * TH), y1 = Math.ceil((v1 - ov) * TH);
+  const ou = Math.floor(cu), ov = Math.floor(cv);
+  let x0 = Math.floor((u0 - ou) * TW), x1 = Math.ceil((u1 - ou) * TW), y0 = Math.floor((v0 - ov) * TH), y1 = Math.ceil((v1 - ov) * TH);
   x0 = Math.max(0, Math.min(TW - 1, x0)); y0 = Math.max(0, Math.min(TH - 1, y0));
   x1 = Math.max(x0 + 1, Math.min(TW, x1)); y1 = Math.max(y0 + 1, Math.min(TH, y1));
   const n = (x1 - x0) * (y1 - y0);
@@ -64,38 +73,56 @@ function faceColour(uv, out) {
     const at = (x, y) => sat[(y * (TW + 1) + x) * 4 + c];
     out[c] = (at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0)) / n;
   }
-  void wrap;
   return out;
 }
 
 // ---- pieces ---------------------------------------------------------------------------------
-// Every triangle, in metres, with its colour; then the connected pieces (sharing welded vertices).
-const tris = []; // { p: [9], c: [4] }
+// Every triangle, in metres, with its colour and the source mesh it came from; then the connected pieces.
+const tris = []; // { p: [9], c: [4], m: mesh index, glass }
+const meshPaths = [];
+let groundY = Infinity;
+// The ground: the bottom of the tyres (the backhoe's bucket hangs lower in the source's pose).
+const pathOf = (node) => { const path = []; for (let p = node; p; p = p.getParentNode()) path.unshift(p.getName()); return path.slice(4).join('/'); };
+const isWheel = (path) => /(^|\/)[fb]_[lr]_t(\/|$)/.test(path);
+for (const node of root.listNodes()) {
+  if (!node.getMesh() || !isWheel(pathOf(node))) continue;
+  const M = node.getWorldMatrix();
+  for (const prim of node.getMesh().listPrimitives()) {
+    const pos = prim.getAttribute('POSITION').getArray();
+    for (let v = 1; v < pos.length; v += 3) groundY = Math.min(groundY, (M[1] * pos[v - 1] + M[5] * pos[v] + M[9] * pos[v + 1] + M[13]) * S);
+  }
+}
 for (const node of root.listNodes()) {
   const mesh = node.getMesh();
   if (!mesh) continue;
+  const m = meshPaths.length; meshPaths.push(pathOf(node));
   const M = node.getWorldMatrix();
   for (const prim of mesh.listPrimitives()) {
-    const pos = prim.getAttribute('POSITION').getArray(), uv = prim.getAttribute('TEXCOORD_0').getArray();
+    const mat = prim.getMaterial();
+    const f = mat ? mat.getBaseColorFactor() : [1, 1, 1, 1];
+    const tex = mat?.getBaseColorTexture();
+    const T = tex ? texSat(tex) : null;
+    const glass = !!mat && mat.getAlphaMode() === 'BLEND' && f[3] < 0.3;
+    const pos = prim.getAttribute('POSITION').getArray(), uv = prim.getAttribute('TEXCOORD_0')?.getArray();
     const idx = prim.getIndices().getArray();
-    const col = [0, 0, 0, 0];
+    const col = [1, 1, 1, 1];
     for (let t = 0; t < idx.length; t += 3) {
       const p = [], u = [];
       for (let k = 0; k < 3; k++) {
         const v = idx[t + k], x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
-        p.push((M[0] * x + M[4] * y + M[8] * z + M[12]) * S, (M[1] * x + M[5] * y + M[9] * z + M[13]) * S - 0.0168,
+        p.push((M[0] * x + M[4] * y + M[8] * z + M[12]) * S, (M[1] * x + M[5] * y + M[9] * z + M[13]) * S - groundY,
           (M[2] * x + M[6] * y + M[10] * z + M[14]) * S);
-        u.push(uv[v * 2], uv[v * 2 + 1]);
+        if (uv) u.push(uv[v * 2], uv[v * 2 + 1]);
       }
-      faceColour(u, col);
-      tris.push({ p, c: col.slice() });
+      if (T && uv) texMean(T, u, col); else col.fill(1);
+      tris.push({ p, c: [col[0] * f[0], col[1] * f[1], col[2] * f[2], col[3] * f[3]], m, glass });
     }
   }
 }
-// Weld and union-find.
+// Weld and union-find (pieces of different source meshes are never joined).
 const key = new Map(), vid = new Int32Array(tris.length * 3);
 for (let t = 0; t < tris.length; t++) for (let k = 0; k < 3; k++) {
-  const p = tris[t].p, kk = `${Math.round(p[k * 3] * 2000)},${Math.round(p[k * 3 + 1] * 2000)},${Math.round(p[k * 3 + 2] * 2000)}`;
+  const p = tris[t].p, kk = `${tris[t].m},${Math.round(p[k * 3] * 2000)},${Math.round(p[k * 3 + 1] * 2000)},${Math.round(p[k * 3 + 2] * 2000)}`;
   let id = key.get(kk); if (id === undefined) { id = key.size; key.set(kk, id); } vid[t * 3 + k] = id;
 }
 const par = Int32Array.from({ length: key.size }, (_, i) => i);
@@ -106,13 +133,14 @@ const pieces = [];
 for (let t = 0; t < tris.length; t++) {
   const r = find(vid[t * 3]);
   let pc = pieceOf.get(r);
-  if (pc === undefined) { pc = pieces.length; pieceOf.set(r, pc); pieces.push({ tris: [], lo: [1e9, 1e9, 1e9], hi: [-1e9, -1e9, -1e9] }); }
+  if (pc === undefined) { pc = pieces.length; pieceOf.set(r, pc); pieces.push({ tris: [], m: tris[t].m, lo: [1e9, 1e9, 1e9], hi: [-1e9, -1e9, -1e9] }); }
   const P = pieces[pc]; P.tris.push(t);
   for (let k = 0; k < 9; k++) { const c = k % 3; P.lo[c] = Math.min(P.lo[c], tris[t].p[k]); P.hi[c] = Math.max(P.hi[c], tris[t].p[k]); }
 }
 // Stable order: by position, so piece ids don't depend on the file's triangle order.
-pieces.sort((a, b) => (a.lo[2] - b.lo[2]) || (a.lo[1] - b.lo[1]) || (a.lo[0] - b.lo[0]) || (a.tris.length - b.tris.length));
-console.log(tris.length, 'triangles in', pieces.length, 'pieces');
+const r3 = (v) => Math.round(v * 1000);
+pieces.sort((a, b) => (r3(a.lo[2]) - r3(b.lo[2])) || (r3(a.lo[1]) - r3(b.lo[1])) || (r3(a.lo[0]) - r3(b.lo[0])) || (a.tris.length - b.tris.length) || (r3(a.hi[0]) - r3(b.hi[0])));
+console.log(tris.length, 'triangles in', pieces.length, 'pieces; ground at', (groundY / S).toFixed(5));
 
 const COLOUR_BINS = 5;
 // ---- output -----------------------------------------------------------------------------------
@@ -135,7 +163,7 @@ function writeMesh(outDoc, buffer, scene, paint, name, triList, simplify) {
   let idx = new Uint32Array(I);
   const pos = new Float32Array(P), col = new Float32Array(P.length);
   for (let w = 0; w < P.length / 3; w++) for (let c = 0; c < 3; c++) col[w * 3 + c] = C[w * 4 + c] / C[w * 4 + 3];
-  if (simplify) {
+  if (simplify && idx.length > 0) {
     const [err, keep] = simplify;
     const target = Math.max(36, Math.floor((idx.length / 3) * keep)) * 3;
     [idx] = MeshoptSimplifier.simplifyWithAttributes(idx, pos, 3, col, 3, [0.6, 0.6, 0.6], null, Math.min(idx.length, target), err, ['ErrorAbsolute']);
@@ -162,141 +190,112 @@ const paint = outDoc.createMaterial('paint').setBaseColorFactor([1, 1, 1, 1]).se
 
 if (mode === '--pieces') {
   pieces.forEach((pc, i) => writeMesh(outDoc, buffer, scene, paint, `p${i}`, pc.tris, null));
-  const meta = pieces.map((pc, i) => ({ i, n: pc.tris.length, lo: pc.lo.map((v) => +v.toFixed(3)), hi: pc.hi.map((v) => +v.toFixed(3)) }));
+  const meta = pieces.map((pc, i) => ({ i, n: pc.tris.length, m: meshPaths[pc.m], lo: pc.lo.map((v) => +v.toFixed(3)), hi: pc.hi.map((v) => +v.toFixed(3)) }));
   outDoc.getRoot().getAsset().extras = { pieces: meta };
   await new NodeIO().write(out, outDoc);
   process.exit(0);
 }
 
 // ---- which part each piece belongs to ------------------------------------------------------------
-// Seed pieces of each moving part, found by inspecting the pieces (ids are stable: pieces are sorted by
-// position). Loader and stabiliser seeds are given for the machine's left (+x) side; their mirror images
-// make up the right side. Small pieces (pins, bolts, hose clips) that touch a part and lie within its
-// extent go with it; the rest is the frame.
-const SEEDS = {
-  // Backhoe, on the centre line.
-  kingpost: [61, 96, 97, 115, 130, 63, 72, 73],
-  boom: [40, 114, 74, 57, 59, 60, 47, 48, 43, 44, 45, 46, 54, 55],
-  dipper: [4, 16, 17, 19, 20, 21, 8, 24, 25, 26, 30, 31, 32, 53, 23, 28, 34, 38],
-  hoeBucket: [18, 39, 10, 11, 12, 13, 35, 36],
-  hoeRocker: [0, 1, 14, 15, 2, 5, 6],
-  hoeLink: [7],
-  dipperRamA: [62], dipperRamB: [58],
-  bucketRamA: [9], bucketRamB: [3],
-  // Left side (+x): mirrored for the right.
-  stabL: [113, 125, 127, 65, 67, 111, 158, 117, 122, 162, 168, 176, 150, 64, 66, 124, 108, 109, 110],
-  stabRamAL: [138], stabRamBL: [144],
-  armL: [424, 588, 591, 540, 435, 437],
-  ldrBucketL: [622, 626, 631],
-  ldrRockerL: [605, 612],
-  ldrLinkL: [616],
-  tiltRamAL: [558],
-  liftRamL: [455],
-  levelLinkL: [485],
-  tiltRamBL: [594],
-  // The loader bucket's shell, cutting edge and teeth span both sides; the arms' cross-tube too.
-  ldrBucketC: [627, 632, 633],
-  armC: [610],
+// Pieces of each moving part, found by inspecting the pieces (ids are stable: pieces are sorted by
+// position). Loader pieces are given for the +x side; their mirror images make up the -x side. Everything
+// not listed is the frame (cab, bonnet, chassis, mudguards, the stabilisers' housings and cross beams).
+const PARTS = {
+  // Backhoe, on the centre line. The bucket ram works the bucket directly (on the ear behind its pin).
+  kingpost: [40, ...range(41, 58)],
+  boomRamA: [59], boomRamB: [38, 39],
+  boom: [15, 16, 25, 60, 61],
+  dipperRamA: [37], dipperRamB: [24, 27, 28],
+  dipper: [0, 1, 8, 9, 12, 13, 14, 17, 18, 19, 20, 22, 23, 26],
+  bucketRamA: [11, 21], bucketRamB: [7],
+  hoeBucket: [5, 10, ...range(29, 36)],
+  // The bucket's ear behind its pin, with the ram's pin: it turns with the bucket but is not its shell.
+  hoeEar: [2, 3, 4, 6],
+  // Loader (+x side, mirrored). The bell crank on each arm is taken as part of the arm.
+  arm: [288, 289, 290, 291, 294, 296, 297, 309, 416, 421, 425, 427, 432, 433, 438, 439, 442, 452, 458, 459, 464, 466, 469, 498, 501, 505, 521, 528, 529],
+  ldrRocker: [494, 497, 516, 517],
+  ldrLink: [508, 511],
+  ldrBucket: [523, 525, 531, 532],
+  tiltRamA: [445, 474],
+  tiltRamB: [423, 503, 507, 513, 519],
+  liftRam: [313],
+  levelLink: [301, 311, 312, 356, 357, 428],
 };
-// Frame-side pins and brackets at the loader arm's root that touch the arm (left side; mirrored).
-const FRAME = [422, 426, 431, 453, 457, 461, 465, 473, 475, 479, 487, 491, 495, 530];
-const box = (p) => ({ lo: p.lo, hi: p.hi });
+// Loader pieces that span both sides (the bucket's shell and teeth), and +x pieces whose mirror image is not
+// their exact twin (the -x arm is one piece where the +x arm is three; ram rings merged into the tube).
+const BOTH = { ldrBucket: [534, ...range(535, 542)] };
+const MIRROR = { 288: 273, 289: 273, 290: 273, 291: 272, 312: 310, 428: 358, 508: 509 };
+function range(a, b) { return Array.from({ length: b - a + 1 }, (_, i) => a + i); }
+const CENTRE = new Set(['kingpost', 'boomRamA', 'boomRamB', 'boom', 'dipperRamA', 'dipperRamB', 'dipper', 'bucketRamA', 'bucketRamB', 'hoeBucket', 'hoeEar']);
 const mirrorOf = (i) => {
   const p = pieces[i];
-  let best = -1, bd = 0.02;
+  let best = -1, bd = 0.01;
   pieces.forEach((q, j) => {
-    if (j === i || q.tris.length !== p.tris.length) return;
+    if (j === i) return;
     const d = Math.max(Math.abs(q.lo[0] + p.hi[0]), Math.abs(q.hi[0] + p.lo[0]), Math.abs(q.lo[1] - p.lo[1]), Math.abs(q.hi[1] - p.hi[1]), Math.abs(q.lo[2] - p.lo[2]), Math.abs(q.hi[2] - p.hi[2]));
     if (d < bd) { bd = d; best = j; }
   });
   return best;
 };
-const partOf = new Array(pieces.length).fill(null);
-const seeds = {};
-for (let [name, ids] of Object.entries(SEEDS)) {
-  seeds[name] = ids.slice();
-  if (name.endsWith('L')) {
-    // Pieces given from the other side stand for their mirror images.
-    seeds[name] = ids = [...new Set(ids.map((i) => (pieces[i].lo[0] + pieces[i].hi[0] < 0 ? mirrorOf(i) : i)))];
-    const r = name.slice(0, -1) + 'R';
-    seeds[r] = ids.map((i) => { const m = mirrorOf(i); if (m < 0) throw new Error(`no mirror for piece ${i} (${name})`); return m; });
+const partOf = new Array(pieces.length).fill('frame');
+for (const [name, ids] of Object.entries(PARTS)) {
+  for (const i of [...ids, ...(BOTH[name] ?? [])]) {
+    const all = CENTRE.has(name) || BOTH[name]?.includes(i) ? [i] : [i, MIRROR[i] ?? mirrorOf(i)];
+    if (all.includes(-1)) throw new Error(`no mirror for piece ${i} (${name})`);
+    for (const j of all) {
+      if (partOf[j] !== 'frame' && partOf[j] !== name) throw new Error(`piece ${j} in both ${partOf[j]} and ${name}`);
+      partOf[j] = name;
+    }
   }
 }
-for (const i of FRAME) for (const j of [i, mirrorOf(i)]) if (j >= 0) partOf[j] = 'frame';
-for (const [name, ids] of Object.entries(seeds)) for (const i of ids) {
-  if (partOf[i] && partOf[i] !== name) throw new Error(`piece ${i} in both ${partOf[i]} and ${name}`);
-  partOf[i] = name;
-}
-const boxDist = (a, b) => Math.hypot(...[0, 1, 2].map((c) => Math.max(0, a.lo[c] - b.hi[c], b.lo[c] - a.hi[c])));
-const within = (a, b, m) => [0, 1, 2].every((c) => a.lo[c] >= b.lo[c] - m && a.hi[c] <= b.hi[c] + m);
-const partBox = {};
-for (const [name, ids] of Object.entries(seeds)) {
-  const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
-  for (const i of ids) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], pieces[i].lo[c]); hi[c] = Math.max(hi[c], pieces[i].hi[c]); }
-  partBox[name] = { lo, hi };
-}
-// Wheels: pieces wholly inside a wheel's cylinder (tyre, rim, hub, nuts).
-const WHEELS = [
-  { name: 'wheelFL', x: [0.70, 1.25], c: [0.514, 1.321], r: 0.53 },
-  { name: 'wheelFR', x: [-1.25, -0.70], c: [0.514, 1.321], r: 0.53 },
-  { name: 'wheelRL', x: [0.62, 1.25], c: [0.701, -0.811], r: 0.72 },
-  { name: 'wheelRR', x: [-1.25, -0.62], c: [0.701, -0.811], r: 0.72 },
-];
+// Wheels: the source's four wheel groups (tyre, rim, hub, nuts); +x is the machine's left.
 pieces.forEach((p, i) => {
-  if (partOf[i]) return;
-  for (const w of WHEELS) {
-    if (p.lo[0] < w.x[0] || p.hi[0] > w.x[1]) continue;
-    // Its extent about the axle (a whole tyre's box is the circle's own square, so compare per axis).
-    const far = Math.max(Math.abs(p.lo[1] - w.c[0]), Math.abs(p.hi[1] - w.c[0]), Math.abs(p.lo[2] - w.c[1]), Math.abs(p.hi[2] - w.c[1]));
-    if (far <= w.r) { partOf[i] = w.name; return; }
-  }
+  if (!isWheel(meshPaths[p.m])) return;
+  partOf[i] = `wheel${p.lo[2] + p.hi[2] > 0 ? 'F' : 'R'}${p.lo[0] + p.hi[0] > 0 ? 'L' : 'R'}`;
 });
-// Small pieces that touch one part and lie within its extent.
-pieces.forEach((p, i) => {
-  if (partOf[i]) return;
-  if (p.tris.length > 400) { partOf[i] = 'frame'; return; }
-  let best = null, bd = 0.015;
-  for (const [name, ids] of Object.entries(seeds)) {
-    if (!within(box(p), partBox[name], 0.03)) continue;
-    for (const j of ids) { const d = boxDist(box(p), box(pieces[j])); if (d < bd) { bd = d; best = name; } }
-  }
-  partOf[i] = best ?? 'frame';
-});
-// Both sides of the loader and its linkage move as one; only the two stabilisers move on their own.
-const finalName = (n) => (n.startsWith('stab') || n.startsWith('wheel') ? n : n.replace(/[LRC]$/, ''));
+// Triangle-level splits: the stabilisers' inner legs out of their housings (the leg is the part below
+// the housing's collar), the bucket's ear (around the ram's pin) out of the dipper's nose plates, and the
+// see-through window panes out of everything.
+const STAB_COLLAR = 0.415, EAR_Z = -3.99;
 const parts = new Map();
-// The glass: the texture's see-through texels (cab windows, lamps' lenses), taken out of the frame as a part of its own.
-const GLASS_ALPHA = 0.85;
-const glassTris = [];
+const add = (name, t) => { if (!parts.has(name)) parts.set(name, []); parts.get(name).push(t); };
+const centroid = (t, c) => (tris[t].p[c] + tris[t].p[3 + c] + tris[t].p[6 + c]) / 3;
 pieces.forEach((p, i) => {
-  if (partOf[i] !== 'frame') return;
-  const keep = p.tris.filter((t) => tris[t].c[3] >= GLASS_ALPHA);
-  if (keep.length === p.tris.length) return;
-  for (const t of p.tris) if (tris[t].c[3] < GLASS_ALPHA) glassTris.push(t);
-  p.tris = keep;
+  for (const t of p.tris) {
+    let name = partOf[i];
+    if (tris[t].glass) name = 'glass';
+    else if (name === 'frame' && /polySurface782/.test(meshPaths[p.m]) && centroid(t, 1) < STAB_COLLAR && Math.abs(centroid(t, 0)) > 0.6 && centroid(t, 2) < -1.5) {
+      name = centroid(t, 0) > 0 ? 'stabL' : 'stabR';
+    } else if (name === 'dipper' && (i === 0 || i === 1) && centroid(t, 2) < EAR_Z) name = 'hoeEar';
+    add(name, t);
+  }
 });
-console.log(glassTris.length, 'glass triangles');
-pieces.forEach((p, i) => { const n = finalName(partOf[i]); if (!parts.has(n)) parts.set(n, []); parts.get(n).push(i); });
+// The inner legs reach up inside their housings, so that drawn out they still meet them.
+for (const s of ['stabL', 'stabR']) {
+  const seen = new Set();
+  for (const t of parts.get(s)) {
+    if (seen.has(t)) continue; seen.add(t);
+    const p = tris[t].p;
+    for (let k = 1; k < 9; k += 3) if (p[k] > 0.2) p[k] = 1.3;
+  }
+}
 
-const trisOf = (name, ids) => (name === 'glass' ? glassTris : ids.flatMap((i) => pieces[i].tris));
-parts.set('glass', []);
 if (mode === '--parts') {
-  for (const [name, ids] of [...parts.entries()].sort()) writeMesh(outDoc, buffer, scene, paint, name, trisOf(name, ids), null);
-  outDoc.getRoot().getAsset().extras = { parts: Object.fromEntries([...parts.entries()].map(([n, ids]) => [n, ids])) };
+  for (const [name, ts] of [...parts.entries()].sort()) writeMesh(outDoc, buffer, scene, paint, name, ts, null);
   await new NodeIO().write(out, outDoc);
-  for (const [n, ids] of [...parts.entries()].sort()) console.log(n.padEnd(12), ids.length, 'pieces');
+  for (const [n, ts] of [...parts.entries()].sort()) console.log(n.padEnd(12), ts.length, 'tris');
   process.exit(0);
 }
 
 // ---- the game's model: one node per part, simplified --------------------------------------------
 let total = 0;
-for (const [name, ids] of [...parts.entries()].sort()) {
-  const n = writeMesh(outDoc, buffer, scene, paint, name, trisOf(name, ids), name === 'frame' ? [0.02, 0.08] : name.startsWith('wheel') ? [0.015, 0.15] : [0.008, 0.25]);
+for (const [name, ts] of [...parts.entries()].sort()) {
+  const n = writeMesh(outDoc, buffer, scene, paint, name, ts, name === 'frame' ? [0.01, 0.2] : name.startsWith('wheel') ? [0.012, 0.2] : /Bucket|kingpost|arm/.test(name) ? [0.008, 0.2] : [0.005, 0.4]);
   total += n;
-  console.log(name.padEnd(12), ids.length, 'pieces', n, 'tris');
+  console.log(name.padEnd(12), ts.length, '->', n, 'tris');
 }
 outDoc.getRoot().getAsset().extras = {
-  credit: '"JCB Backhoe Loader 3CX Tractor" by Kyle Burton (https://sketchfab.com/chimeracreations), CC BY 4.0; split into parts, recoloured, maker\'s markings removed and simplified for this game',
+  credit: '"JCB Backhoe loader" by sarvesh12 (https://sketchfab.com/sarvesh903), CC BY 4.0; split into parts, recoloured, maker\'s markings removed and simplified for this game',
 };
 await new NodeIO().write(out, outDoc);
 console.log('total', total, 'tris ->', out);
