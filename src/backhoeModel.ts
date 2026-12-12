@@ -288,9 +288,9 @@ export async function loadBackhoeRig(url: string): Promise<BackhoeRig> {
     dipperBarrel(DRB, de); dipperRod(de, DRB);
     const ke = rotX(BRE, HB, -p.bucket, tmp3);
     bucketBarrel(BRB, ke); bucketRod(ke, BRB);
-    // Stabilisers: drawn up by `stow` when stowed.
-    stabs[0].position.y = stabY - STAB.stow + p.stabL;
-    stabs[1].position.y = stabY - STAB.stow + p.stabR;
+    // Stabilisers: drawn up by `stow` when stowed (0), slid down as they are let down.
+    stabs[0].position.y = stabY + STAB.stow - p.stabL;
+    stabs[1].position.y = stabY + STAB.stow - p.stabR;
   };
   pose({ steerL: 0, steerR: 0, arm: 0, tilt: 0, swing: 0, boom: 0, dipper: 0, bucket: 0, stabL: 0, stabR: 0 });
 

@@ -97,6 +97,10 @@ for (const node of root.listNodes()) {
   if (!mesh) continue;
   const m = meshPaths.length; meshPaths.push(pathOf(node));
   const M = node.getWorldMatrix();
+  // Some meshes are mirror images (a negative scale): their triangles are wound the other way round, so
+  // they are flipped back, or their outer faces would face inwards (and be culled).
+  const det = M[0] * (M[5] * M[10] - M[6] * M[9]) - M[4] * (M[1] * M[10] - M[2] * M[9]) + M[8] * (M[1] * M[6] - M[2] * M[5]);
+  const order = det < 0 ? [0, 2, 1] : [0, 1, 2];
   for (const prim of mesh.listPrimitives()) {
     const mat = prim.getMaterial();
     const f = mat ? mat.getBaseColorFactor() : [1, 1, 1, 1];
@@ -109,7 +113,7 @@ for (const node of root.listNodes()) {
     for (let t = 0; t < idx.length; t += 3) {
       const p = [], u = [];
       for (let k = 0; k < 3; k++) {
-        const v = idx[t + k], x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
+        const v = idx[t + order[k]], x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
         p.push((M[0] * x + M[4] * y + M[8] * z + M[12]) * S, (M[1] * x + M[5] * y + M[9] * z + M[13]) * S - groundY,
           (M[2] * x + M[6] * y + M[10] * z + M[14]) * S);
         if (uv) u.push(uv[v * 2], uv[v * 2 + 1]);
