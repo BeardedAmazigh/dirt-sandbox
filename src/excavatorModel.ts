@@ -37,6 +37,9 @@ export interface RigTracks {
   halfSpan: number;
   shoeWidth: number;
   pitch: number;
+  /** Idler (front) and sprocket (rear) centres (machine space, y and z) and the track's outer radius round them. */
+  idler: { y: number; z: number; r: number };
+  sprocket: { y: number; z: number; r: number };
   /** Move the chains and spin the wheels: belt travel (m) of the left (+X) and right track. */
   update(phaseLeft: number, phaseRight: number): void;
 }
@@ -82,8 +85,33 @@ const WHEELS: { ids: number[]; kind: 'sprocket' | 'idler' | 'roller' | 'carrier'
 ];
 function range(a: number, b: number) { const r: number[] = []; for (let i = a; i <= b; i++) r.push(i); return r; }
 
-const TRACK_LENGTH_M = 4.45; // real length the undercarriage is scaled to
+const TRACK_LENGTH_M = 4.45; // real length the model is scaled to (before the undercarriage is enlarged)
 const TRACK_BOTTOM_Y = -0.5; // in the physics body's frame
+/**
+ * The undercarriage is enlarged from the model's standard one to a long, wide, low-ground-
+ * pressure crawler: the tracks are pushed outwards and their shoes widened (everything outboard
+ * of the carbody is stretched sideways by UC_WIDEN), and the whole undercarriage is made longer
+ * and taller about the ground. The house rides up on the taller carbody.
+ */
+const UC_INNER = 0.85; // half-width of the carbody, left as it is (m)
+const UC_WIDEN = 1.3;
+const UC_LONG = 1.12;
+const UC_TALL = 1.12;
+/** Undercarriage transform, machine space. */
+function enlargeUC(v: THREE.Vector3) {
+  const ax = Math.abs(v.x);
+  if (ax > UC_INNER) v.x = Math.sign(v.x) * (UC_INNER + (ax - UC_INNER) * UC_WIDEN);
+  v.y = TRACK_BOTTOM_Y + (v.y - TRACK_BOTTOM_Y) * UC_TALL;
+  v.z *= UC_LONG;
+  return v;
+}
+function enlargeGeo(g: THREE.BufferGeometry) {
+  const p = g.attributes.position as THREE.BufferAttribute, v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) { enlargeUC(v.fromBufferAttribute(p, i)); p.setXYZ(i, v.x, v.y, v.z); }
+  p.needsUpdate = true;
+  g.computeBoundingBox(); g.computeBoundingSphere();
+  return g;
+}
 
 type Part = 'under' | 'house' | 'boom' | 'stick' | 'bucket' | 'rocker' | 'hlink' | keyof typeof CYL;
 
@@ -133,6 +161,7 @@ export async function loadExcavatorRig(url: string): Promise<ExcavatorRig> {
   const model = new THREE.Group();
   const under = new THREE.Group();
   const house = new THREE.Group(); house.position.copy(swingPivot);
+  house.position.y += (UC_TALL - 1) * (swingPivot.y - TRACK_BOTTOM_Y); // on the taller undercarriage
   const boom = new THREE.Group(); boom.position.copy(foot).sub(swingPivot);
   const stick = new THREE.Group(); stick.position.copy(bs).sub(foot);
   const bucket = new THREE.Group(); bucket.position.copy(pb).sub(bs);
@@ -184,7 +213,7 @@ export async function loadExcavatorRig(url: string): Promise<ExcavatorRig> {
   meshes.forEach((m, i) => {
     if (trackOnly.has(i)) return;
     const part = partOf.get(i)!;
-    lists.set(part, [...(lists.get(part) ?? []), { g: baked(m), mat: matFor(m) }]);
+    lists.set(part, [...(lists.get(part) ?? []), { g: part === 'under' ? enlargeGeo(baked(m)) : baked(m), mat: matFor(m) }]);
   });
   for (const part of ['under', 'house', 'boom', 'stick', 'bucket', 'rocker', 'hlink'] as const) {
     const pv = pivotOf[part];
@@ -280,7 +309,7 @@ export async function loadExcavatorRig(url: string): Promise<ExcavatorRig> {
     }
   };
 
-  const tracks = buildTracks(meshes, G, s, under, baked, matFor, addMerged);
+  const tracks = buildTracks(meshes, G, s, under, (m) => enlargeGeo(baked(m)), matFor, addMerged);
 
   model.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; }
@@ -303,7 +332,7 @@ function buildTracks(meshes: THREE.Mesh[], G: THREE.Matrix4, s: number, under: T
   const centreOf = (ids: number[]) => {
     const b = new THREE.Box3();
     for (const i of ids) b.union(new THREE.Box3().setFromObject(meshes[i]));
-    return { c: b.getCenter(new THREE.Vector3()).applyMatrix4(G), r: (b.max.y - b.min.y) * s / 2 };
+    return { c: enlargeUC(b.getCenter(new THREE.Vector3()).applyMatrix4(G)), r: (b.max.y - b.min.y) * s / 2 * UC_TALL };
   };
 
   // Wheels, each in its own group pivoting about its axle.
@@ -402,5 +431,6 @@ function buildTracks(meshes: THREE.Mesh[], G: THREE.Matrix4, s: number, under: T
 
   const contacts: THREE.Vector3[] = [];
   for (const o of [...geo.roller, ...geo.idler, ...geo.sprocket]) contacts.push(new THREE.Vector3(o.x, 0, o.z));
-  return { contacts, halfSpan, shoeWidth: shoeSize.x, pitch, update };
+  const outer = (o: { y: number; z: number }) => ({ y: o.y, z: o.z, r: o.y - (shoeY - halfThick) });
+  return { contacts, halfSpan, shoeWidth: shoeSize.x, pitch, update, idler: outer(idl), sprocket: outer(spr) };
 }

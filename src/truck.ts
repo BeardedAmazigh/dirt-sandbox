@@ -36,24 +36,42 @@ const TYRE = {
   rayUp: 0.25, rayExtra: 0.4,
 };
 const DRIVE = {
-  maxSpeed: 11, // m/s (≈ 40 km/h)
+  maxSpeed: 11, // m/s (≈ 40 km/h), held by the governor
   maxReverse: 2.5,
-  ramp: 0.9, // m/s² commanded speed ramp
-  force: 125000, // N, total tractive force at a crawl (four tandem wheels)
-  power: 120000, // W at the wheels
-  brake: 85000, // N, total brake force (all wheels): ~0.7 g empty, ~0.3 g loaded
-  stiffness: 300000, hold: 200000, wheelMass: 450, roll: 0.015,
+  force: 95000, // N, total tractive force at a crawl (four tandem wheels), full pedal
+  power: 110000, // W at the wheels
+  /** Pedal response: the engine takes a moment to come up to torque (s). */
+  spool: 1.1,
+  /** Engine braking (N per m/s, total, through the driven wheels) when the pedal is up in gear. */
+  engineBrake: 500,
+  brake: 85000, // N, total brake force (all wheels), full pedal: ~0.7 g empty, ~0.3 g loaded
+  /** How firmly the driven wheels are tied together (inter-axle and cross-axle diff locks), N per m/s. */
+  lock: 40000,
+  stiffness: 300000, hold: 200000, wheelMass: 450,
 };
+/** Rolling resistance (fraction of load): firm ground, and soft fill the tyres sink into. */
+const ROLL = { firm: 0.015, loose: 0.06 };
 /** Steering: lock at a crawl, eased off with speed (a truck is not steered to full lock at 50 km/h). */
-const STEER = { max: 36 * DEG, fast: 9 * DEG, speed: 20 * DEG, accel: 45 * DEG };
+const STEER = { max: 36 * DEG, fast: 9 * DEG, speed: 32 * DEG, accel: 90 * DEG };
 const TIP = { max: 52 * DEG, up: 8 * DEG, down: 12 * DEG, accel: 30 * DEG };
 const GROUND = {
-  compact: { mu: 0.8, K: 0.025 },
-  loose: { mu: 0.6, K: 0.04 },
-  rock: { mu: 0.75, K: 0.01 },
+  compact: { mu: 0.8, K: 0.025, roll: ROLL.firm },
+  loose: { mu: 0.6, K: 0.04, roll: ROLL.loose },
+  rock: { mu: 0.75, K: 0.01, roll: ROLL.firm },
 };
 const SHEAR_SAT = 4;
 const LATERAL = 0.9;
+/** Underside of the frame rails and axles (body frame, m). */
+const FRAME_BOTTOM = -0.15;
+/**
+ * A tyre's side grip builds with its slip angle, not as a dragged block: the carcass deflects
+ * sideways over a stiffness `TYRE_KT` (m) and recovers as it rolls over its relaxation length
+ * (m). Steady cornering stiffness is then about RELAX / TYRE_KT × the tyre's grip per radian,
+ * ~6 for a truck tyre: progressive grip in a bend, and a tandem that scrubs round a tight turn
+ * rather than pinning the truck straight.
+ */
+const TYRE_KT = 0.1;
+const RELAX = 0.6;
 
 function actuate(x: number, v: number, target: number, speed: number, accel: number, dt: number, min: number, max: number): [number, number] {
   const want = THREE.MathUtils.clamp((target - x) * 6, -speed, speed);
@@ -95,7 +113,9 @@ export class DumpTruck {
 
   steer = 0; steerVel = 0;
   tip = 0; tipVel = 0;
-  private cmd = 0;
+  /** Engine torque the pedal has called up so far (0..1), and the brake pedal (0..1). */
+  private torque = 0;
+  private brakePedal = 0;
   cutting = false;
   debug: Record<string, number> = {};
   private pose: TruckPose = { steerL: 0, steerR: 0, tip: 0 };
@@ -112,10 +132,17 @@ export class DumpTruck {
         .setLinearDamping(0.03).setAngularDamping(0.4).setCanSleep(false),
     );
     const vg = GROUPS.vehicle;
-    // Frame rails and the gear under the body, and the cab and engine over the front axle.
-    world.createCollider(RAPIER.ColliderDesc.cuboid(0.55, 0.3, 3.6).setTranslation(0, 0.15, 1.3)
+    // Frame rails and the gear under the body, and the cab and engine over the front axle. Their
+    // undersides follow the truck's: the bumper and the frame's rear end are swept up behind the
+    // tyres, giving ~30° approach and departure angles, and ~0.5 m under the frame between the
+    // axles, so the truck can nose into a dip or over a heap without grounding at once.
+    const hull = (pts: number[][]) => RAPIER.ColliderDesc.convexHull(new Float32Array(pts.flat()))!;
+    const fy = -0.15, fx = 0.55;
+    world.createCollider(hull([-fx, fx].flatMap((x) => [
+      [x, fy, 4.9], [x, fy, -1.2], [x, 0.18, -2.3], [x, 0.45, -2.3], [x, 0.45, 4.9]]))
       .setMass(MASS.frame).setFriction(0.5).setCollisionGroups(vg), this.body);
-    world.createCollider(RAPIER.ColliderDesc.cuboid(1.3, 1.1, 1.65).setTranslation(0, 1.05, 5.6)
+    world.createCollider(hull([-1.3, 1.3].flatMap((x) => [
+      [x, -0.05, 3.95], [x, -0.05, 6.35], [x, 0.3, 7.3], [x, 2.15, 7.25], [x, 2.15, 3.95]]))
       .setMass(MASS.front).setFriction(0.5).setCollisionGroups(vg), this.body);
     // The body follows its tip angle; the load is a mass of its own where the heap is.
     const s = rig.bed;
@@ -241,16 +268,23 @@ export class DumpTruck {
     const thr = THREE.MathUtils.clamp(input.throttle, -1, 1);
     const r0 = this.body.rotation(), lv = this.body.linvel();
     const vf = new THREE.Vector3(lv.x, lv.y, lv.z).dot(new THREE.Vector3(0, 0, 1).applyQuaternion(new THREE.Quaternion(r0.x, r0.y, r0.z, r0.w)));
-    // Pedal against the motion: brakes (all six wheels). No pedal: the engine holds it back a
-    // little, and the brakes hold it once stopped. Pedal: the gearbox drives the wheels towards the
-    // commanded speed, a little ahead of the road speed (no faster than the tyres can take it).
-    const braking = (thr * vf < 0 && Math.abs(vf) > 0.4) || (thr === 0 && Math.abs(vf) < 0.8);
-    const target = thr * (thr >= 0 ? DRIVE.maxSpeed : DRIVE.maxReverse);
-    if (braking) this.cmd = 0;
-    else if (thr === 0) this.cmd += THREE.MathUtils.clamp(-this.cmd, -0.6 * dt, 0.6 * dt);
-    else this.cmd += THREE.MathUtils.clamp(target - this.cmd, -DRIVE.ramp * dt, DRIVE.ramp * dt);
-    this.cmd = THREE.MathUtils.clamp(this.cmd, vf - 1.5, vf + 1.5);
-    if (thr === 0 && this.cmd * vf <= 0) this.cmd = 0;
+    // An automatic truck, driven with one pedal per direction as in the other machines: W/S
+    // against the motion is the brake, pressed as hard as the stick; once (nearly) stopped, it
+    // selects that direction and drives. With W/S along the motion the engine gives torque in
+    // proportion (it spools up over a moment), up to what its power allows at this road speed,
+    // and the governor eases it off at top speed. Pedal up, the truck coasts against engine
+    // braking and rolling resistance, and the brakes hold it once it has stopped.
+    const against = thr * vf < 0 && Math.abs(vf) > 0.3;
+    const parked = thr === 0 && Math.abs(vf) < 0.4;
+    this.brakePedal = against ? Math.abs(thr) : parked ? 1 : 0;
+    const want = against || thr === 0 ? 0 : Math.abs(thr);
+    this.torque += (want - this.torque) * Math.min(1, dt / DRIVE.spool);
+    const dirn = thr !== 0 ? Math.sign(thr) : Math.sign(vf);
+    const top = dirn >= 0 ? DRIVE.maxSpeed : DRIVE.maxReverse;
+    const governor = THREE.MathUtils.clamp((top - Math.abs(vf)) / 1.0, 0, 1);
+    const tract = dirn * this.torque * governor * Math.min(DRIVE.force, DRIVE.power / Math.max(1, Math.abs(vf)));
+    const engineBrake = thr === 0 && !parked ? -DRIVE.engineBrake * vf : 0;
+    const braking = this.brakePedal > 0;
     const t = this.body.translation(), r = this.body.rotation();
     const pos = new THREE.Vector3(t.x, t.y, t.z), rot = new THREE.Quaternion(r.x, r.y, r.z, r.w);
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(rot), down = up.clone().negate();
@@ -291,41 +325,52 @@ export class DumpTruck {
     share(st.filter((s) => !s.w.front && !s.w.left), 1, 0.3);
     for (const s of st) s.w.n = s.normal;
 
-    // Engine power: the force the gearbox can give falls off with road speed.
-    const fDrive = Math.min(DRIVE.force, DRIVE.power / Math.max(1, this.speed));
     const SUB = 8, h = dt / SUB;
-    const fMax = braking ? DRIVE.brake / 6 : fDrive / 4;
+    const brakeMax = this.brakePedal * DRIVE.brake / 6;
+    const driven = st.filter((s) => !s.w.front);
     for (let sub = 0; sub < SUB; sub++) {
+      // The driven wheels' mean speed, each scaled to where it runs in the turn: the diff locks
+      // pull each one towards it, so a wheel off the ground or on a slick patch can't run away
+      // with the drive.
+      let mean = 0;
+      for (const s of driven) mean += s.w.w / ratios[s.i];
+      mean /= driven.length;
       for (const s of st) {
         const w = s.w;
         let fl = 0, ft = 0;
         if (s.normal > 0) {
           const fmax = s.normal * s.soil.mu, K = s.soil.K;
           const slipL = w.w - s.vf, slipT = -s.vl;
-          w.jl += slipL * h; w.jt += slipT * h;
-          let m = Math.hypot(w.jl, w.jt) / K;
+          w.jl += slipL * h;
+          w.jt += (slipT - (Math.abs(s.vf) * w.jt) / RELAX) * h;
+          const ml = w.jl / K, mt = w.jt / TYRE_KT;
+          let m = Math.hypot(ml, mt);
           if (m > SHEAR_SAT) { const k = SHEAR_SAT / m; w.jl *= k; w.jt *= k; m = SHEAR_SAT; }
           if (m > 1e-9) {
             const mag = fmax * (1 - Math.exp(-m));
             fl = (mag * (w.jl / K)) / m;
-            ft = (LATERAL * mag * (w.jt / K)) / m;
+            ft = (LATERAL * mag * (w.jt / TYRE_KT)) / m;
             if (m < SHEAR_SAT) {
-              const cd = (0.1 * fmax) / K;
-              fl += cd * slipL; ft += LATERAL * cd * slipT;
+              fl += ((0.1 * fmax) / K) * slipL; ft += LATERAL * ((0.1 * fmax) / TYRE_KT) * slipT;
               const lim = Math.hypot(fl, ft / LATERAL) / fmax;
               if (lim > 1) { fl /= lim; ft /= lim; }
             }
           }
         } else { w.jl = 0; w.jt = 0; }
         s.fl += fl / SUB; s.ft += ft / SUB;
-        // Tandem wheels: driven, and braked. Front wheels: free rolling, braked.
+        // Tandem wheels: driven (and engine-braked), and braked. Front wheels: free rolling, braked.
         let motor = 0;
-        if (!w.front || braking) {
-          const e = this.cmd * ratios[s.i] - w.w;
-          w.hold = THREE.MathUtils.clamp(w.hold + e * h, -fMax / DRIVE.hold, fMax / DRIVE.hold);
-          motor = THREE.MathUtils.clamp(DRIVE.stiffness * e + DRIVE.hold * w.hold, -fMax, fMax);
+        if (!w.front) {
+          const lockF = THREE.MathUtils.clamp(DRIVE.lock * (mean * ratios[s.i] - w.w), -DRIVE.force / 4, DRIVE.force / 4);
+          motor = (tract + engineBrake) / 4 + lockF;
         }
-        const roll = DRIVE.roll * s.normal * Math.tanh(w.w / 0.05);
+        if (braking) {
+          // The brake holds the wheel still up to its force (stiff, so it doesn't creep).
+          const e = -w.w;
+          w.hold = THREE.MathUtils.clamp(w.hold + e * h, -brakeMax / DRIVE.hold, brakeMax / DRIVE.hold);
+          motor += THREE.MathUtils.clamp(DRIVE.stiffness * e + DRIVE.hold * w.hold, -brakeMax, brakeMax);
+        } else w.hold = 0;
+        const roll = s.soil.roll * s.normal * Math.tanh(w.w / 0.05);
         w.w += ((motor - roll - fl) / (w.front ? DRIVE.wheelMass * 0.5 : DRIVE.wheelMass)) * h;
       }
     }
@@ -336,6 +381,31 @@ export class DumpTruck {
       const f = up.clone().multiplyScalar(s.normal).addScaledVector(s.fwd, s.fl).addScaledVector(s.right, s.ft);
       this.body.applyImpulseAtPoint(f.multiplyScalar(dt), s.point, true);
       if (Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) this.terrain.trample(s.point.x, s.point.z);
+    }
+    this.plough(pos, rot, up);
+  }
+
+  /**
+   * The frame and axles plough loose fill: where they would ride up on a windrow of loose soil,
+   * it is shoved out past the wheels instead of holding the truck up off them. A bank of firm
+   * ground still grounds it. Volume is conserved.
+   */
+  private plough(pos: THREE.Vector3, rot: THREE.Quaternion, up: THREE.Vector3) {
+    const tr = this.terrain;
+    if (up.y < 0.5) return;
+    const p = this.v3, fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(rot), right = new THREE.Vector3(-1, 0, 0).applyQuaternion(rot);
+    for (let lz = -2.0; lz <= 4.6; lz += 0.95) {
+      p.set(0, FRAME_BOTTOM, lz).applyQuaternion(rot).add(pos);
+      if (!tr.inBounds(p.x, p.z, 3)) continue;
+      const ground = tr.heightAt(p.x, p.z);
+      if (ground < p.y - 0.02) continue;
+      const i = tr.index(Math.round(tr.toGrid(p.x)), Math.round(tr.toGrid(p.z)));
+      const floor = Math.max(p.y - 0.06, ground - (tr.loose[i] ?? 0));
+      if (floor >= ground - 0.005) continue;
+      const got = tr.cut(p.x, p.z, fwd.x, fwd.z, 0.7, 0.48, floor, 0.3);
+      if (got <= 0) continue;
+      tr.depositAt(p.x + right.x * 1.9, p.z + right.z * 1.9, got / 2);
+      tr.depositAt(p.x - right.x * 1.9, p.z - right.z * 1.9, got / 2);
     }
   }
 
@@ -370,6 +440,6 @@ export class DumpTruck {
 
   resetContacts() {
     for (const w of this.wheels) { w.prev = null; w.compPrev = null; w.compRate = 0; w.jl = 0; w.jt = 0; w.w = 0; w.hold = 0; }
-    this.cmd = 0;
+    this.torque = 0; this.brakePedal = 0;
   }
 }
