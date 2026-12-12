@@ -4,6 +4,7 @@ import { Renderer } from './render';
 import { Terrain, HALF } from './terrain';
 import { createSky, createLights, createFarTerrain, Grass, Boulders, Bushes, Rocks, River } from './scenery';
 import { Forest } from './trees';
+import { Water } from './water';
 import { loadModelPack, type Vegetation } from './vegetation';
 import { Props } from './props';
 import { Clods } from './dirt';
@@ -64,6 +65,7 @@ async function main() {
   const terrain = new Terrain(world);
   scene.add(terrain.mesh);
   const river = new River(scene);
+  const water = new Water(scene, terrain);
   let veg: Vegetation | null = null;
   try {
     veg = await loadModelPack(import.meta.env.VITE_VEGETATION_URL || `${import.meta.env.BASE_URL}models/vegetation.glb`);
@@ -89,6 +91,7 @@ async function main() {
     bushes.onSurfaceChanged(x0, z0, x1, z1);
     clods.onSurfaceChanged(x0, z0, x1, z1);
     forest.onSurfaceChanged(x0, z0, x1, z1);
+    water.onSurfaceChanged(x0, z0, x1, z1);
     props.onSurfaceChanged(x0, z0, x1, z1);
   };
 
@@ -179,7 +182,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, backhoe, grader, truck, crane, walker, machines, terrain, grains, boulders, forest, props, ctl, world, cam, renderer,
+    excavator, loader, backhoe, grader, truck, crane, walker, machines, terrain, grains, boulders, forest, props, water, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -256,6 +259,7 @@ async function main() {
     props.sync();
     grains.sync(dt);
     for (const m of machines) m.updateVisual();
+    water.update(dt, machines, grains);
 
     // Camera
     const o = input.orbit();

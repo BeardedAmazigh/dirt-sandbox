@@ -648,12 +648,17 @@ export class Terrain {
 
 
 /** The ground's material: vertex colours plus world-space detail, and the rock drawn in the shader (attribute `rocky`). */
+/** How recently the ground was under free water (water.ts), over the whole map; dark and glossy while wet. */
+export const wetUniform: { value: THREE.Texture } = {
+  value: Object.assign(new THREE.DataTexture(new Uint8Array(1), 1, 1, THREE.RedFormat, THREE.UnsignedByteType), { needsUpdate: true }),
+};
+
 export function groundMaterial() {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
   // Fine-scale procedural detail so the 0.5 m colour grid never reads as squares.
   const rockU = {
     uRock: { value: COL_ROCK }, uRockDark: { value: COL_ROCK_DARK }, uRockWarm: { value: COL_ROCK_WARM },
-    uRockHigh: { value: COL_ROCK_HIGH },
+    uRockHigh: { value: COL_ROCK_HIGH }, uWet: wetUniform, uMapHalf: { value: HALF },
   };
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, rockU);
@@ -663,6 +668,7 @@ export function groundMaterial() {
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform vec3 uRock; uniform vec3 uRockDark; uniform vec3 uRockWarm; uniform vec3 uRockHigh;
+        uniform sampler2D uWet; uniform float uMapHalf; float gWet;
         varying float vRocky; varying vec3 vWPos; varying vec3 vWNrm;
         float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -691,7 +697,14 @@ export function groundMaterial() {
         rc *= mix(0.96 + beds * 0.08, tone, steep);
         float lichen = smoothstep(0.62, 0.88, vn(vWPos.xz * 0.7 + face.y * 0.3)) * (0.35 + 0.65 * (1.0 - steep));
         rc = mix(rc, vec3(0.16, 0.19, 0.1), lichen * 0.4);
-        diffuseColor.rgb = mix(diffuseColor.rgb, rc * (0.93 + dn * 0.1), rk);`);
+        diffuseColor.rgb = mix(diffuseColor.rgb, rc * (0.93 + dn * 0.1), rk);
+        // Ground the free water has run over: darker and glossier, drying from the edges in.
+        vec2 wuv = (vWPos.xz + uMapHalf) / (2.0 * uMapHalf);
+        gWet = all(greaterThan(wuv, vec2(0.0))) && all(lessThan(wuv, vec2(1.0))) ? texture2D(uWet, wuv).r : 0.0;
+        gWet = smoothstep(0.05, 0.6, gWet + (dn - 0.5) * 0.25);
+        diffuseColor.rgb *= 1.0 - gWet * 0.38;`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.42, gWet * 0.8);`);
   };
   return mat;
 }

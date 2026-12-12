@@ -705,6 +705,9 @@ export class GranularSim {
   }
 
   get count() { return this.n; }
+  /** Grain positions and velocities (xyz per grain, the first `count` live): read only, for effects. */
+  get positions(): Readonly<Float32Array> { return this.x; }
+  get velocities(): Readonly<Float32Array> { return this.v; }
   /** All earth currently in grains, plus the part-grain carry (for conservation checks). */
   get volume() { return this.n * GRAIN_VOL + this.carry + this.beds.reduce((v, b) => v + b.volume, 0); }
 
