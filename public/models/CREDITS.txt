@@ -29,3 +29,12 @@ truck.glb
   Changes: textures baked into blurred vertex colours (brand markings removed), number plates,
   stickers and small cab-interior parts dropped, mesh simplified, regrouped into parts and
   rigged for animation; repainted at load time (src/paint.ts) to the fleet's worn ochre finish.
+
+crane.glb
+  Derived from "Kraz 250 KS-4562" by Randonavt (https://sketchfab.com/Randonavt)
+  Source: https://sketchfab.com/3d-models/kraz-250-ks-4562-2d21be86e41c45d6ab999026bf573a15
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: textures baked into blurred vertex colours (brand markings removed), number plates,
+  stickers, small cab-interior parts and the ropes dropped, mesh simplified, regrouped into parts
+  and rigged for animation, rescaled; repainted at load time (src/paint.ts) to the fleet's worn
+  ochre finish.

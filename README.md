@@ -2,7 +2,7 @@
 
 A browser earthmoving and farming sandbox: heavy machines, dirt that behaves like a material, and a world that remembers every change.
 
-Status: **Phase 0, feel prototype.** A 384 × 384 m valley, all of it diggable, and four machines, an excavator, a wheel loader, a motor grader and a dump truck, that dig, carry, spread and dump real material.
+Status: **Phase 0, feel prototype.** A 384 × 384 m valley, all of it diggable, and five machines, an excavator, a wheel loader, a motor grader, a dump truck and a truck crane, that dig, carry, spread, dump and lift.
 
 Research and full technical plan: [`docs/research.md`](docs/research.md)
 
@@ -17,7 +17,7 @@ Open the printed URL (default http://localhost:5173). `npm run build` produces a
 
 ## Controls
 
-**V** or **Tab** switches between the excavator, the wheel loader, the motor grader and the dump truck (gamepad: Back/View button). The machine you leave parks with its brakes on.
+**V** or **Tab** switches between the excavator, the wheel loader, the motor grader, the dump truck and the truck crane (gamepad: Back/View button). The machine you leave parks with its brakes on.
 
 Excavator:
 
@@ -70,6 +70,20 @@ Dump truck:
 
 Park it next to the excavator or the loader and drop earth into the body; drive to where it is wanted and tip it out. Pull forward while it pours to spread the load.
 
+Truck crane:
+
+| Key | Action |
+|---|---|
+| W / S | drive forward / reverse; against the motion, brake |
+| A / D | steer |
+| T / G | outriggers: beams out, then jacks down and level / jacks up, then beams in |
+| Q / E | slew the house left / right (with the boom raised off its rest) |
+| I / K | boom up / down |
+| J / L | hoist the hook up / lower it |
+| U / O | hook onto the load under the hook / release it |
+
+Set it up on its outriggers before a heavy lift: it lifts several times as much on them as on its tyres. Lower the hook onto a loose thing (a boulder, a log, a pipe, a bale, a barrier), press U, hoist and slew it where it's wanted, lower it and press O. The panel shows the load against what the crane may lift where the boom points now; the limiter stops the motions that would overload it.
+
 ## What's in the prototype
 
 - **Map** (`src/mapgen.ts`): a 384 m valley ringed by mountains: rolling meadows, a rocky massif and a ridge, a quarry cliff by the start, and a river that runs down the valley at a steadily falling level. The river is shallow with shelving shores, so the excavator can ford it. Soil is deep in the meadows and thin on steep or high ground, where bare rock shows. Beyond the playable square a far-terrain ring of wooded peaks (with snow) closes the horizon.
@@ -84,8 +98,9 @@ Park it next to the excavator or the loader and drop earth into the body; drive 
 - **Rocks and boulders** (`src/scenery.ts`): about 190 loose boulders (quarry rubble, scree, river stones) that roll and can be shoved with the bucket, plus bedded rock outcrops that can't be moved.
 - **Wheel loader** (`src/loader.ts`, `src/loaderModel.ts`): a 19 t articulated loader. One rigid body carries the rear frame; the front frame, its tyres and the lift arm swing about the centre hinge. Each tyre is a spring-damper ray contact; the rear axle oscillates, so its two tyres share their load. Each wheel has its own hydrostatic drive, with speeds set by the turning circle, and the same soil shear grip as the excavator's tracks. The Z-bar linkage (lift arm, bellcrank, tilt link and rams) is solved from its real pin positions each frame. The bucket uses the same grain simulation as the excavator's: drive it into a pile and it fills, curl and lift to carry, dump to tip. Pressing the bucket into firm ground lifts the front axle; the tipping moment of the arm is capped, so the loader never flips forward.
 - **Motor grader** (`src/grader.ts`, `src/graderModel.ts`): a 16 t grader with a 3.5 m moldboard, a front push blade and a rear ripper. Six ray-contact tyres: the front axle oscillates and each side's tandem rocks on its pivot, so each pair shares its load. The four tandem wheels drive; the front wheels roll free and steer with Ackermann geometry. The moldboard hangs from a drawbar on a ball joint: the lift cylinders pitch it (blade up and down) and roll it (bank), the circle turns it and it side-shifts; the cylinders telescope to follow. The moldboard and the push blade cut and shove earth with the same grain simulation as the buckets, but open-ended: with the blade angled, the earth rolls off its trailing end into a windrow. The earth pushes back on the blade's face, so an angled blade also pulls the machine sideways (side draft), and a heap shoved ahead of a blade drags on the machine. The ripper's shanks turn native soil into loose soil to their depth (it then blades off far more easily) and drag in proportion to their depth; rock stops them.
-- **Dump truck** (`src/truck.ts`, `src/truckModel.ts`): a 6×4 truck, 11.7 t empty, carrying up to ~13 m³ (over 20 t) of earth. Six ray-contact wheels on springs that settle ~4 cm empty and ~10 cm loaded, damped so a bump is gone in one swing; each side's rear tandem rocks on its pivot and the front pair shares most of its load through the frame's twist. It drives like an automatic truck: the pedal calls up engine torque (spooling up over a moment), limited by the engine's power at road speed (110 kW at the wheels) and a governor at 40 km/h, so an empty truck is lively and a loaded one pulls away slowly and crawls up a 17° ramp at walking pace. Pedal up, it coasts against engine braking and rolling resistance (higher in soft fill); pedal against the motion brakes all six wheels in proportion, about 0.6 g empty. The four tandem wheels are driven through diff locks, so one wheel off the ground or on a slick patch can't take all the drive. Tyres build side grip with slip angle and relax as they roll, so the truck corners progressively, the tandem scrubs round tight turns, and it turns on a ~10 m circle at full lock. The cab, bumper and frame are shaped for ~30° approach and departure angles and ~0.5 m clearance between the axles, and the frame ploughs a windrow of loose spoil aside instead of grounding on it. Earth dropped into the body settles into a heap (`Bed` in `src/granular.ts`), so a full load costs no more to simulate than an empty truck. The heap's weight sits on the frame where the heap is, so a loaded truck is heavy to start, stop and turn. The heap keeps to its angle of repose with gravity as it points in the body's frame: tip the body and the load slides back and pours over the tail as grains, which pile up behind the truck. A load heaped too high spills off the back or over the sides by itself. The body is lifted by a two-stage ram that telescopes to follow.
-- **Look** (`src/render.ts`, `src/scenery.ts`, `src/paint.ts`): all four machines wear the same worn ochre paint on dark metal, flat-faceted and matte, with grime and soil baked into the lower parts (the excavator and truck models are repainted to match the loader and grader when they load); ink-outline post-process on trees, rocks and machines; a sky with sun glow and drifting cumulus; aerial haze; faceted pines; instanced grass, tinted drier in patches and dotted with wild flowers, that disappears where the ground is disturbed; chunky clods on dirt; procedural ground detail and concavity shading. Bare rock is drawn in world space in the shader (bedding, joints, gullies, cracks, iron staining, lichen), so cliffs stay crisp up close and far away.
+- **Dump truck** (`src/truck.ts` on `src/chassis.ts`, `src/truckModel.ts`): a 6×4 truck, 11.7 t empty, carrying up to ~13 m³ (over 20 t) of earth. Six ray-contact wheels on springs that settle ~4 cm empty and ~10 cm loaded, damped so a bump is gone in one swing; each side's rear tandem rocks on its pivot and the front pair shares most of its load through the frame's twist. It drives like an automatic truck: the pedal calls up engine torque (spooling up over a moment), limited by the engine's power at road speed (110 kW at the wheels) and a governor at 40 km/h, so an empty truck is lively and a loaded one pulls away slowly and crawls up a 17° ramp at walking pace. Pedal up, it coasts against engine braking and rolling resistance (higher in soft fill); pedal against the motion brakes all six wheels in proportion, about 0.6 g empty. The four tandem wheels are driven through diff locks, so one wheel off the ground or on a slick patch can't take all the drive. Tyres build side grip with slip angle and relax as they roll, so the truck corners progressively, the tandem scrubs round tight turns, and it turns on a ~10 m circle at full lock. The cab, bumper and frame are shaped for ~30° approach and departure angles and ~0.5 m clearance between the axles, and the frame ploughs a windrow of loose spoil aside instead of grounding on it. Earth dropped into the body settles into a heap (`Bed` in `src/granular.ts`), so a full load costs no more to simulate than an empty truck. The heap's weight sits on the frame where the heap is, so a loaded truck is heavy to start, stop and turn. The heap keeps to its angle of repose with gravity as it points in the body's frame: tip the body and the load slides back and pours over the tail as grains, which pile up behind the truck. A load heaped too high spills off the back or over the sides by itself. The body is lifted by a two-stage ram that telescopes to follow.
+- **Truck crane** (`src/crane.ts`, `src/craneModel.ts`): a ~21 t crane on the same six-wheeled chassis as the dump truck (the tyres, drivetrain, steering and frame plough are shared, in `src/chassis.ts`), rated 16 t. The house slews and the boom luffs as parts of the truck's rigid body, so where they point moves its centre of mass and it leans on its springs with the boom over the side. The hook block is a body of its own hung from the boom head by a rope joint (taut or slack, never stretched), so it swings when the crane slews or the truck brakes; the winch pays it out and reels it in, taking up slack. The hook takes hold of a loose body where it touches it, so the load hangs from that point and settles under it, and the pull of the rope acts on the boom head: a load too heavy for the reach tips the crane over. The outriggers slide out and their jacks press pads onto the ground until they carry the truck, tyres just clear, levelling it as they go; the pads grip the ground sideways up to their friction. A load-moment limiter works out what the crane may lift where the boom points from its actual stability: the load that would tip it about the nearest edge of what it stands on (the pads, or the tyres' centre lines), from where its centre of mass is with the house and boom as they are, with the rating rules' margins (75% on outriggers, less on tyres), capped by the boom's 16 t and 50 t·m. So it lifts most over the back and the sides, less over the cab, and a fraction on its tyres. It stops hoisting up, lowering the boom and slewing (looking ahead by the distance it takes to stop) wherever those would overload it.
+- **Look** (`src/render.ts`, `src/scenery.ts`, `src/paint.ts`): all the machines wear the same worn ochre paint on dark metal, flat-faceted and matte, with grime and soil baked into the lower parts (the excavator, truck and crane models are repainted to match the loader and grader when they load; the crane keeps its grey carrier and red warning bands); ink-outline post-process on trees, rocks and machines; a sky with sun glow and drifting cumulus; aerial haze; faceted pines; instanced grass, tinted drier in patches and dotted with wild flowers, that disappears where the ground is disturbed; chunky clods on dirt; procedural ground detail and concavity shading. Bare rock is drawn in world space in the shader (bedding, joints, gullies, cracks, iron staining, lichen), so cliffs stay crisp up close and far away.
 
 Stack: TypeScript, Vite, three.js (WebGL2), Rapier (WASM).
 
@@ -100,8 +115,11 @@ src/
   loaderModel.ts  loads and rigs the wheel loader model
   grader.ts     motor grader: tyres, steering, moldboard, push blade, ripper
   graderModel.ts  loads and rigs the motor grader model
-  truck.ts      dump truck: tyres, steering, drive and brakes, tipping body
+  chassis.ts    six-wheeled truck running gear: tyres, steering, drive and brakes, plough
+  truck.ts      dump truck: chassis and tipping body
   truckModel.ts  loads and rigs the dump truck model
+  crane.ts      truck crane: slew, luff, hoist rope and hook, outriggers, load-moment limiter
+  craneModel.ts  loads and rigs the truck crane model
   granular.ts   soil grains (PBD, up to 1800), buckets and blades as colliders, digging, truck beds
   dirt.ts       static clods on disturbed ground
   mapgen.ts     landform: mountains, river, quarry, soil depth, road, yards, fields
@@ -117,6 +135,7 @@ src/
 tools/prep-loader.mjs  converts the source loader model into public/models/loader.glb
 tools/prep-grader.mjs  converts the source grader model into public/models/grader.glb
 tools/prep-truck.mjs  converts the source truck model into public/models/truck.glb
+tools/prep-crane.mjs  converts the source crane model into public/models/crane.glb
 docs/research.md  research and technical plan
 ```
 
@@ -140,6 +159,11 @@ docs/research.md  research and technical plan
   by [Randonavt](https://sketchfab.com/Randonavt) on Sketchfab, licensed **CC BY 4.0** (credit required).
   `tools/prep-truck.mjs` bakes its textures into blurred vertex colours and drops the number plates and
   stickers (no brand markings remain), simplifies it to about 58k triangles, and splits it into rigged parts.
+- Truck crane model: derived from ["Kraz 250 KS-4562"](https://sketchfab.com/3d-models/kraz-250-ks-4562-2d21be86e41c45d6ab999026bf573a15)
+  by [Randonavt](https://sketchfab.com/Randonavt) on Sketchfab, licensed **CC BY 4.0** (credit required).
+  `tools/prep-crane.mjs` bakes its textures into blurred vertex colours and drops the number plates, stickers,
+  cab clutter and ropes (no brand markings remain; the game draws its own ropes), simplifies it to about
+  66k triangles, and splits it into rigged parts.
 
 ## Next up (see roadmap in docs)
 

@@ -1,6 +1,8 @@
 /** What the panel shows about the machine being driven. */
 export interface HudMachine {
   name: string; model: string; travelLabel: string; loadLabel?: string;
+  /** Units of the load and of what has been moved (m³ unless given). */
+  loadUnit?: string; movedUnit?: string;
   speed: number; load: number; bucketCapacity: number; moved: number;
 }
 
@@ -30,6 +32,14 @@ const HELP: Record<string, string> = {
           <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse (brake)</span>
           <kbd>A</kbd><kbd>D</kbd><span>steer</span>
           <kbd>I</kbd><kbd>K</kbd><span>tip body up / lower</span>`,
+  'TRUCK CRANE': `
+          <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse (brake)</span>
+          <kbd>A</kbd><kbd>D</kbd><span>steer</span>
+          <kbd>T</kbd><kbd>G</kbd><span>outriggers out and down / up and in</span>
+          <kbd>Q</kbd><kbd>E</kbd><span>slew house (boom raised)</span>
+          <kbd>I</kbd><kbd>K</kbd><span>boom up / down</span>
+          <kbd>J</kbd><kbd>L</kbd><span>hoist up / lower hook</span>
+          <kbd>U</kbd><kbd>O</kbd><span>hook on the load / release</span>`,
 };
 
 /** HTML overlay: machine panel, stats and key help. */
@@ -45,6 +55,7 @@ export class Hud {
   private travel: HTMLElement;
   private keys: HTMLElement;
   private loadLabel: HTMLElement;
+  private movedUnit: HTMLElement;
   private shown = '';
 
   constructor() {
@@ -56,11 +67,11 @@ export class Hud {
         <div class="row"><span class="label" data-k="travel">TRACKS</span><span class="big" data-k="speed">0.0</span><span class="unit">km/h</span></div>
         <div class="row"><span class="label" data-k="loadLabel">BUCKET</span>
           <span class="bar"><span data-k="loadBar"></span></span><span class="unit" data-k="loadText">0.00 m³</span></div>
-        <div class="row"><span class="label">MOVED</span><span data-k="moved">0.0</span><span class="unit">m³</span></div>
+        <div class="row"><span class="label">MOVED</span><span data-k="moved">0.0</span><span class="unit" data-k="movedUnit">m³</span></div>
         <div class="hint"><kbd>H</kbd> controls</div>
       </div>
       <div class="stats" data-k="stats"></div>
-      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck” by Randonavt, CC BY 4.0</div>
+      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck” and truck crane from “Kraz 250 KS-4562”, both by Randonavt, CC BY 4.0</div>
       <div class="panel help" data-k="help">
         <div class="title">CONTROLS</div>
         <div class="grid" data-k="keys"></div>
@@ -77,6 +88,7 @@ export class Hud {
     this.speed = q('speed'); this.loadBar = q('loadBar'); this.loadText = q('loadText');
     this.moved = q('moved'); this.stats = q('stats'); this.help = q('help');
     this.title = q('title'); this.travel = q('travel'); this.keys = q('keys'); this.loadLabel = q('loadLabel');
+    this.movedUnit = q('movedUnit');
   }
 
   toggleHelp() { this.help.classList.toggle('hidden'); }
@@ -88,11 +100,15 @@ export class Hud {
       this.travel.textContent = ex.travelLabel;
       this.loadLabel.textContent = ex.loadLabel ?? 'BUCKET';
       this.keys.innerHTML = HELP[ex.name] ?? '';
+      this.movedUnit.textContent = ex.movedUnit ?? 'm³';
     }
     this.speed.textContent = (ex.speed * 3.6).toFixed(1);
     const frac = ex.load / ex.bucketCapacity;
-    this.loadBar.style.width = `${Math.round(frac * 100)}%`;
-    this.loadText.textContent = `${ex.load.toFixed(2)} m³`;
+    this.loadBar.style.width = `${Math.round(Math.min(1, frac) * 100)}%`;
+    this.loadBar.classList.toggle('over', frac > 1);
+    this.loadText.textContent = ex.loadUnit === 't'
+      ? `${ex.load.toFixed(1)} / ${ex.bucketCapacity.toFixed(1)} t`
+      : `${ex.load.toFixed(2)} ${ex.loadUnit ?? 'm³'}`;
     this.moved.textContent = ex.moved.toFixed(1);
     this.stats.textContent = `${fps.toFixed(0)} fps · ${particles} soil grains${muted ? ' · muted' : ''}`;
   }

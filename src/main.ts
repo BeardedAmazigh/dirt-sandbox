@@ -18,11 +18,14 @@ import { loadGraderRig } from './graderModel';
 import { MotorGrader } from './grader';
 import { loadTruckRig } from './truckModel';
 import { DumpTruck } from './truck';
+import { loadCraneRig } from './craneModel';
+import { TruckCrane } from './crane';
 import type { TreeHitters } from './trees';
 
-type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck;
+type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane;
 
 const PHYSICS_DT = 1 / 60;
+const CRANE_AT = { x: 24, z: 8, yaw: Math.PI * 0.5 };
 const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
 
 async function main() {
@@ -95,7 +98,16 @@ async function main() {
   } catch (e) {
     console.warn('Dump truck model failed to load; the truck is not available.', e);
   }
-  const machines: Machine[] = [excavator, loader, grader, truck].filter((m): m is Machine => !!m);
+  let crane: TruckCrane | null = null;
+  try {
+    const crig = await loadCraneRig(`${import.meta.env.VITE_CRANE_URL || `${import.meta.env.BASE_URL}models/crane.glb`}`);
+    crane = new TruckCrane(scene, world, terrain, crig, CRANE_AT.x, CRANE_AT.z, CRANE_AT.yaw);
+  } catch (e) {
+    console.warn('Truck crane model failed to load; the crane is not available.', e);
+  }
+  const machines: Machine[] = [excavator, loader, grader, truck, crane].filter((m): m is Machine => !!m);
+  // The crane's hook takes hold of loose things, not of the other machines.
+  if (crane) for (const m of machines) crane.noLift.add(m.body.handle);
   let active: Machine = excavator;
 
   const input = new Input(renderer.gl.domElement);
@@ -123,7 +135,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, grader, truck, machines, terrain, grains, boulders, forest, props, ctl, world, cam, renderer,
+    excavator, loader, grader, truck, crane, machines, terrain, grains, boulders, forest, props, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
