@@ -9,6 +9,8 @@ export const GROUPS = {
   vehicleNoGround: g(VEHICLE, PROP | VEHICLE),
   /** A wheel's tyre: meets boulders, logs and other machines; the ground is felt through a ray. */
   tyre: g(VEHICLE, PROP | VEHICLE),
+  /** Queries for the machines (their hulls, tyres, bodies), as a tool meets them. */
+  machineQuery: g(VEHICLE, VEHICLE),
   /** Ray queries for track/tyre contact: hit ground and props, not dirt particles. */
   groundQuery: g(VEHICLE, TERRAIN | PROP),
 };

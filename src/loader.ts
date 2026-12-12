@@ -4,6 +4,7 @@ import { GranularSim, Bucket } from './granular';
 import { Terrain } from './terrain';
 import { LAYER_OUTLINE } from './render';
 import { GROUPS } from './groups';
+import { ToolPush, PushShape } from './machineContact';
 import type { LoaderRig } from './loaderModel';
 import type { ExcavatorInput } from './excavator';
 
@@ -192,7 +193,7 @@ export class WheelLoader {
     this.updateColliders();
     this.tyres(dt, input);
     this.armForces(dt);
-    const propStall = this.propReaction(dt);
+    const propStall = this.propReaction(dt) || this.machineReaction(dt);
     if (this.dig(dt) || propStall) {
       [this.arm, this.tilt] = saved;
       this.armVel *= 0.3; this.tiltVel *= 0.3;
@@ -392,6 +393,21 @@ export class WheelLoader {
     if (imp.lengthSq() < 1e-6) return false;
     return this.armReaction(imp.divideScalar(Math.max(dt, 1e-4)), at, dt);
   }
+
+  /** The bucket meeting another machine pushes it, up to what the rams give (machineContact.ts). */
+  private machineReaction(dt: number): boolean {
+    if (!this.pushShape) {
+      this.pushShape = { key: 'bucket', shape: this.bucketCollider.shape, pos: new THREE.Vector3(), rot: new THREE.Quaternion() };
+      this.push = new ToolPush(this.world, ARM_FORCE, [this.body, this.bucketBody]);
+    }
+    this.rig.bucket.getWorldPosition(this.pushShape.pos);
+    this.rig.bucket.getWorldQuaternion(this.pushShape.rot);
+    const r = this.push!.step([this.pushShape], dt);
+    if (r.force.lengthSq() < 1e-6) return false;
+    return this.armReaction(r.force, r.at, dt) || r.stall;
+  }
+  private pushShape: PushShape | null = null;
+  private push: ToolPush | null = null;
 
   private armReaction(force: THREE.Vector3, at: THREE.Vector3, dt: number): boolean {
     const f = force.length();

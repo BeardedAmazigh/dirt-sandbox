@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Terrain } from './terrain';
 import { GROUPS } from './groups';
+import { beingPushed } from './machineContact';
 import type { ExcavatorInput } from './excavator';
 
 /**
@@ -192,7 +193,9 @@ export abstract class TruckChassis {
     // and the governor eases it off at top speed. Pedal up, the truck coasts against engine
     // braking and rolling resistance, and the brakes hold it once it has stopped.
     const against = thr * vf < 0 && Math.abs(vf) > 0.3;
-    const parked = thr === 0 && Math.abs(vf) < 0.4;
+    // Parked, the brakes hold it; but pushed by another machine, it rolls (brakes off, in neutral).
+    const pushedNow = beingPushed(this.body.handle);
+    const parked = thr === 0 && Math.abs(vf) < 0.4 && !pushedNow;
     this.brakePedal = against ? Math.abs(thr) : parked ? 1 : 0;
     const want = against || thr === 0 ? 0 : Math.abs(thr);
     this.torque += (want - this.torque) * Math.min(1, dt / D.spool);
@@ -200,7 +203,7 @@ export abstract class TruckChassis {
     const top = dirn >= 0 ? D.maxSpeed : D.maxReverse;
     const governor = THREE.MathUtils.clamp((top - Math.abs(vf)) / 1.0, 0, 1);
     const tract = dirn * this.torque * governor * Math.min(D.force, D.power / Math.max(1, Math.abs(vf)));
-    const engineBrake = thr === 0 && !parked ? -D.engineBrake * vf : 0;
+    const engineBrake = thr === 0 && !parked && !pushedNow ? -D.engineBrake * vf : 0;
     const braking = this.brakePedal > 0;
     const t = this.body.translation(), r = this.body.rotation();
     const pos = new THREE.Vector3(t.x, t.y, t.z), rot = new THREE.Quaternion(r.x, r.y, r.z, r.w);

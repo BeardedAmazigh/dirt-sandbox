@@ -4,6 +4,7 @@ import { GranularSim, Bucket } from './granular';
 import { Terrain } from './terrain';
 import { LAYER_OUTLINE } from './render';
 import { GROUPS } from './groups';
+import { ToolPush, PushShape, capsulePose } from './machineContact';
 import type { ExcavatorRig } from './excavatorModel';
 
 const DEG = Math.PI / 180;
@@ -396,7 +397,8 @@ export class Excavator {
     this.tracks(dt, input);
     this.armForces(dt);
     const propStall = this.propReaction(dt);
-    if (this.dig(dt, saved) || propStall) {
+    const machineStall = this.machineReaction(dt);
+    if (this.dig(dt, saved) || propStall || machineStall) {
       // Hydraulic stall: the bucket is pressed into something it cannot cut,
       // so the arm stops moving rather than driving through it.
       [this.swing.angle, this.boomJ.angle, this.stickJ.angle, this.bucketJ.angle] = saved;
@@ -685,6 +687,43 @@ export class Excavator {
     this.body.applyImpulseAtPoint(force, at, true);
     return stall;
   }
+
+  /**
+   * The bucket, stick and boom meeting another machine: they push it (see machineContact.ts), up
+   * to what the rams give, and the push comes back on this machine through the arm.
+   */
+  private machineReaction(dt: number): boolean {
+    if (!this.pushShapes) {
+      const shape = this.bucketCollider.shape;
+      this.pushShapes = [
+        { key: 'bucket', shape, pos: new THREE.Vector3(), rot: new THREE.Quaternion() },
+        { key: 'boom', shape: new RAPIER.Capsule(1, 0.32), pos: new THREE.Vector3(), rot: new THREE.Quaternion() },
+        { key: 'stick', shape: new RAPIER.Capsule(1, 0.24), pos: new THREE.Vector3(), rot: new THREE.Quaternion() },
+      ];
+      this.push = new ToolPush(this.world, ARM_FORCE, [this.body, this.bucketBody]);
+    }
+    const [bk, bm, st] = this.pushShapes;
+    const off = this.bucketCollider.translationWrtParent() ?? { x: 0, y: 0, z: 0 };
+    this.bucket.getWorldQuaternion(bk.rot);
+    this.bucket.getWorldPosition(bk.pos).add(new THREE.Vector3(off.x, off.y, off.z).applyQuaternion(bk.rot));
+    const a = this.boom.getWorldPosition(new THREE.Vector3()), b = this.stick.getWorldPosition(new THREE.Vector3());
+    const c = this.bucket.getWorldPosition(new THREE.Vector3());
+    // Arm members: from pin to pin, short of the pins so they don't reach into the house or bucket.
+    const seg = (p: PushShape, from: THREE.Vector3, to: THREE.Vector3, r: number) => {
+      const d = to.clone().sub(from), len = d.length();
+      const inset = Math.min(r + 0.1, len * 0.3);
+      const f = from.clone().addScaledVector(d, inset / len), t = to.clone().addScaledVector(d, -inset / len);
+      capsulePose(f, t, p.pos, p.rot);
+      (p.shape as RAPIER.Capsule).halfHeight = Math.max(0.05, (len - 2 * inset) / 2);
+    };
+    seg(bm, a, b, 0.32);
+    seg(st, b, c, 0.24);
+    const r = this.push!.step(this.pushShapes, dt);
+    if (r.force.lengthSq() < 1e-6) return false;
+    return this.armReaction(r.force, r.at, dt) || r.stall;
+  }
+  private pushShapes: PushShape[] | null = null;
+  private push: ToolPush | null = null;
 
   private tipWorld(out: THREE.Vector3) { return this.bucket.localToWorld(out.copy(this.tipLocal)); }
   private mouthWorld(out: THREE.Vector3) { return this.bucket.localToWorld(out.copy(this.mouthLocal)); }

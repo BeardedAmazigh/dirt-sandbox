@@ -4,6 +4,7 @@ import { GranularSim, Bucket } from './granular';
 import { Terrain } from './terrain';
 import { LAYER_OUTLINE } from './render';
 import { GROUPS } from './groups';
+import { ToolPush, PushShape } from './machineContact';
 import type { GraderRig, GraderPose } from './graderModel';
 import type { ExcavatorInput } from './excavator';
 
@@ -223,6 +224,7 @@ export class MotorGrader {
     this.updateColliders();
     this.tyres(dt, input);
     let stall = this.propReaction(dt);
+    stall = this.machineReaction(dt) || stall;
     let cutting = false, rate = 0;
     for (const b of this.blades) {
       const r = this.dig(b, dt);
@@ -413,6 +415,20 @@ export class MotorGrader {
     }
     return stall;
   }
+
+  /** The blades meeting another machine push it, up to what the cylinders give (machineContact.ts). */
+  private machineReaction(dt: number): boolean {
+    if (!this.push) {
+      this.pushShapes = this.blades.map((b) => ({ key: b.name, shape: b.collider.shape, pos: new THREE.Vector3(), rot: new THREE.Quaternion() }));
+      this.push = new ToolPush(this.world, ARM_FORCE, [this.body, ...this.blades.map((b) => b.body)]);
+    }
+    this.blades.forEach((b, i) => { b.obj.getWorldPosition(this.pushShapes[i].pos); b.obj.getWorldQuaternion(this.pushShapes[i].rot); });
+    const r = this.push.step(this.pushShapes, dt);
+    if (r.force.lengthSq() < 1e-6) return false;
+    return this.toolReaction(r.force, r.at, dt) || r.stall;
+  }
+  private pushShapes: PushShape[] = [];
+  private push: ToolPush | null = null;
 
   private toolReaction(force: THREE.Vector3, at: THREE.Vector3, dt: number): boolean {
     const f = force.length();
