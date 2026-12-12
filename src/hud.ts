@@ -1,6 +1,8 @@
 /** What the panel shows about the machine being driven. */
 export interface HudMachine {
   name: string; model: string; travelLabel: string; loadLabel?: string;
+  /** A special machine (unlocked through missions or bought). */
+  special?: boolean;
   /** Units of the load and of what has been moved (m³ unless given). */
   loadUnit?: string; movedUnit?: string;
   speed: number; load: number; bucketCapacity: number; moved: number;
@@ -10,6 +12,13 @@ const HELP: Record<string, string> = {
   EXCAVATOR: `
           <kbd>W</kbd><kbd>S</kbd><span>drive</span>
           <kbd>A</kbd><kbd>D</kbd><span>turn</span>
+          <kbd>Q</kbd><kbd>E</kbd><span>swing house</span>
+          <kbd>I</kbd><kbd>K</kbd><span>boom up / down</span>
+          <kbd>J</kbd><kbd>L</kbd><span>stick in / out</span>
+          <kbd>U</kbd><kbd>O</kbd><span>bucket curl / dump</span>`,
+  'WALKING EXCAVATOR': `
+          <kbd>W</kbd><kbd>S</kbd><span>walk forward / back</span>
+          <kbd>A</kbd><kbd>D</kbd><span>turn on the spot</span>
           <kbd>Q</kbd><kbd>E</kbd><span>swing house</span>
           <kbd>I</kbd><kbd>K</kbd><span>boom up / down</span>
           <kbd>J</kbd><kbd>L</kbd><span>stick in / out</span>
@@ -71,7 +80,7 @@ export class Hud {
         <div class="hint"><kbd>H</kbd> controls</div>
       </div>
       <div class="stats" data-k="stats"></div>
-      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck” and truck crane from “Kraz 250 KS-4562”, both by Randonavt, CC BY 4.0</div>
+      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck” and truck crane from “Kraz 250 KS-4562”, both by Randonavt, CC BY 4.0 · walking excavator from “Interplanetary Excavator” by Nordban, CC BY-NC 4.0</div>
       <div class="panel help" data-k="help">
         <div class="title">CONTROLS</div>
         <div class="grid" data-k="keys"></div>
@@ -96,7 +105,7 @@ export class Hud {
   update(ex: HudMachine, particles: number, fps: number, muted: boolean) {
     if (this.shown !== ex.name) {
       this.shown = ex.name;
-      this.title.innerHTML = `${ex.name} <span class="model">${ex.model}</span>`;
+      this.title.innerHTML = `${ex.name} <span class="model">${ex.model}</span>${ex.special ? ' <span class="special">SPECIAL</span>' : ''}`;
       this.travel.textContent = ex.travelLabel;
       this.loadLabel.textContent = ex.loadLabel ?? 'BUCKET';
       this.keys.innerHTML = HELP[ex.name] ?? '';

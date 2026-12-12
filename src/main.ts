@@ -20,12 +20,24 @@ import { loadTruckRig } from './truckModel';
 import { DumpTruck } from './truck';
 import { loadCraneRig } from './craneModel';
 import { TruckCrane } from './crane';
+import { loadWalkerRig } from './walkerModel';
 import type { TreeHitters } from './trees';
 
 type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane;
 
 const PHYSICS_DT = 1 / 60;
 const CRANE_AT = { x: 24, z: 8, yaw: Math.PI * 0.5 };
+const WALKER_AT = { x: -4, z: -14, yaw: Math.PI * 0.15 };
+/**
+ * Special machines are not part of the standard fleet: later they will be unlocked through
+ * missions or bought. Until there are missions and a shop, they are all unlocked.
+ */
+const SPECIALS_UNLOCKED = true;
+/** The walking excavator: a heavier machine on four hydraulic legs. */
+const WALKER_SPEC = {
+  name: 'WALKING EXCAVATOR', model: 'STRIDER', travelLabel: 'LEGS', special: true,
+  mass: 30000, armMass: 3600, armForce: 190000, swingTorque: 95000,
+};
 const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
 
 async function main() {
@@ -105,7 +117,16 @@ async function main() {
   } catch (e) {
     console.warn('Truck crane model failed to load; the crane is not available.', e);
   }
-  const machines: Machine[] = [excavator, loader, grader, truck, crane].filter((m): m is Machine => !!m);
+  let walker: Excavator | null = null;
+  if (SPECIALS_UNLOCKED) {
+    try {
+      const wrig = await loadWalkerRig(`${import.meta.env.VITE_WALKER_URL || `${import.meta.env.BASE_URL}models/walker.glb`}`);
+      walker = new Excavator(scene, world, terrain, grains, WALKER_AT.x, WALKER_AT.z, WALKER_AT.yaw, wrig, WALKER_SPEC);
+    } catch (e) {
+      console.warn('Walking excavator model failed to load; it is not available.', e);
+    }
+  }
+  const machines: Machine[] = [excavator, loader, grader, truck, crane, walker].filter((m): m is Machine => !!m);
   // The crane's hook takes hold of loose things, not of the other machines.
   if (crane) for (const m of machines) crane.noLift.add(m.body.handle);
   let active: Machine = excavator;
@@ -135,7 +156,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, grader, truck, crane, machines, terrain, grains, boulders, forest, props, ctl, world, cam, renderer,
+    excavator, loader, grader, truck, crane, walker, machines, terrain, grains, boulders, forest, props, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,

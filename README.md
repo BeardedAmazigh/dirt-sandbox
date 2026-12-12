@@ -17,7 +17,7 @@ Open the printed URL (default http://localhost:5173). `npm run build` produces a
 
 ## Controls
 
-**V** or **Tab** switches between the excavator, the wheel loader, the motor grader, the dump truck and the truck crane (gamepad: Back/View button). The machine you leave parks with its brakes on.
+**V** or **Tab** switches between the excavator, the wheel loader, the motor grader, the dump truck, the truck crane and the walking excavator (gamepad: Back/View button). The machine you leave parks with its brakes on.
 
 Excavator:
 
@@ -84,6 +84,16 @@ Truck crane:
 
 Set it up on its outriggers before a heavy lift: it lifts several times as much on them as on its tyres. Lower the hook onto a loose thing (a boulder, a log, a pipe, a bale, a barrier), press U, hoist and slew it where it's wanted, lower it and press O. The panel shows the load against what the crane may lift where the boom points now; the limiter stops the motions that would overload it.
 
+Walking excavator (special machine):
+
+| Key | Action |
+|---|---|
+| W / S | walk forward / back (about 1.2 km/h) |
+| A / D | turn on the spot |
+| Q / E, I / K, J / L, U / O | swing, boom, stick, bucket, as on the excavator |
+
+It is marked **SPECIAL** in the panel. Special machines are meant to be unlocked later through missions or bought; for now `SPECIALS_UNLOCKED` in `src/main.ts` puts it in the fleet from the start.
+
 ## What's in the prototype
 
 - **Map** (`src/mapgen.ts`): a 384 m valley ringed by mountains: rolling meadows, a rocky massif and a ridge, a quarry cliff by the start, and a river that runs down the valley at a steadily falling level. The river is shallow with shelving shores, so the excavator can ford it. Soil is deep in the meadows and thin on steep or high ground, where bare rock shows. Beyond the playable square a far-terrain ring of wooded peaks (with snow) closes the horizon.
@@ -105,6 +115,7 @@ Set it up on its outriggers before a heavy lift: it lifts several times as much 
 
 Stack: TypeScript, Vite, three.js (WebGL2), Rapier (WASM).
 
+- **Walking excavator** (`src/legs.ts`, `src/walkerModel.ts`): a 30 t excavator on four legs instead of tracks, with a longer arm (about 9.5 m reach, 3.3 m³ bucket); the house, arm, digging and machine contacts are the excavator's. Each leg is a hip, thigh, shin and foot posed by two-bone IK. A planted foot is a vertical spring-damper actuator that holds its hip at standing height within the leg's reach, and it pushes the body sideways by grip on the ground (friction-limited, so a foot overloaded sideways slides). It walks with a crawl gait, one leg at a time (back left, front left, back right, front right), and before each step it sways the body so the whole machine's centre of mass, arm and load included, sits inside the triangle of the three feet that stay down. Swinging feet lift on an arc and land where the stride will need them, on the ground they find; landing presses loose fill down. It turns on the spot, steps over a 1.1 m trench and up a 0.6 m ledge, climbs 30° slopes and walks into and out of a pit.
 ## Layout
 
 ```
@@ -134,10 +145,13 @@ src/
   audio.ts      synthesized engine and hydraulics
   groups.ts     physics collision groups
   machineContact.ts  buckets, blades and arms pressing on the other machines
+  legs.ts       walking excavator's legs: stance forces, crawl gait, body sway, foot IK
+  walkerModel.ts  loads and rigs the walking excavator model
 tools/prep-loader.mjs  converts the source loader model into public/models/loader.glb
 tools/prep-grader.mjs  converts the source grader model into public/models/grader.glb
 tools/prep-truck.mjs  converts the source truck model into public/models/truck.glb
 tools/prep-crane.mjs  converts the source crane model into public/models/crane.glb
+tools/prep-walker.mjs  converts the source walking excavator model into public/models/walker.glb
 docs/research.md  research and technical plan
 ```
 
@@ -166,6 +180,11 @@ docs/research.md  research and technical plan
   `tools/prep-crane.mjs` bakes its textures into blurred vertex colours and drops the number plates, stickers,
   cab clutter and ropes (no brand markings remain; the game draws its own ropes), simplifies it to about
   66k triangles, and splits it into rigged parts.
+- Walking excavator model: derived from ["Interplanetary Excavator"](https://sketchfab.com/3d-models/interplanetary-excavator-75fc66665f20415cbf04c033cbb5beee)
+  by [Nordban](https://sketchfab.com/Nordban) on Sketchfab, licensed **CC BY-NC 4.0** (credit required, no commercial use).
+  Like the excavator, it is a placeholder: it must be replaced, or licensed from the author, before any
+  commercial release, and before it is sold as an in-game purchase. `tools/prep-walker.mjs` bakes its
+  textures into vertex colours, simplifies it to about 23k triangles, and splits it into rigged parts.
 
 ## Next up (see roadmap in docs)
 

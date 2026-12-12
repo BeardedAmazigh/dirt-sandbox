@@ -27,7 +27,8 @@ export interface ExcavatorRig {
   bucketWidth: number;
   /** Re-solve bucket linkage and hydraulic cylinders after joint angles change. */
   update(): void;
-  tracks: RigTracks;
+  /** Crawler tracks (absent on a machine that walks). */
+  tracks?: RigTracks;
 }
 
 export interface RigTracks {

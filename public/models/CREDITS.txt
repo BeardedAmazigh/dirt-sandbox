@@ -38,3 +38,13 @@ crane.glb
   stickers, small cab-interior parts and the ropes dropped, mesh simplified, regrouped into parts
   and rigged for animation, rescaled; repainted at load time (src/paint.ts) to the fleet's worn
   ochre finish.
+
+walker.glb
+  Derived from "Interplanetary Excavator" by Nordban (https://sketchfab.com/Nordban)
+  Source: https://sketchfab.com/3d-models/interplanetary-excavator-75fc66665f20415cbf04c033cbb5beee
+  License: CC BY-NC 4.0 (http://creativecommons.org/licenses/by-nc/4.0/)
+  Non-commercial use only. Placeholder for the prototype; must be replaced (or licensed
+  separately from the author) before any commercial release, including selling it in-game.
+  Changes: textures baked into blurred vertex colours, mesh simplified, regrouped into parts
+  (house, arm, four three-segment legs) and rigged for animation, rescaled; repainted at load
+  time (src/paint.ts) to the fleet's worn ochre finish.

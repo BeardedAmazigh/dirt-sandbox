@@ -6,6 +6,8 @@ import { LAYER_OUTLINE } from './render';
 import { GROUPS } from './groups';
 import { ToolPush, PushShape, capsulePose } from './machineContact';
 import type { ExcavatorRig } from './excavatorModel';
+import type { WalkerRig } from './walkerModel';
+import { Legs } from './legs';
 
 const DEG = Math.PI / 180;
 
@@ -19,6 +21,18 @@ export interface ExcavatorInput {
   aux1?: number; // -1..1 front tool (grader push blade, + = raise)
   aux2?: number; // -1..1 rear tool (grader ripper, + = raise)
 }
+
+/** What sets one excavator apart from another of a different class. */
+export interface ExcavatorSpec {
+  name: string; model: string; travelLabel: string;
+  /** Operating mass (kg), arm's own mass (kg), what the rams push with (N), swing motor torque (N·m). */
+  mass: number; armMass: number; armForce: number; swingTorque: number;
+  /** A special machine (unlocked through missions or bought), not part of the standard fleet. */
+  special?: boolean;
+}
+const STANDARD: ExcavatorSpec = {
+  name: 'EXCAVATOR', model: 'EX-22', travelLabel: 'TRACKS', mass: 22000, armMass: 2600, armForce: 150000, swingTorque: 70000,
+};
 
 interface Joint { angle: number; vel: number; min: number; max: number; speed: number; accel: number; }
 
@@ -40,13 +54,10 @@ const RIDE_HEIGHT = 0.6;
 const RAY_LEN = 0.95;
 const BUCKET_CAPACITY = 0.9; // m³
 /** Boom + stick mass (kg), acting at mid-boom. */
-const ARM_MASS = 2600;
 /** Narrowest half-base of the machine: centre to track edge (m). */
 const TIP_BASE = 1.45;
 /** Most force the rams can put on a boulder or a rock face (N), ~ a 22 t machine's breakout force. */
-const ARM_FORCE = 150000;
 /** Swing motor torque (N·m): what holds the house when the bucket is pushed sideways. */
-const SWING_TORQUE = 70000;
 /** Firm earth the bucket shoves aside with its back or sides (m³/s): past twice this the rams start to bear, past three times they stall. */
 const PUSH_LIMIT = 2.0;
 /** Earth the rams cut per second before they slow to half speed (m³/s). */
@@ -55,9 +66,15 @@ const CUT_EASE = 4.0;
 const CUT_MIN_SPEED = 0.7;
 
 export class Excavator {
-  readonly name = 'EXCAVATOR';
-  readonly model = 'EX-22';
-  readonly travelLabel = 'TRACKS';
+  readonly name: string;
+  readonly model: string;
+  readonly travelLabel: string;
+  readonly special: boolean;
+  private spec: ExcavatorSpec;
+  /** Legs in place of tracks (the walking excavator). */
+  legs: Legs | null = null;
+  /** Centre of the house's collider over the slewing axis (machine frame, at swing 0). */
+  private houseOff = new THREE.Vector3(0, 1.0, -0.4);
   readonly root = new THREE.Group();
   readonly body: RAPIER.RigidBody;
   private houseCollider: RAPIER.Collider;
@@ -126,30 +143,50 @@ export class Excavator {
   private q = new THREE.Quaternion();
 
   constructor(scene: THREE.Scene, private world: RAPIER.World, private terrain: Terrain,
-              private grains: GranularSim, x: number, z: number, yaw = 0, rig: ExcavatorRig | null = null) {
+              private grains: GranularSim, x: number, z: number, yaw = 0, rig: ExcavatorRig | null = null,
+              spec: Partial<ExcavatorSpec> = {}) {
     this.rig = rig;
+    this.spec = { ...STANDARD, ...spec };
+    this.name = this.spec.name; this.model = this.spec.model; this.travelLabel = this.spec.travelLabel;
+    this.special = !!this.spec.special;
+    const legRigs = rig && 'legs' in rig ? (rig as WalkerRig).legs : null;
     if (rig) {
       this.house = rig.house; this.boom = rig.boom; this.stick = rig.stick; this.bucket = rig.bucket;
       this.rest = { ...rig.rest };
       this.tipLocal.copy(rig.tipLocal); this.mouthLocal.copy(rig.mouthLocal);
       this.openingLocal.copy(rig.openingLocal).normalize(); this.bucketW = rig.bucketWidth;
     }
-    const y = terrain.heightAt(x, z) + RIDE_HEIGHT + 0.3;
+    const y = terrain.heightAt(x, z) + (legRigs ? Legs.standHeight + 0.15 : RIDE_HEIGHT + 0.3);
     this.body = world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z)
         .setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw))
         .setLinearDamping(0.05).setAngularDamping(0.6).setCanSleep(false),
     );
     const vehicleGroups = GROUPS.vehicle;
+    const rt = rig?.tracks;
+    const halfSpan = rt ? rt.halfSpan : TRACK_HALF_SPAN;
+    const shoeW = rt ? rt.shoeWidth : 0.6;
+    const idl = rt ? rt.idler : { y: -0.12, z: TRACK_LEN / 2 - 0.38, r: 0.38 };
+    const spr = rt ? rt.sprocket : { y: -0.12, z: -(TRACK_LEN / 2 - 0.38), r: 0.38 };
+    if (legRigs) {
+      // Walking: the frame the legs hang from, high off the ground, and the house over it. The
+      // legs carry the machine through their feet (legs.ts); these solids only meet what the
+      // body itself runs into, or the ground if the legs fold under it.
+      world.createCollider(
+        RAPIER.ColliderDesc.roundCuboid(1.0, 0.6, 1.7, 0.1).setTranslation(0, 0.1, -0.05).setMass(this.spec.mass * 0.45)
+          .setFriction(0.4).setCollisionGroups(vehicleGroups), this.body);
+      this.houseOff.set(-0.3, 2.1, -0.85);
+      this.houseCollider = world.createCollider(
+        RAPIER.ColliderDesc.cuboid(1.7, 1.25, 2.0).setTranslation(this.houseOff.x, this.houseOff.y, this.houseOff.z)
+          .setMass(this.spec.mass * 0.55).setFriction(0.5).setCollisionGroups(vehicleGroups), this.body);
+      this.legs = new Legs(world, terrain, this.body, legRigs, this.spec.mass);
+      this.tipBase = this.legs.tipBase;
+    } else {
     // Undercarriage, 13 t. The tracks touch the ground through the contacts in tracks(); these
     // solids only stop the machine sinking into the ground or something driven onto. The carbody
     // between the tracks has real ground clearance, and each track frame is a long capsule just
     // clear of the ground, nearly frictionless, with rounded ends: on a crest or an edge it slides
     // and rides up rather than catching, while the track contacts do the driving.
-    const halfSpan = rig ? rig.tracks.halfSpan : TRACK_HALF_SPAN;
-    const shoeW = rig ? rig.tracks.shoeWidth : 0.6;
-    const idl = rig ? rig.tracks.idler : { y: -0.12, z: TRACK_LEN / 2 - 0.38, r: 0.38 };
-    const spr = rig ? rig.tracks.sprocket : { y: -0.12, z: -(TRACK_LEN / 2 - 0.38), r: 0.38 };
     this.tipBase = halfSpan + shoeW / 2;
     // Only touches if the track springs are crushed well past their working range.
     const frameR = 0.3, frameY = -RIDE_HEIGHT + 0.36 + frameR;
@@ -170,7 +207,8 @@ export class Excavator {
     this.houseCollider = world.createCollider(
       RAPIER.ColliderDesc.cuboid(1.25, 0.6, 1.5).setTranslation(0, 1.0, -0.4).setMass(9000)
         .setFriction(0.5).setCollisionGroups(vehicleGroups), this.body);
-    this.totalMass = 22000;
+    }
+    this.totalMass = this.spec.mass;
 
     // Kinematic bucket collider so the bucket can shove boulders and dirt.
     this.bucketBody = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased());
@@ -181,7 +219,9 @@ export class Excavator {
       this.bucketBody);
 
     const pts: THREE.Vector3[] = [];
-    if (rig) {
+    if (legRigs) {
+      // No track contacts.
+    } else if (rig?.tracks) {
       pts.push(...rig.tracks.contacts);
       this.shoeWidth = rig.tracks.shoeWidth;
     } else {
@@ -190,14 +230,14 @@ export class Excavator {
       }
     }
     const zs = pts.map((p) => p.z);
-    this.segLen = (Math.max(...zs) - Math.min(...zs)) / (pts.length / 2 - 1);
+    if (pts.length) this.segLen = (Math.max(...zs) - Math.min(...zs)) / (pts.length / 2 - 1);
     const down = new THREE.Vector3(0, -1, 0), along = new THREE.Vector3(0, 0, 1);
     for (const p of pts) {
       this.contacts.push({ local: p.clone().setY(0), dir: down.clone(), tan: along.clone(), bottom: true, side: p.x > 0 ? 1 : -1, jl: 0, jt: 0, prev: null, n: 0 });
     }
     // Round the front of the idler and the back of the sprocket. The spring is unloaded a little
     // proud of the drawn track, so these touch before the steel would.
-    for (const side of [-1, 1]) {
+    for (const side of legRigs ? [] : [-1, 1]) {
       for (const [w, front] of [[idl, 1], [spr, -1]] as const) {
         for (const deg of ARC_CONTACTS) {
           const a = deg * Math.PI / 180;
@@ -387,14 +427,15 @@ export class Excavator {
 
     // Swing collider follows the house.
     const sq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.swing.angle);
-    const off = new THREE.Vector3(0, 0, -0.4).applyQuaternion(sq);
-    this.houseCollider.setTranslationWrtParent({ x: off.x, y: 1.0, z: off.z });
+    const off = new THREE.Vector3(this.houseOff.x, 0, this.houseOff.z).applyQuaternion(sq);
+    this.houseCollider.setTranslationWrtParent({ x: off.x, y: this.houseOff.y, z: off.z });
     this.houseCollider.setRotationWrtParent(sq);
 
     this.syncVisual();
     this.root.updateMatrixWorld(true);
 
-    this.tracks(dt, input);
+    if (this.legs) this.legs.step(dt, input.throttle, input.steer, this.machineCom());
+    else this.tracks(dt, input);
     this.armForces(dt);
     const propStall = this.propReaction(dt);
     const machineStall = this.machineReaction(dt);
@@ -615,6 +656,19 @@ export class Excavator {
     }
   }
 
+  /** The whole machine's centre of mass, arm and load included (machine frame, x and z). */
+  machineCom() {
+    const c = this.body.worldCom();
+    const body = this.root.worldToLocal(new THREE.Vector3(c.x, c.y, c.z));
+    const boomMid = this.root.worldToLocal(this.boom.getWorldPosition(new THREE.Vector3())
+      .add(this.stick.getWorldPosition(new THREE.Vector3())).multiplyScalar(0.5));
+    const bucketAt = this.root.worldToLocal(this.bucket.getWorldPosition(new THREE.Vector3()));
+    const bucketMass = 1400 + Math.min(this.load, this.bucketCapacity) * 1700;
+    const m = this.spec.armMass + bucketMass;
+    return body.multiplyScalar(this.totalMass).addScaledVector(boomMid, this.spec.armMass).addScaledVector(bucketAt, bucketMass)
+      .divideScalar(this.totalMass + m).setY(0);
+  }
+
   /** Arm, bucket and payload weight act on the chassis where they really are. */
   private armForces(dt: number) {
     const g = 9.81;
@@ -634,10 +688,10 @@ export class Excavator {
     // track edge), as a machine's rated lift is. Only the arm pushing on something can tilt it.
     const com = this.body.worldCom();
     const lever = (p: THREE.Vector3) => Math.hypot(p.x - com.x, p.z - com.z);
-    const moment = ARM_MASS * lever(boomMid) + bucketMass * lever(bucketAt);
+    const moment = this.spec.armMass * lever(boomMid) + bucketMass * lever(bucketAt);
     const limit = 0.7 * this.totalMass * this.tipBase;
     const k = moment > limit ? limit / moment : 1;
-    this.body.applyImpulseAtPoint({ x: 0, y: -ARM_MASS * g * dt * k, z: 0 }, boomMid, true);
+    this.body.applyImpulseAtPoint({ x: 0, y: -this.spec.armMass * g * dt * k, z: 0 }, boomMid, true);
     this.body.applyImpulseAtPoint({ x: 0, y: -bucketMass * g * dt * k, z: 0 }, bucketAt, true);
   }
 
@@ -679,10 +733,10 @@ export class Excavator {
     const r = new THREE.Vector3(at.x - com.x, 0, at.z - com.z);
     const lever = Math.max(r.length(), 1);
     const tan = new THREE.Vector3(-r.z, 0, r.x).divideScalar(lever);
-    const ft = force.dot(tan), ftMax = SWING_TORQUE / lever;
+    const ft = force.dot(tan), ftMax = this.spec.swingTorque / lever;
     if (Math.abs(ft) > ftMax) { force.addScaledVector(tan, Math.sign(ft) * ftMax - ft); stall = true; }
     const f = force.length();
-    if (f > ARM_FORCE) { force.multiplyScalar(ARM_FORCE / f); stall = true; }
+    if (f > this.spec.armForce) { force.multiplyScalar(this.spec.armForce / f); stall = true; }
     force.multiplyScalar(this.liftable() * dt);
     this.body.applyImpulseAtPoint(force, at, true);
     return stall;
@@ -700,7 +754,7 @@ export class Excavator {
         { key: 'boom', shape: new RAPIER.Capsule(1, 0.32), pos: new THREE.Vector3(), rot: new THREE.Quaternion() },
         { key: 'stick', shape: new RAPIER.Capsule(1, 0.24), pos: new THREE.Vector3(), rot: new THREE.Quaternion() },
       ];
-      this.push = new ToolPush(this.world, ARM_FORCE, [this.body, this.bucketBody]);
+      this.push = new ToolPush(this.world, this.spec.armForce, [this.body, this.bucketBody]);
     }
     const [bk, bm, st] = this.pushShapes;
     const off = this.bucketCollider.translationWrtParent() ?? { x: 0, y: 0, z: 0 };
@@ -801,7 +855,7 @@ export class Excavator {
     let stall = false;
     if (pen > 0) {
       // Limited by hydraulic force: enough to lift the front of the machine, never to flip it.
-      const f = Math.min(pen * 2000000, ARM_FORCE * (1 - bearing));
+      const f = Math.min(pen * 2000000, this.spec.armForce * (1 - bearing));
       // Into the ground: straight up. Into rock: along the rock face's normal, so pushing
       // against a cliff shoves and tilts the machine back.
       const n = new THREE.Vector3(0, 1, 0);
@@ -835,7 +889,8 @@ export class Excavator {
   updateVisual() {
     this.syncVisual();
     this.root.updateMatrixWorld(true);
-    if (this.rig) { this.rig.update(); this.rig.tracks.update(this.beltTravel[0], this.beltTravel[1]); return; }
+    if (this.legs) this.legs.updateVisual(this.root);
+    if (this.rig) { this.rig.update(); this.rig.tracks?.update(this.beltTravel[0], this.beltTravel[1]); return; }
     for (const ram of this.rams) ram.update(this.root);
     // Cleats run around a stadium-shaped loop per track.
     const m = new THREE.Matrix4(), p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3(1, 1, 1);
@@ -864,13 +919,16 @@ export class Excavator {
   /** Debug/tests: fill the bucket with a settled load of soil taken from nowhere. */
   debugFill(volume: number) { this.bucketH.prefill(volume); this.bucketH.load = volume; }
   /** Belt speeds (m/s), left and right. */
-  get beltSpeeds() { return this.belt; }
+  get beltSpeeds() { return this.legs ? [this.legs.speed, 0] : this.belt; }
   /** Shoe pitch (m), for the clank rate. */
-  get shoePitch() { return this.rig ? this.rig.tracks.pitch : TRACK_LEN * 2.4 / CLEATS_PER_TRACK; }
+  get shoePitch() { return this.legs ? 0.6 : this.rig?.tracks ? this.rig.tracks.pitch : TRACK_LEN * 2.4 / CLEATS_PER_TRACK; }
+  /** The walking excavator's feet (debug/tests). */
+  get feet() { return this.legs?.feet ?? []; }
   /** Forget track contact history (after a teleport or reset). */
   resetContacts() {
     for (const c of this.contacts) { c.prev = null; c.jl = 0; c.jt = 0; }
     this.belt = [0, 0]; this.beltCmd = [0, 0]; this.beltHold = [0, 0];
+    this.legs?.reset();
   }
   /** World-space direction the bucket's open face points (debug/tests). */
   openingDir() {
