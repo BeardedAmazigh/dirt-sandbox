@@ -77,7 +77,10 @@ export class Terrain {
   /** All terrain chunk meshes. */
   readonly mesh = new THREE.Group();
   private mat: THREE.MeshStandardMaterial;
-  private chunks: { mesh: THREE.Mesh; lod: number; dirty: boolean }[] = [];
+  private chunks: { mesh: THREE.Mesh; lod: number; dirty: boolean; x0: number; z0: number; x1: number; z1: number }[] = [];
+  /** Chunks with edits since the last update(), each with its edited vertex rectangle (see markDirty). */
+  private edited: number[] = [];
+  private editRect = new Int32Array(CHUNKS * CHUNKS * 4).fill(-1);
   private lodIndex: THREE.BufferAttribute[] = [];
   private view = new THREE.Vector3(4, 0, 6);
   private body: RAPIER.RigidBody;
@@ -147,7 +150,7 @@ export class Terrain {
       m.castShadow = true;
       m.layers.enable(2); // terrain layer for the outline pass
       this.mesh.add(m);
-      this.chunks.push({ mesh: m, lod: -1, dirty: true });
+      this.chunks.push({ mesh: m, lod: -1, dirty: true, x0: 0, z0: 0, x1: N, z1: N });
     }
     this.updateChunks(Infinity);
 
@@ -218,6 +221,12 @@ export class Terrain {
     if (iz < this.sz0) this.sz0 = iz; if (iz > this.sz1) this.sz1 = iz;
     this.meshDirty = true;
     this.colliderDirty = true;
+    // The render chunk's own edit rectangle, so a dig redraws only the rows it changed.
+    const c = Math.min(CHUNKS - 1, (iz / CH) | 0) * CHUNKS + Math.min(CHUNKS - 1, (ix / CH) | 0), r = c * 4, er = this.editRect;
+    if (er[r] < 0) { this.edited.push(c); er[r] = ix; er[r + 1] = iz; er[r + 2] = ix; er[r + 3] = iz; } else {
+      if (ix < er[r]) er[r] = ix; if (iz < er[r + 1]) er[r + 1] = iz;
+      if (ix > er[r + 2]) er[r + 2] = ix; if (iz > er[r + 3]) er[r + 3] = iz;
+    }
     // A vertex on a tile edge belongs to both tiles.
     const tx0 = Math.max(0, Math.floor((ix - 1) / TILE)), tx1 = Math.min(TILES - 1, Math.floor(ix / TILE));
     const tz0 = Math.max(0, Math.floor((iz - 1) / TILE)), tz1 = Math.min(TILES - 1, Math.floor(iz / TILE));
@@ -391,12 +400,22 @@ export class Terrain {
   /** Push pending changes to GPU and physics. */
   update(dt: number) {
     if (this.meshDirty) {
-      // Colours read up to 6 vertices around (ambient occlusion): refresh that far out.
-      const x0 = Math.max(0, this.sx0 - 7), x1 = Math.min(N, this.sx1 + 7);
-      const z0 = Math.max(0, this.sz0 - 7), z1 = Math.min(N, this.sz1 + 7);
-      const c0x = Math.floor(Math.max(0, x0 - 1) / CH), c1x = Math.min(CHUNKS - 1, Math.floor(x1 / CH));
-      const c0z = Math.floor(Math.max(0, z0 - 1) / CH), c1z = Math.min(CHUNKS - 1, Math.floor(z1 / CH));
-      for (let cz = c0z; cz <= c1z; cz++) for (let cx = c0x; cx <= c1x; cx++) this.chunks[cz * CHUNKS + cx].dirty = true;
+      // Colours read up to 6 vertices around (ambient occlusion): refresh that far out, in every chunk it reaches.
+      const er = this.editRect;
+      for (const e of this.edited) {
+        const r = e * 4;
+        const x0 = Math.max(0, er[r] - 7), x1 = Math.min(N, er[r + 2] + 7);
+        const z0 = Math.max(0, er[r + 1] - 7), z1 = Math.min(N, er[r + 3] + 7);
+        er[r] = -1;
+        const c0x = Math.floor(Math.max(0, x0 - 1) / CH), c1x = Math.min(CHUNKS - 1, Math.floor(x1 / CH));
+        const c0z = Math.floor(Math.max(0, z0 - 1) / CH), c1z = Math.min(CHUNKS - 1, Math.floor(z1 / CH));
+        for (let cz = c0z; cz <= c1z; cz++) for (let cx = c0x; cx <= c1x; cx++) {
+          const ch = this.chunks[cz * CHUNKS + cx];
+          if (!ch.dirty) { ch.dirty = true; ch.x0 = x0; ch.z0 = z0; ch.x1 = x1; ch.z1 = z1; continue; }
+          ch.x0 = Math.min(ch.x0, x0); ch.z0 = Math.min(ch.z0, z0); ch.x1 = Math.max(ch.x1, x1); ch.z1 = Math.max(ch.z1, z1);
+        }
+      }
+      this.edited.length = 0;
       this.onSurfaceChanged?.(Math.max(0, this.sx0 - 3), Math.max(0, this.sz0 - 3), Math.min(N, this.sx1 + 3), Math.min(N, this.sz1 + 3));
       this.sx0 = V; this.sz0 = V; this.sx1 = -1; this.sz1 = -1;
       this.meshDirty = false;
@@ -420,7 +439,8 @@ export class Terrain {
       const d = Math.max(0, Math.hypot(this.view.x - wx, this.view.z - wz) - span * 0.71);
       let lod = 0;
       while (lod < LOD_DIST.length && d > LOD_DIST[lod]) lod++;
-      if (ch.dirty || (lod !== ch.lod && budget-- > 0)) {
+      if (ch.dirty && lod === ch.lod) this.patchChunk(c, lod);
+      else if (ch.dirty || (lod !== ch.lod && budget-- > 0)) {
         this.buildChunk(c, lod);
         ch.lod = lod;
         ch.dirty = false;
@@ -430,13 +450,30 @@ export class Terrain {
 
   private buildChunk(c: number, lod: number) {
     const s = LOD_STEPS[lod], n = CH / s, row = n + 1, gv = row * row;
-    const ox = (c % CHUNKS) * CH, oz = ((c / CHUNKS) | 0) * CH;
     const total = gv + 4 * row;
     const pos = new Float32Array(total * 3), col = new Float32Array(total * 3), nrm = new Float32Array(total * 3);
     const rk = new Float32Array(total);
+    this.fillChunk(c, s, pos, col, nrm, rk, 0, n, 0, n);
+    const old = this.chunks[c].mesh.geometry;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    geo.setAttribute('rocky', new THREE.BufferAttribute(rk, 1));
+    geo.setIndex(this.lodIndex[lod]);
+    geo.computeBoundingSphere();
+    this.chunks[c].mesh.geometry = geo;
+    old.dispose();
+  }
+
+  /** Chunk c's vertices in rows j0..j1, columns k0..k1 (LOD step s), and its skirts. */
+  private fillChunk(c: number, s: number, pos: Float32Array, col: Float32Array, nrm: Float32Array, rk: Float32Array,
+                    j0: number, j1: number, k0: number, k1: number) {
+    const n = CH / s, row = n + 1, gv = row * row;
+    const ox = (c % CHUNKS) * CH, oz = ((c / CHUNKS) | 0) * CH;
     const tmp = TMP2;
-    for (let j = 0; j <= n; j++) {
-      for (let k = 0; k <= n; k++) {
+    for (let j = j0; j <= j1; j++) {
+      for (let k = k0; k <= k1; k++) {
         const ix = ox + k * s, iz = oz + j * s, i = iz * V + ix, v = (j * row + k) * 3;
         pos[v] = ix * CELL - HALF; pos[v + 1] = this.height(i); pos[v + 2] = iz * CELL - HALF;
         this.colorFor(i, ix, iz, tmp);
@@ -459,16 +496,34 @@ export class Terrain {
         nrm[v] = nrm[g]; nrm[v + 1] = nrm[g + 1]; nrm[v + 2] = nrm[g + 2];
       }
     }
-    const old = this.chunks[c].mesh.geometry;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
-    geo.setAttribute('rocky', new THREE.BufferAttribute(rk, 1));
-    geo.setIndex(this.lodIndex[lod]);
+  }
+
+  /**
+   * An edited chunk at the same level of detail: rewrite only the edited rows in its existing
+   * buffers and send only those (and the skirts) to the GPU, instead of a whole new geometry.
+   */
+  private patchChunk(c: number, lod: number) {
+    const ch = this.chunks[c];
+    ch.dirty = false;
+    const geo = ch.mesh.geometry;
+    const P = geo.getAttribute('position') as THREE.BufferAttribute;
+    if (!P) { this.buildChunk(c, lod); return; }
+    const s = LOD_STEPS[lod], n = CH / s, row = n + 1, gv = row * row;
+    const ox = (c % CHUNKS) * CH, oz = ((c / CHUNKS) | 0) * CH;
+    const k0 = Math.max(0, Math.floor((ch.x0 - ox) / s)), k1 = Math.min(n, Math.ceil((ch.x1 - ox) / s));
+    const j0 = Math.max(0, Math.floor((ch.z0 - oz) / s)), j1 = Math.min(n, Math.ceil((ch.z1 - oz) / s));
+    if (k0 > k1 || j0 > j1) return;
+    const C = geo.getAttribute('color') as THREE.BufferAttribute, Nm = geo.getAttribute('normal') as THREE.BufferAttribute;
+    const R = geo.getAttribute('rocky') as THREE.BufferAttribute;
+    this.fillChunk(c, s, P.array as Float32Array, C.array as Float32Array, Nm.array as Float32Array, R.array as Float32Array, j0, j1, k0, k1);
+    for (const a of [P, C, Nm, R]) {
+      const w = a.itemSize;
+      a.clearUpdateRanges();
+      a.addUpdateRange(j0 * row * w, (j1 - j0 + 1) * row * w);
+      a.addUpdateRange(gv * w, 4 * row * w);
+      a.needsUpdate = true;
+    }
     geo.computeBoundingSphere();
-    this.chunks[c].mesh.geometry = geo;
-    old.dispose();
   }
 
   /** Water surface at (x, z), or -Infinity where dry. */

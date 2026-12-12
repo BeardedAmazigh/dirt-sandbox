@@ -4,7 +4,7 @@ import { GranularSim, Bucket } from './granular';
 import { Terrain } from './terrain';
 import { LAYER_OUTLINE } from './render';
 import { GROUPS } from './groups';
-import { ToolPush, PushShape } from './machineContact';
+import { ToolPush, PushShape, contactMass } from './machineContact';
 import type { LoaderRig } from './loaderModel';
 import type { ExcavatorInput } from './excavator';
 
@@ -276,7 +276,8 @@ export class WheelLoader {
       const hit = this.world.castRay(new RAPIER.Ray(origin, down), len, true, undefined, GROUPS.groundQuery, undefined, this.body);
       const dist = hit ? hit.timeOfImpact : len;
       const point = origin.clone().addScaledVector(down, dist);
-      const pv = w.prev ? point.clone().sub(w.prev).divideScalar(dt) : new THREE.Vector3();
+      // The tyre's speed over the ground: the body's own velocity there (the ray's hit point jitters over the ground's facets).
+      const bv = this.body.velocityAtPoint(point), pv = new THREE.Vector3(bv.x, bv.y, bv.z);
       w.prev = point.clone();
       w.comp = TYRE.rayUp + w.r - dist;
       // The tyre's damping acts on how fast it is being squashed (not on the ground point's
@@ -287,7 +288,7 @@ export class WheelLoader {
       const compRate = w.compRate;
       w.compPrev = hit ? w.comp : null;
       const normal = hit && w.comp > 0 ? Math.max(0, TYRE.k * w.comp + TYRE.c * compRate) : 0;
-      return { w, i, fwd, right, point, normal, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0 };
+      return { w, i, fwd, right, point, normal, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0, capL: 0, capT: 0 };
     });
     // Oscillating rear axle: the rear tyres share their load.
     const rear = st.filter((s) => !s.w.front);
@@ -296,6 +297,15 @@ export class WheelLoader {
       rear[0].normal = m; rear[1].normal = m;
     }
     for (const s of st) s.w.n = s.normal;
+    // The tyres' slip damping acts at the ground, well below the centre of mass: kept under what the
+    // body can take there in one step (all the tyres in contact pushing together), or it rocks the
+    // machine one way then the other every step.
+    const touching = st.filter((s) => s.normal > 0).length;
+    for (const s of st) {
+      if (s.normal <= 0) continue;
+      s.capL = (0.6 * contactMass(this.body, s.point, s.fwd)) / (dt * touching);
+      s.capT = (0.6 * contactMass(this.body, s.point, s.right)) / (dt * touching);
+    }
 
     const SUB = 8, h = dt / SUB;
     const fMax = (travelling ? DRIVE.force : DRIVE.brake) / 4;
@@ -315,7 +325,7 @@ export class WheelLoader {
             ft = (LATERAL * mag * (w.jt / K)) / m;
             if (m < SHEAR_SAT) {
               const cd = (0.1 * fmax) / K;
-              fl += cd * slipL; ft += LATERAL * cd * slipT;
+              fl += Math.min(cd, s.capL) * slipL; ft += Math.min(LATERAL * cd, s.capT) * slipT;
               const lim = Math.hypot(fl, ft / LATERAL) / fmax;
               if (lim > 1) { fl /= lim; ft /= lim; }
             }

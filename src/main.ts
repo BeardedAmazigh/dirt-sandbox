@@ -226,12 +226,14 @@ async function main() {
 
     acc += dt;
     let steps = 0;
-    while (acc >= PHYSICS_DT && steps < 4) {
+    // At most two steps a frame: when a frame runs late, catching up in full makes the next one later
+    // still (and the frame rate collapses); the simulation runs a little slow instead.
+    while (acc >= PHYSICS_DT && steps < 2) {
       physicsStep();
       acc -= PHYSICS_DT;
       steps++;
     }
-    if (steps === 4) acc = 0;
+    if (steps === 2) acc = Math.min(acc, PHYSICS_DT);
 
     terrain.setView(cam.target);
     terrain.update(dt);

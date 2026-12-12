@@ -4,7 +4,7 @@ import { GranularSim, Bucket } from './granular';
 import { Terrain } from './terrain';
 import { LAYER_OUTLINE } from './render';
 import { GROUPS } from './groups';
-import { ToolPush, PushShape } from './machineContact';
+import { ToolPush, PushShape, contactMass } from './machineContact';
 import { actuate } from './loader';
 import type { BackhoeRig, BackhoePose } from './backhoeModel';
 import type { ExcavatorInput } from './excavator';
@@ -48,6 +48,7 @@ const HOE = {
  * Stabilisers: stroke (m) and rate (m/s); pad, ram and ground as a stiff, hard-damped spring; the pad's grip sideways.
  * Let down, each leg stops once its pad bears and the rear tyre beside it is `clear` off the ground.
  */
+const X_AXIS = new THREE.Vector3(1, 0, 0), Y_AXIS = new THREE.Vector3(0, 1, 0), Z_AXIS = new THREE.Vector3(0, 0, 1);
 const STAB = { max: 0.68, speed: 0.2, k: 1.0e6, c: 2.5e4, mu: 0.7, kLat: 4e5, cLat: 2.5e4, clear: 0.05 };
 const GROUND = {
   compact: { mu: 0.8, K: 0.025 },
@@ -141,8 +142,12 @@ class Tool {
     const ramVel = tipL.clone().sub(this.prevTip).divideScalar(Math.max(dt, 1e-4)).applyQuaternion(rq);
     this.prevTip.copy(tipL);
     const bw = this.group.getWorldPosition(new THREE.Vector3());
-    const bucketVel = bw.clone().sub(this.prevW).divideScalar(Math.max(dt, 1e-4));
     this.prevW.copy(bw);
+    // The bucket's own motion through the earth: the rams' plus the machine driving. Not the frame
+    // rocking on its tyres and pads: earth resisting that would push it back the other way next step
+    // and set the machine buzzing.
+    const lv = body.linvel();
+    const bucketVel = ramVel.clone().add(new THREE.Vector3(lv.x, lv.y, lv.z));
     this.cutting = false;
 
     const probe = this.h.excavate(false);
@@ -417,14 +422,15 @@ export class BackhoeLoader {
       const hit = this.world.castRay(new RAPIER.Ray(origin, down), len, true, undefined, GROUPS.groundQuery, undefined, this.body);
       const dist = hit ? hit.timeOfImpact : len;
       const point = origin.clone().addScaledVector(down, dist);
-      const pv = w.prev ? point.clone().sub(w.prev).divideScalar(dt) : new THREE.Vector3();
+      // The tyre's speed over the ground: the body's own velocity there (the ray's hit point jitters over the ground's facets).
+      const bv = this.body.velocityAtPoint(point), pv = new THREE.Vector3(bv.x, bv.y, bv.z);
       w.prev = point.clone();
       w.comp = TYRE.rayUp + w.r - dist;
       const rawRate = hit && w.compPrev !== null ? (w.comp - w.compPrev) / dt : 0;
       w.compRate += (rawRate - w.compRate) * 0.35;
       w.compPrev = hit ? w.comp : null;
       const normal = hit && w.comp > 0 ? Math.max(0, TYRE.k * w.comp + TYRE.c * w.compRate) : 0;
-      return { w, i, fwd, right, point, normal, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0 };
+      return { w, i, fwd, right, point, normal, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0, capL: 0, capT: 0 };
     });
     // Oscillating front axle: the front tyres share their load.
     const front = st.filter((s) => s.w.front);
@@ -433,6 +439,15 @@ export class BackhoeLoader {
       front[0].normal = m; front[1].normal = m;
     }
     for (const s of st) s.w.n = s.normal;
+    // The tyres' slip damping acts at the ground, well below the centre of mass: kept under what the
+    // body can take there in one step (all the tyres in contact pushing together), or it rocks the
+    // machine one way then the other every step.
+    const touching = st.filter((s) => s.normal > 0).length + this.padN.filter((n) => n > 0).length;
+    for (const s of st) {
+      if (s.normal <= 0) continue;
+      s.capL = (0.6 * contactMass(this.body, s.point, s.fwd)) / (dt * touching);
+      s.capT = (0.6 * contactMass(this.body, s.point, s.right)) / (dt * touching);
+    }
 
     const SUB = 8, h = dt / SUB;
     const fMax = (travelling ? DRIVE.force : DRIVE.brake) / 4;
@@ -452,7 +467,7 @@ export class BackhoeLoader {
             ft = (LATERAL * mag * (w.jt / K)) / m;
             if (m < SHEAR_SAT) {
               const cd = (0.1 * fmax) / K;
-              fl += cd * slipL; ft += LATERAL * cd * slipT;
+              fl += Math.min(cd, s.capL) * slipL; ft += Math.min(LATERAL * cd, s.capT) * slipT;
               const lim = Math.hypot(fl, ft / LATERAL) / fmax;
               if (lim > 1) { fl /= lim; ft /= lim; }
             }
@@ -504,8 +519,9 @@ export class BackhoeLoader {
 
   /** Each stabiliser pad that reaches the ground presses on it: a stiff spring, and it holds its spot sideways. */
   private stabilisers(dt: number) {
-    const v = this.body.linvel(), w = this.body.angvel(), t = this.body.translation();
-    const pos = new THREE.Vector3(t.x, t.y, t.z);
+    // Everything holding the machine up acts together: each pad's damping and lateral grip are kept
+    // under what the body can take at that pad in one step (see contactMass), or it buzzes.
+    const supports = Math.max(1, this.wheels.filter((w) => w.n > 0).length + this.padN.filter((n) => n > 0).length);
     for (let i = 0; i < 2; i++) {
       const pad = this.rig.stabs[i].localToWorld(this.rig.padLocal[i].clone());
       const g = this.terrain.inBounds(pad.x, pad.z, 0) ? this.terrain.heightAt(pad.x, pad.z) : -1e9;
@@ -514,16 +530,19 @@ export class BackhoeLoader {
         this.padN[i] = 0; this.padPrev[i] = null; this.padRate[i] = 0; this.padAnchor[i] = null;
         continue;
       }
-      const raw = this.padPrev[i] !== null ? (pen - this.padPrev[i]!) / dt : 0;
-      this.padRate[i] += (raw - this.padRate[i]) * 0.5;
-      this.padPrev[i] = pen;
-      const n = Math.max(0, STAB.k * pen + STAB.c * this.padRate[i]);
-      this.padN[i] = n;
       const foot = new THREE.Vector3(pad.x, g, pad.z);
+      const bv = this.body.velocityAtPoint(foot), vel = new THREE.Vector3(bv.x, bv.y, bv.z);
+      // How fast the pad is pressing in: the frame's own velocity there (no lag from differencing).
+      this.padRate[i] = -vel.y;
+      this.padPrev[i] = pen;
+      const cap = (d: THREE.Vector3) => contactMass(this.body, foot, d) / (dt * supports);
+      const c = Math.min(STAB.c, 0.6 * cap(Y_AXIS));
+      const n = Math.max(0, STAB.k * pen + c * this.padRate[i]);
+      this.padN[i] = n;
       if (!this.padAnchor[i]) this.padAnchor[i] = foot.clone();
-      const rel = foot.clone().sub(pos);
-      const vel = new THREE.Vector3(v.x, v.y, v.z).add(new THREE.Vector3(w.x, w.y, w.z).cross(rel));
-      const lat = foot.clone().sub(this.padAnchor[i]!).multiplyScalar(-STAB.kLat).addScaledVector(vel, -STAB.cLat);
+      const mLat = Math.min(cap(X_AXIS), cap(Z_AXIS));
+      const cLat = Math.min(STAB.cLat, 0.6 * mLat), kLat = Math.min(STAB.kLat, (0.3 * mLat) / dt);
+      const lat = foot.clone().sub(this.padAnchor[i]!).multiplyScalar(-kLat).addScaledVector(vel, -cLat);
       lat.y = 0;
       if (lat.length() > STAB.mu * n) { lat.setLength(STAB.mu * n); this.padAnchor[i]!.copy(foot); }
       this.body.applyImpulseAtPoint({ x: lat.x * dt, y: n * dt, z: lat.z * dt }, foot, true);

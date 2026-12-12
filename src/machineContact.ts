@@ -164,3 +164,20 @@ export function capsulePose(a: THREE.Vector3, b: THREE.Vector3, pos: THREE.Vecto
   pos.copy(a).add(b).multiplyScalar(0.5);
   rot.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
 }
+
+/**
+ * Effective mass of `body` at world point `p` along unit direction `d` (kg): how much the body,
+ * free to turn, resists a push there. A force applied explicitly over one step must stay well under
+ * this times the step's rate, or the body overshoots and buzzes back and forth every step.
+ */
+export function contactMass(body: RAPIER.RigidBody, p: THREE.Vector3, d: THREE.Vector3): number {
+  const c = body.worldCom();
+  const rx = p.x - c.x, ry = p.y - c.y, rz = p.z - c.z;
+  const ax = ry * d.z - rz * d.y, ay = rz * d.x - rx * d.z, az = rx * d.y - ry * d.x;
+  const M = body.effectiveWorldInvInertia();
+  const ix = M.m11 * ax + M.m12 * ay + M.m13 * az;
+  const iy = M.m12 * ax + M.m22 * ay + M.m23 * az;
+  const iz = M.m13 * ax + M.m23 * ay + M.m33 * az;
+  const inv = body.invMass() + ax * ix + ay * iy + az * iz;
+  return inv > 1e-12 ? 1 / inv : Infinity;
+}

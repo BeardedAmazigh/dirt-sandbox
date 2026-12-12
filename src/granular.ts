@@ -29,11 +29,30 @@ const SUBSTEPS = 2;
 const ITERS = 4;
 const V_MAX = 6;
 const V_FRESH = 2;
+/**
+ * Most speed (m/s) a grain may gain in one substep beyond what it had: pushing overlapping grains
+ * apart, or out of the steel, moves them, but must not fire them off (60 m/s² is far more than any
+ * bucket gives its load).
+ */
+const DV_MAX = 0.5;
 /** Most a grain pouring off a dumping bucket's lip moves across (m/s). */
 const SPILL_SLIDE = 0.5; // newly made grains may not be launched by overlap corrections
 const PLATE = 0.06; // side plate thickness (m)
 const GY = -9.81;
 const HASH = 1 << 14;
+/** Contact pairs are gathered once per substep out to this much beyond touching, then solved every iteration. */
+const PAIR_MARGIN = 0.03;
+/** Spatial hash cell: one cell's neighbours hold every grain within the pair search distance. */
+const CELL_S = 2 * GRAIN_R + PAIR_MARGIN;
+const MAX_PAIRS = MAX * 10;
+/** The own cell, then the 13 neighbour cells whose offset is lexicographically positive. */
+const HALF_NB = (() => {
+  const o = [0, 0, 0];
+  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+    if (a > 0 || (a === 0 && (b > 0 || (b === 0 && c > 0)))) o.push(a, b, c);
+  }
+  return new Int8Array(o);
+})();
 const TINTS = ['#9a4f2a', '#8a4426', '#ad5d32', '#7a3c21', '#b56a3e'].map((c) => new THREE.Color(c));
 
 /** The bucket as a collider for grains: its cross-section measured from the mesh. */
@@ -639,6 +658,8 @@ export class GranularSim {
   private p = new Float32Array(MAX * 3);
   private v = new Float32Array(MAX * 3);
   private still = new Float32Array(MAX);
+  private sp0 = new Float32Array(MAX); // speed before this substep's solve
+  private scores = new Float32Array(MAX);
   private age = new Float32Array(MAX);
   private inB = new Uint8Array(MAX); // id of the bucket the grain is in (cavity or heaped over it), 0 for none
   private shield = new Uint8Array(MAX); // 1: inside a bucket's envelope, so the ground surface (maybe over a buried bucket) does not apply
@@ -652,6 +673,13 @@ export class GranularSim {
   private head = new Int32Array(HASH);
   private next = new Int32Array(MAX);
   private cell = new Int32Array(MAX * 3);
+  // Grain pairs near enough to touch this substep.
+  private pairA = new Int32Array(MAX_PAIRS);
+  private pairB = new Int32Array(MAX_PAIRS);
+  private nPairs = 0;
+  // Per bucket / bed: the grains near it this substep.
+  private near: Int32Array[] = [];
+  private nNear: number[] = [];
 
   private buckets: Bucket[] = [];
   private beds: Bed[] = [];
@@ -782,7 +810,8 @@ export class GranularSim {
         }
         const need = Math.ceil((this.carry + depth * cellA) / GRAIN_VOL) + 1;
         if (this.n + need > MAX && !full) {
-          this.bakeOldest(need + 40); this.buildGrid();
+          // A good batch at once: picking them means sorting every grain.
+          this.bakeOldest(need + 150); this.buildGrid();
           full = this.n + need > MAX;
         }
         if (full) {
@@ -846,19 +875,21 @@ export class GranularSim {
   /** Make room: merge the longest-resting grains outside the buckets into the ground. */
   private bakeOldest(k: number) {
     for (const bk of this.buckets) bk.steelFrame();
-    const score = (i: number) => this.still[i] + this.age[i] * 0.01;
-    const idx: number[] = [];
-    for (let i = 0; i < this.n; i++) if (!this.inB[i]) idx.push(i);
-    idx.sort((a, b) => score(b) - score(a));
+    // The score that k grains reach (a native sort of the scores, not of the grains), then those grains.
+    const scores = this.scores.subarray(0, this.n);
+    let m = 0;
+    for (let i = 0; i < this.n; i++) if (!this.inB[i]) scores[m++] = this.still[i] + this.age[i] * 0.01;
+    if (!m) return;
+    const sorted = scores.subarray(0, m).sort();
+    const cut = sorted[Math.max(0, m - Math.ceil(k * 1.3))]; // a margin for grains under a bucket's steel
     const pick: number[] = [];
-    for (const i of idx) {
-      if (pick.length >= k) break;
+    for (let i = 0; i < this.n && pick.length < k; i++) {
+      if (this.inB[i] || this.still[i] + this.age[i] * 0.01 < cut) continue;
       // Earth merged under a bucket would land in its steel and be dug straight back up.
       if (!this.underSteel(i)) pick.push(i);
     }
     // Highest index first: removeAt() moves the last grain into the freed slot.
-    pick.sort((a, b) => b - a);
-    for (const i of pick) this.bake(i);
+    for (let q = pick.length - 1; q >= 0; q--) this.bake(pick[q]);
   }
 
   bucketTouches(bk: Bucket, x: number, z: number, r: number, y0: number, y1: number): boolean {
@@ -889,7 +920,7 @@ export class GranularSim {
   private hash(ix: number, iy: number, iz: number) { return (((ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791)) >>> 0) & (HASH - 1); }
 
   private insert(i: number) {
-    const cs = 2 * GRAIN_R, I = i * 3;
+    const cs = CELL_S, I = i * 3;
     const cx = Math.floor(this.x[I] / cs), cy = Math.floor(this.x[I + 1] / cs), cz = Math.floor(this.x[I + 2] / cs);
     this.cell[I] = cx; this.cell[I + 1] = cy; this.cell[I + 2] = cz;
     const h = this.hash(cx, cy, cz);
@@ -902,7 +933,7 @@ export class GranularSim {
   }
 
   private occupied(x: number, y: number, z: number) {
-    const cs = 2 * GRAIN_R, d2 = (GRAIN_R * 1.7) ** 2;
+    const cs = CELL_S, d2 = (GRAIN_R * 1.7) ** 2;
     const cx = Math.floor(x / cs), cy = Math.floor(y / cs), cz = Math.floor(z / cs);
     for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
       for (let j = this.head[this.hash(cx + a, cy + b, cz + c)]; j >= 0; j = this.next[j]) {
@@ -999,73 +1030,108 @@ export class GranularSim {
       const k = i * 3;
       v[k + 1] += GY * h;
       v[k] *= 0.998; v[k + 1] *= 0.998; v[k + 2] *= 0.998;
+      this.sp0[i] = Math.sqrt(v[k] * v[k] + v[k + 1] * v[k + 1] + v[k + 2] * v[k + 2]);
       p[k] = x[k]; p[k + 1] = x[k + 1]; p[k + 2] = x[k + 2];
       x[k] += v[k] * h; x[k + 1] += v[k + 1] * h; x[k + 2] += v[k + 2] * h;
     }
     this.buildGrid();
+    this.findPairs();
+    const solids: { centre: THREE.Vector3; radius: number }[] = [...this.buckets, ...this.beds];
+    for (let b = 0; b < solids.length; b++) this.gatherNear(b, solids[b].centre, solids[b].radius + 0.25);
     for (let it = 0; it < ITERS; it++) {
       this.solveContacts();
       this.shield.fill(0, 0, this.n);
-      for (const bk of this.buckets) if (bk.ok) this.solveBucket(bk);
-      for (const bed of this.beds) this.solveBed(bed);
+      this.buckets.forEach((bk, b) => { if (bk.ok) this.solveBucket(bk, this.near[b], this.nNear[b]); });
+      this.beds.forEach((bed, b) => this.solveBed(bed, this.near[this.buckets.length + b], this.nNear[this.buckets.length + b]));
       this.solveGround();
     }
     const ih = 1 / h;
     for (let i = 0; i < n; i++) {
       const k = i * 3;
       let vx = (x[k] - p[k]) * ih, vy = (x[k + 1] - p[k + 1]) * ih, vz = (x[k + 2] - p[k + 2]) * ih;
-      const cap = this.age[i] < 0.2 ? V_FRESH + 2 : V_MAX;
-      const sp = Math.hypot(vx, vy, vz);
+      const cap = Math.min(this.age[i] < 0.2 ? V_FRESH + 2 : V_MAX, this.sp0[i] + DV_MAX);
+      const sp = Math.sqrt(vx * vx + vy * vy + vz * vz);
       if (sp > cap) { const f = cap / sp; vx *= f; vy *= f; vz *= f; }
       v[k] = vx; v[k + 1] = vy; v[k + 2] = vz;
     }
   }
 
-  /** Grain-grain: non-penetration plus static/kinetic friction. */
-  private solveContacts() {
-    const { x, p, cell } = this;
-    const d0 = 2 * GRAIN_R;
-    for (let i = 0; i < this.n; i++) {
+  /** Every pair of grains near enough that they may touch during this substep (each pair once). */
+  private findPairs() {
+    const { x, cell } = this;
+    const r = 2 * GRAIN_R + PAIR_MARGIN, r2 = r * r;
+    const A = this.pairA, B = this.pairB;
+    let np = 0;
+    for (let i = 0; i < this.n && np < MAX_PAIRS; i++) {
       const I = i * 3;
       const ix = cell[I], iy = cell[I + 1], iz = cell[I + 2];
-      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
-        const cx = ix + a, cy = iy + b, cz = iz + c;
+      const xi = x[I], yi = x[I + 1], zi = x[I + 2];
+      // Half the neighbourhood (its own cell and the 13 cells "after" it), so each pair is met once.
+      for (let o = 0; o < 14; o++) {
+        const cx = ix + HALF_NB[o * 3], cy = iy + HALF_NB[o * 3 + 1], cz = iz + HALF_NB[o * 3 + 2];
         for (let j = this.head[this.hash(cx, cy, cz)]; j >= 0; j = this.next[j]) {
-          if (j <= i) continue;
+          if (o === 0 && j <= i) continue;
           const J = j * 3;
           if (cell[J] !== cx || cell[J + 1] !== cy || cell[J + 2] !== cz) continue; // hash collision
-          let dx = x[J] - x[I], dy = x[J + 1] - x[I + 1], dz = x[J + 2] - x[I + 2];
-          const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 >= d0 * d0 || d2 < 1e-12) continue;
-          const d = Math.sqrt(d2);
-          dx /= d; dy /= d; dz /= d;
-          const pen = d0 - d, hp = pen * 0.5;
-          x[I] -= dx * hp; x[I + 1] -= dy * hp; x[I + 2] -= dz * hp;
-          x[J] += dx * hp; x[J + 1] += dy * hp; x[J + 2] += dz * hp;
-          let rx = (x[J] - p[J]) - (x[I] - p[I]), ry = (x[J + 1] - p[J + 1]) - (x[I + 1] - p[I + 1]), rz = (x[J + 2] - p[J + 2]) - (x[I + 2] - p[I + 2]);
-          const rn = rx * dx + ry * dy + rz * dz;
-          rx -= rn * dx; ry -= rn * dy; rz -= rn * dz;
-          const rt = Math.hypot(rx, ry, rz);
-          if (rt < 1e-9) continue;
-          const k = rt < MU_S * pen ? 1 : Math.min(1, (MU_K * pen) / rt);
-          const hx = rx * k * 0.5, hy = ry * k * 0.5, hz = rz * k * 0.5;
-          x[I] += hx; x[I + 1] += hy; x[I + 2] += hz;
-          x[J] -= hx; x[J + 1] -= hy; x[J + 2] -= hz;
+          const dx = x[J] - xi, dy = x[J + 1] - yi, dz = x[J + 2] - zi;
+          if (dx * dx + dy * dy + dz * dz >= r2 || np >= MAX_PAIRS) continue;
+          A[np] = i; B[np] = j; np++;
         }
       }
+    }
+    this.nPairs = np;
+  }
+
+  /** The grains within `r` of a bucket's or bed's centre, for its solver this substep. */
+  private gatherNear(b: number, c: THREE.Vector3, r: number) {
+    let list = this.near[b];
+    if (!list) list = this.near[b] = new Int32Array(MAX);
+    const x = this.x, r2 = r * r;
+    let k = 0;
+    for (let i = 0; i < this.n; i++) {
+      const I = i * 3, ex = x[I] - c.x, ey = x[I + 1] - c.y, ez = x[I + 2] - c.z;
+      if (ex * ex + ey * ey + ez * ez <= r2) list[k++] = i;
+    }
+    this.nNear[b] = k;
+  }
+
+  /** Grain-grain: non-penetration plus static/kinetic friction. */
+  private solveContacts() {
+    const { x, p } = this;
+    const d0 = 2 * GRAIN_R;
+    const A = this.pairA, B = this.pairB;
+    for (let q = 0; q < this.nPairs; q++) {
+      const I = A[q] * 3, J = B[q] * 3;
+      let dx = x[J] - x[I], dy = x[J + 1] - x[I + 1], dz = x[J + 2] - x[I + 2];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 >= d0 * d0 || d2 < 1e-12) continue;
+      const d = Math.sqrt(d2);
+      dx /= d; dy /= d; dz /= d;
+      const pen = d0 - d, hp = pen * 0.5;
+      x[I] -= dx * hp; x[I + 1] -= dy * hp; x[I + 2] -= dz * hp;
+      x[J] += dx * hp; x[J + 1] += dy * hp; x[J + 2] += dz * hp;
+      let rx = (x[J] - p[J]) - (x[I] - p[I]), ry = (x[J + 1] - p[J + 1]) - (x[I + 1] - p[I + 1]), rz = (x[J + 2] - p[J + 2]) - (x[I + 2] - p[I + 2]);
+      const rn = rx * dx + ry * dy + rz * dz;
+      rx -= rn * dx; ry -= rn * dy; rz -= rn * dz;
+      const rt = Math.sqrt(rx * rx + ry * ry + rz * rz);
+      if (rt < 1e-9) continue;
+      const k = rt < MU_S * pen ? 1 : Math.min(1, (MU_K * pen) / rt);
+      const hx = rx * k * 0.5, hy = ry * k * 0.5, hz = rz * k * 0.5;
+      x[I] += hx; x[I + 1] += hy; x[I + 2] += hz;
+      x[J] -= hx; x[J + 1] -= hy; x[J + 2] -= hz;
     }
   }
 
   /** A bucket: shell (cross-section distance field), side plates and solid pockets, with friction against the moving steel. */
-  private solveBucket(bk: Bucket) {
+  private solveBucket(bk: Bucket, list: Int32Array, count: number) {
     const S = bk.shape;
     const { x, p } = this;
     const R = GRAIN_R;
     const loc = this.t1, wPrev = this.t2, wNow = this.t3;
     const w = S.halfW + PLATE;
     const c = bk.centre, r2 = bk.radius * bk.radius;
-    for (let i = 0; i < this.n; i++) {
-      const I = i * 3;
+    for (let q = 0; q < count; q++) {
+      const i = list[q], I = i * 3;
       const ex = x[I] - c.x, ey = x[I + 1] - c.y, ez = x[I + 2] - c.z;
       if (ex * ex + ey * ey + ez * ez > r2) continue;
       loc.set(x[I], x[I + 1], x[I + 2]).applyMatrix4(bk.inv);
@@ -1114,8 +1180,10 @@ export class GranularSim {
       const nn = this.t1.set(nx, ny, nz).transformDirection(bk.mk);
       let rx = (x[I] - p[I]) - (wNow.x - wPrev.x), ry = (x[I + 1] - p[I + 1]) - (wNow.y - wPrev.y), rz = (x[I + 2] - p[I + 2]) - (wNow.z - wPrev.z);
       const rn = rx * nn.x + ry * nn.y + rz * nn.z;
+      // Earth does not bounce off the steel: pushed out of it, it leaves no faster than the steel moves.
+      if (rn > 0) { p[I] += nn.x * rn; p[I + 1] += nn.y * rn; p[I + 2] += nn.z * rn; }
       rx -= rn * nn.x; ry -= rn * nn.y; rz -= rn * nn.z;
-      const rt = Math.hypot(rx, ry, rz);
+      const rt = Math.sqrt(rx * rx + ry * ry + rz * rz);
       if (rt < 1e-9) continue;
       const k = rt < MU_S * pen ? 1 : Math.min(1, (MU_K * pen) / rt);
       x[I] -= rx * k; x[I + 1] -= ry * k; x[I + 2] -= rz * k;
@@ -1126,12 +1194,13 @@ export class GranularSim {
    * A bed: grains rest on the heap's surface (or the floor), and the side and front walls keep
    * them in; grains outside are kept out of the walls. Friction against the moving body.
    */
-  private solveBed(bed: Bed) {
+  private solveBed(bed: Bed, list: Int32Array, count: number) {
     const s = bed.spec, { x, p } = this, R = GRAIN_R;
     const loc = this.t1, wPrev = this.t2, wNow = this.t3;
     const c = bed.centre, r2 = bed.radius * bed.radius;
     const outW = s.halfW + s.wall;
-    for (let i = 0; i < this.n; i++) {
+    for (let q = 0; q < count; q++) {
+      const i = list[q];
       // Earth inside a bucket's envelope is the bucket's: a bucket lowered into the body passes
       // through the heap (the tools do not meet the truck), and two solids squeezing the same
       // grain from both sides would fire it out.
@@ -1181,7 +1250,7 @@ export class GranularSim {
       // Earth does not bounce off the steel or the heap.
       if (rn > 0) { p[I] += nn.x * rn; p[I + 1] += nn.y * rn; p[I + 2] += nn.z * rn; rx -= rn * nn.x; ry -= rn * nn.y; rz -= rn * nn.z; }
       else { rx -= rn * nn.x; ry -= rn * nn.y; rz -= rn * nn.z; }
-      const rt = Math.hypot(rx, ry, rz);
+      const rt = Math.sqrt(rx * rx + ry * ry + rz * rz);
       if (rt < 1e-9) continue;
       const k = rt < MU_S * pen ? 1 : Math.min(1, (MU_K * pen) / rt);
       x[I] -= rx * k; x[I + 1] -= ry * k; x[I + 2] -= rz * k;
@@ -1209,7 +1278,7 @@ export class GranularSim {
       // no outward velocity comes from the push.
       if (rn > 0) { p[I] += nx * rn; p[I + 1] += ny * rn; p[I + 2] += nz * rn; }
       rx -= rn * nx; ry -= rn * ny; rz -= rn * nz;
-      const rt = Math.hypot(rx, ry, rz);
+      const rt = Math.sqrt(rx * rx + ry * ry + rz * rz);
       if (rt < 1e-9) continue;
       const k = rt < MU_GROUND * pen ? 1 : Math.min(1, (MU_K * pen) / rt);
       x[I] -= rx * k; x[I + 1] -= ry * k; x[I + 2] -= rz * k;
