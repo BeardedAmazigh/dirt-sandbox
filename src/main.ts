@@ -21,12 +21,15 @@ import { DumpTruck } from './truck';
 import { loadCraneRig } from './craneModel';
 import { TruckCrane } from './crane';
 import { loadWalkerRig } from './walkerModel';
+import { loadBackhoeRig } from './backhoeModel';
+import { BackhoeLoader } from './backhoe';
 import type { TreeHitters } from './trees';
 
-type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane;
+type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader;
 
 const PHYSICS_DT = 1 / 60;
 const CRANE_AT = { x: 24, z: 8, yaw: Math.PI * 0.5 };
+const BACKHOE_AT = { x: 9, z: 17, yaw: Math.PI * 0.4 };
 const WALKER_AT = { x: -4, z: -14, yaw: Math.PI * 0.15 };
 /**
  * Special machines are not part of the standard fleet: later they will be unlocked through
@@ -117,6 +120,13 @@ async function main() {
   } catch (e) {
     console.warn('Truck crane model failed to load; the crane is not available.', e);
   }
+  let backhoe: BackhoeLoader | null = null;
+  try {
+    const brig = await loadBackhoeRig(`${import.meta.env.VITE_BACKHOE_URL || `${import.meta.env.BASE_URL}models/backhoe.glb`}`);
+    backhoe = new BackhoeLoader(scene, world, terrain, grains, brig, BACKHOE_AT.x, BACKHOE_AT.z, BACKHOE_AT.yaw);
+  } catch (e) {
+    console.warn('Backhoe loader model failed to load; it is not available.', e);
+  }
   let walker: Excavator | null = null;
   if (SPECIALS_UNLOCKED) {
     try {
@@ -126,7 +136,7 @@ async function main() {
       console.warn('Walking excavator model failed to load; it is not available.', e);
     }
   }
-  const machines: Machine[] = [excavator, loader, grader, truck, crane, walker].filter((m): m is Machine => !!m);
+  const machines: Machine[] = [excavator, loader, backhoe, grader, truck, crane, walker].filter((m): m is Machine => !!m);
   // The crane's hook takes hold of loose things, not of the other machines.
   if (crane) for (const m of machines) crane.noLift.add(m.body.handle);
   let active: Machine = excavator;
@@ -156,7 +166,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, grader, truck, crane, walker, machines, terrain, grains, boulders, forest, props, ctl, world, cam, renderer,
+    excavator, loader, backhoe, grader, truck, crane, walker, machines, terrain, grains, boulders, forest, props, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -187,6 +197,7 @@ async function main() {
     if (game.overrideInput) Object.assign(ctl, game.overrideInput);
     if (input.consume('reset')) resetMachine();
     if (input.consume('switch') && machines.length > 1) active = machines[(machines.indexOf(active) + 1) % machines.length];
+    if (input.consume('seat') && 'toggleSeat' in active) active.toggleSeat();
     for (const m of machines) m.step(PHYSICS_DT, m === active ? ctl : idle);
     // The earth in motion: grains in and around the buckets, under gravity and friction.
     grains.step(PHYSICS_DT);

@@ -61,7 +61,7 @@ const PUSH_LIMIT = 3.0;
 const ARM_FORCE = 140000;
 
 /** Rate- and acceleration-limited actuator moving towards a target position: [position, velocity]. */
-function actuate(x: number, v: number, target: number, speed: number, accel: number, dt: number, min: number, max: number): [number, number] {
+export function actuate(x: number, v: number, target: number, speed: number, accel: number, dt: number, min: number, max: number): [number, number] {
   const want = THREE.MathUtils.clamp((target - x) * 6, -speed, speed);
   v += THREE.MathUtils.clamp(want - v, -accel * dt, accel * dt);
   x += v * dt;

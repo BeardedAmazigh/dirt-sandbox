@@ -48,3 +48,13 @@ walker.glb
   Changes: textures baked into blurred vertex colours, mesh simplified, regrouped into parts
   (house, arm, four three-segment legs) and rigged for animation, rescaled; repainted at load
   time (src/paint.ts) to the fleet's worn ochre finish.
+
+backhoe.glb
+  Derived from "JCB Backhoe Loader 3CX Tractor" by Kyle Burton (https://sketchfab.com/chimeracreations)
+  Source: https://sketchfab.com/3d-models/jcb-backhoe-loader-3cx-tractor-5b2d02e1c1c14deba0f9c8d75fff54b6
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: textures averaged into per-triangle vertex colours (the maker's lettering and brand
+  markings removed), mesh simplified, split into parts (frame, wheels, loader arm and linkage,
+  swing post, boom, dipper, bucket and linkage, rams, stabilisers) and rigged for animation;
+  repainted at load time (src/paint.ts) to the fleet's worn ochre finish. Shown in the game as a
+  generic backhoe loader, not as the maker's product.

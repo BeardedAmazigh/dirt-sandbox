@@ -23,7 +23,7 @@ const root = doc.getRoot();
 if (root.listMeshes().length !== 225) throw new Error(`unexpected source model (${root.listMeshes().length} meshes)`);
 
 // ---- paint from textures -------------------------------------------------------------
-const MAP = 48; // texels per side of the blurred colour map
+const MAP = 32; // texels per side of the blurred colour map: coarse, so a panel reads as one coat of paint
 const PAINT_GAIN = 1.15;
 const srgbToLin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const maps = new Map();
@@ -32,7 +32,7 @@ function decode(tex) {
   if (tex.getMimeType() === 'image/jpeg') return jpeg.decode(buf, { useTArray: true, formatAsRGBA: true });
   return PNG.sync.read(buf);
 }
-function colourMap(tex) {
+function colourMap(tex, ao = false) {
   if (maps.has(tex)) return maps.get(tex);
   const { width: W, height: H, data } = decode(tex);
   const acc = new Float64Array(MAP * MAP * 4);
@@ -40,7 +40,10 @@ function colourMap(tex) {
     const my = Math.min(MAP - 1, Math.floor((y / H) * MAP));
     for (let x = 0; x < W; x++) {
       const mx = Math.min(MAP - 1, Math.floor((x / W) * MAP)), i = (y * W + x) * 4, o = (my * MAP + mx) * 4;
-      acc[o] += srgbToLin(data[i] / 255); acc[o + 1] += srgbToLin(data[i + 1] / 255); acc[o + 2] += srgbToLin(data[i + 2] / 255); acc[o + 3]++;
+      // An occlusion map is linear data in its red channel; a colour map is sRGB.
+      if (ao) { const a = data[i] / 255; acc[o] += a; acc[o + 1] += a; acc[o + 2] += a; }
+      else { acc[o] += srgbToLin(data[i] / 255); acc[o + 1] += srgbToLin(data[i + 1] / 255); acc[o + 2] += srgbToLin(data[i + 2] / 255); }
+      acc[o + 3]++;
     }
   }
   const m = new Float32Array(MAP * MAP * 3);
@@ -101,7 +104,10 @@ function partOf(node) {
 }
 
 const parts = new Map(); // name -> { P, C, I, key }
-const col = [1, 1, 1];
+const col = [1, 1, 1], occ = [1, 1, 1];
+// The source keeps its shading (dark recesses, grime in the corners) in separate occlusion maps, where the other
+// machines' textures had it painted in. Bake it into the colours too, so the walker reads like the rest of the fleet.
+const AO_STRENGTH = 0.85;
 let srcTris = 0;
 for (const node of root.listNodes()) {
   const mesh = node.getMesh();
@@ -119,12 +125,15 @@ for (const node of root.listNodes()) {
     const tex = mat?.getBaseColorTexture();
     const fac = mat?.getBaseColorFactor() ?? [1, 1, 1, 1];
     const m = tex ? colourMap(tex) : null;
+    const aoTex = mat?.getOcclusionTexture();
+    const am = aoTex ? colourMap(aoTex, true) : null;
     const remap = new Uint32Array(pos.length / 3);
     for (let v = 0; v < pos.length / 3; v++) {
       const q = app(M, pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
       // weld per part at 1/80 of a unit, averaging the paint of the vertices merged together
       const k = `${Math.round(q[0] * 80)},${Math.round(q[1] * 80)},${Math.round(q[2] * 80)}`;
       if (m && uv) sample(m, uv[v * 2], uv[v * 2 + 1], col); else col.fill(1);
+      if (am && uv) { sample(am, uv[v * 2], uv[v * 2 + 1], occ); const k = 1 - AO_STRENGTH * (1 - occ[0]); for (let c = 0; c < 3; c++) col[c] *= k; }
       let w = p.key.get(k);
       if (w === undefined) { w = p.P.length / 3; p.key.set(k, w); p.P.push(...q); p.C.push(0, 0, 0, 0); }
       p.C[w * 4] += col[0] * fac[0]; p.C[w * 4 + 1] += col[1] * fac[1]; p.C[w * 4 + 2] += col[2] * fac[2]; p.C[w * 4 + 3]++;

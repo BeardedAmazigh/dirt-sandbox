@@ -6,7 +6,7 @@ import { LAYER_OUTLINE } from './render';
 import { GROUPS } from './groups';
 import { ToolPush, PushShape, capsulePose } from './machineContact';
 import type { ExcavatorRig } from './excavatorModel';
-import type { WalkerRig } from './walkerModel';
+import type { WalkerRig, SelfHull, ArmProbe } from './walkerModel';
 import { Legs } from './legs';
 
 const DEG = Math.PI / 180;
@@ -141,6 +141,11 @@ export class Excavator {
   private v3 = new THREE.Vector3();
   private v3b = new THREE.Vector3();
   private q = new THREE.Quaternion();
+  /** Walking excavator: its legs as sphere clusters, and points on its stick and bucket (see keepArmClear). */
+  private legHulls: SelfHull[] | null = null;
+  private armProbes: ArmProbe[] | null = null;
+  /** Debug/tests: how often the arm was held off the legs. */
+  armHeld = 0;
 
   constructor(scene: THREE.Scene, private world: RAPIER.World, private terrain: Terrain,
               private grains: GranularSim, x: number, z: number, yaw = 0, rig: ExcavatorRig | null = null,
@@ -180,6 +185,7 @@ export class Excavator {
         RAPIER.ColliderDesc.cuboid(1.7, 1.25, 2.0).setTranslation(this.houseOff.x, this.houseOff.y, this.houseOff.z)
           .setMass(this.spec.mass * 0.55).setFriction(0.5).setCollisionGroups(vehicleGroups), this.body);
       this.legs = new Legs(world, terrain, this.body, legRigs, this.spec.mass);
+      this.legHulls = (rig as WalkerRig).legHulls; this.armProbes = (rig as WalkerRig).armProbes;
       this.tipBase = this.legs.tipBase;
     } else {
     // Undercarriage, 13 t. The tracks touch the ground through the contacts in tracks(); these
@@ -424,6 +430,7 @@ export class Excavator {
     this.driveJoint(this.boomJ, input.boom, dt, resist * (input.boom > 0 ? 1 - 0.3 * loadFrac : 1));
     this.driveJoint(this.stickJ, input.stick, dt, resist);
     this.driveJoint(this.bucketJ, input.bucket, dt, resist);
+    if (this.legHulls) this.keepArmClear(saved);
 
     // Swing collider follows the house.
     const sq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.swing.angle);
@@ -457,6 +464,60 @@ export class Excavator {
     this.bucketBody.setNextKinematicRotation(this.q);
 
     // The grains (the earth in motion) are stepped once all machines have moved: see main.ts.
+  }
+
+  /**
+   * The walking excavator's arm can reach round to its own legs. The legs carry no colliders (they stand on the
+   * ground by force, see legs.ts), so the stick and bucket are kept out of them here: a joint whose motion would
+   * push the arm further into a leg stops, as the relief valves stop it against rock, while motions that keep
+   * clear or back out go on. `saved` holds the joint angles before this step's motion.
+   */
+  private keepArmClear(saved: number[]) {
+    const joints = [this.swing, this.boomJ, this.stickJ, this.bucketJ];
+    const now = joints.map((j) => j.angle);
+    const pose = (a: number[]) => {
+      joints.forEach((j, i) => { j.angle = a[i]; });
+      this.syncVisual();
+      this.root.updateMatrixWorld(true);
+    };
+    pose(saved);
+    this.legs!.updateVisual(this.root);
+    const before = this.armInLegs();
+    pose(now);
+    if (this.armInLegs() <= before + 1e-4) return;
+    // Let through each joint whose own motion doesn't drive the arm into a leg.
+    const ok = saved.slice();
+    for (let i = 0; i < 4; i++) {
+      if (now[i] === saved[i]) continue;
+      const a = saved.slice(); a[i] = now[i];
+      pose(a);
+      if (this.armInLegs() <= before + 1e-4) ok[i] = now[i];
+    }
+    pose(ok);
+    if (this.armInLegs() > before + 1e-4) pose(saved);
+    joints.forEach((j, i) => { if (j.angle !== now[i]) j.vel = 0; });
+    this.armHeld++;
+  }
+
+  /** How deep the arm's probe points are inside the legs (summed over the legs' spheres, m), with a small margin. */
+  private armInLegs() {
+    const MARGIN = 0.06;
+    const inv = new THREE.Matrix4(), m = new THREE.Matrix4(), p = this.v3, hc = this.v3b, pc = new THREE.Vector3();
+    let pen = 0;
+    for (const pr of this.armProbes!) {
+      pc.copy(pr.centre).applyMatrix4(pr.obj.matrixWorld);
+      for (const h of this.legHulls!) {
+        hc.copy(h.centre).applyMatrix4(h.obj.matrixWorld);
+        if (hc.distanceTo(pc) > h.radius + pr.radius + MARGIN) continue;
+        m.multiplyMatrices(inv.copy(h.obj.matrixWorld).invert(), pr.obj.matrixWorld);
+        for (const q of pr.pts) {
+          p.copy(q).applyMatrix4(m);
+          if (p.distanceTo(h.centre) > h.radius + MARGIN) continue;
+          for (const s of h.spheres) { const e = s.r + MARGIN - p.distanceTo(s.c); if (e > 0) pen += e; }
+        }
+      }
+    }
+    return pen;
   }
 
   private driveJoint(j: Joint, cmd: number, dt: number, factor: number) {

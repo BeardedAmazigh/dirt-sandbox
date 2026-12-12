@@ -28,6 +28,19 @@ const HELP: Record<string, string> = {
           <kbd>A</kbd><kbd>D</kbd><span>steer</span>
           <kbd>I</kbd><kbd>K</kbd><span>lift arm up / down</span>
           <kbd>U</kbd><kbd>O</kbd><span>bucket curl / dump</span>`,
+  'BACKHOE LOADER': `
+          <kbd>C</kbd><span></span><span>turn the seat: loader / backhoe</span>
+          <kbd>T</kbd><kbd>G</kbd><span>stabilisers down / up</span>
+          <span class="sub">Facing the loader</span>
+          <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse</span>
+          <kbd>A</kbd><kbd>D</kbd><span>steer</span>
+          <kbd>I</kbd><kbd>K</kbd><span>loader arm up / down</span>
+          <kbd>U</kbd><kbd>O</kbd><span>bucket roll back / dump</span>
+          <span class="sub">Facing the backhoe</span>
+          <kbd>Q</kbd><kbd>E</kbd><span>swing left / right</span>
+          <kbd>I</kbd><kbd>K</kbd><span>boom up / down</span>
+          <kbd>J</kbd><kbd>L</kbd><span>dipper in / out</span>
+          <kbd>U</kbd><kbd>O</kbd><span>bucket curl / dump</span>`,
   'MOTOR GRADER': `
           <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse</span>
           <kbd>A</kbd><kbd>D</kbd><span>steer</span>
@@ -80,7 +93,7 @@ export class Hud {
         <div class="hint"><kbd>H</kbd> controls</div>
       </div>
       <div class="stats" data-k="stats"></div>
-      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck” and truck crane from “Kraz 250 KS-4562”, both by Randonavt, CC BY 4.0 · walking excavator from “Interplanetary Excavator” by Nordban, CC BY-NC 4.0</div>
+      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck” and truck crane from “Kraz 250 KS-4562”, both by Randonavt, CC BY 4.0 · walking excavator from “Interplanetary Excavator” by Nordban, CC BY-NC 4.0 · backhoe loader from “JCB Backhoe Loader 3CX Tractor” by Kyle Burton, CC BY 4.0 (markings removed)</div>
       <div class="panel help" data-k="help">
         <div class="title">CONTROLS</div>
         <div class="grid" data-k="keys"></div>
@@ -103,8 +116,8 @@ export class Hud {
   toggleHelp() { this.help.classList.toggle('hidden'); }
 
   update(ex: HudMachine, particles: number, fps: number, muted: boolean) {
-    if (this.shown !== ex.name) {
-      this.shown = ex.name;
+    if (this.shown !== ex.name + ex.travelLabel + (ex.loadLabel ?? '')) {
+      this.shown = ex.name + ex.travelLabel + (ex.loadLabel ?? '');
       this.title.innerHTML = `${ex.name} <span class="model">${ex.model}</span>${ex.special ? ' <span class="special">SPECIAL</span>' : ''}`;
       this.travel.textContent = ex.travelLabel;
       this.loadLabel.textContent = ex.loadLabel ?? 'BUCKET';

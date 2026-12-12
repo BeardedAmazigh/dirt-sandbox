@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { paintMaterial, repaint } from './paint';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { ExcavatorRig } from './excavatorModel';
 
 /**
@@ -53,8 +54,48 @@ export interface LegRig {
   axis: THREE.Vector3;
 }
 
+/** Spheres covering one part's mesh, in the local frame of `obj` (the part's group). */
+export interface SelfHull { obj: THREE.Object3D; centre: THREE.Vector3; radius: number; spheres: { c: THREE.Vector3; r: number }[]; }
+/** Points sampled over one moving part's surface, in the local frame of `obj`. */
+export interface ArmProbe { obj: THREE.Object3D; pts: THREE.Vector3[]; centre: THREE.Vector3; radius: number; }
+
 export interface WalkerRig extends ExcavatorRig {
   legs: LegRig[];
+  /** The legs as clusters of spheres, and points on the stick and bucket: the arm is kept out of the legs. */
+  legHulls: SelfHull[];
+  armProbes: ArmProbe[];
+}
+
+/** Vertices of a mesh (in its parent's frame; the meshes here sit at their group's origin) grouped into cells. */
+function cells(mesh: THREE.Mesh, size: number) {
+  const pa = mesh.geometry.attributes.position as THREE.BufferAttribute;
+  const map = new Map<string, THREE.Vector3[]>();
+  for (let i = 0; i < pa.count; i++) {
+    const v = new THREE.Vector3(pa.getX(i), pa.getY(i), pa.getZ(i));
+    const k = `${Math.floor(v.x / size)},${Math.floor(v.y / size)},${Math.floor(v.z / size)}`;
+    (map.get(k) ?? map.set(k, []).get(k)!).push(v);
+  }
+  return [...map.values()];
+}
+function hullOf(obj: THREE.Object3D, mesh: THREE.Mesh): SelfHull {
+  const spheres = cells(mesh, 0.3).map((vs) => {
+    const c = vs.reduce((a, v) => a.add(v), new THREE.Vector3()).divideScalar(vs.length);
+    return { c, r: Math.max(0.08, ...vs.map((v) => v.distanceTo(c))) };
+  });
+  const box = new THREE.Box3();
+  for (const s of spheres) box.expandByPoint(s.c);
+  const centre = box.getCenter(new THREE.Vector3());
+  const radius = Math.max(...spheres.map((s) => s.c.distanceTo(centre) + s.r));
+  return { obj, centre, radius, spheres };
+}
+function probeOf(obj: THREE.Object3D, mesh: THREE.Mesh, size: number): ArmProbe {
+  // Each cell's vertex farthest from the cell's centre of mass: points on the outer skin, not inside it.
+  const pts = cells(mesh, size).map((vs) => {
+    const c = vs.reduce((a, v) => a.add(v), new THREE.Vector3()).divideScalar(vs.length);
+    return vs.reduce((b, v) => (v.distanceToSquared(c) > b.distanceToSquared(c) ? v : b), vs[0]).clone();
+  });
+  const centre = new THREE.Box3().setFromPoints(pts).getCenter(new THREE.Vector3());
+  return { obj, pts, centre, radius: Math.max(...pts.map((p) => p.distanceTo(centre))) };
 }
 
 const pitch = (v: THREE.Vector3) => Math.atan2(v.y, v.z);
@@ -78,8 +119,17 @@ export async function loadWalkerRig(url: string): Promise<WalkerRig> {
   const P = (yz: readonly number[], x = ARM_X) => P3(x, yz[0], yz[1]);
   const soleY = SOLE_Y * S;
 
+  // The simplified model's flat panels are made of many long, slightly bent triangles. Shaded one facet at a time
+  // they caught the light one by one and blinked as the machine moved, so the walker is shaded with normals smoothed
+  // across each panel and kept sharp at its edges (creases over 32°).
   const paint = paintMaterial();
-  const baked = (name: string, pivot: THREE.Vector3) => {
+  paint.flatShading = false;
+  const CREASE = THREE.MathUtils.degToRad(32);
+  // At each joint the model has matching rings (eye inside fork, pin bosses) on both parts, faceted differently, so
+  // their surfaces cross in stripes that crawl as the joint turns. Pull each part's own joint end in a little
+  // (about 2 cm at most, fading out away from the pin) so the two sets of rings sit apart.
+  const JOINT_R = 0.55, JOINT_SHRINK = 0.035;
+  const baked = (name: string, pivot: THREE.Vector3, joint = false) => {
     const m = part(name);
     const g = m.geometry.clone();
     g.applyMatrix4(m.matrixWorld).applyMatrix4(G);
@@ -90,8 +140,19 @@ export async function loadWalkerRig(url: string): Promise<WalkerRig> {
     flat.computeVertexNormals();
     repaint(flat, { paintHue: [25, 65], paintV: 0.5, greyScale: 0.75, groundY: soleY, dirtHeight: 1.6 });
     flat.translate(-pivot.x, -pivot.y, -pivot.z);
-    flat.computeBoundingSphere();
-    const mesh = new THREE.Mesh(flat, paint);
+    if (joint) {
+      const pa = flat.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pa.count; i++) {
+        const d = Math.hypot(pa.getX(i), pa.getY(i), pa.getZ(i));
+        if (d >= JOINT_R) continue;
+        const t = Math.min(1, (JOINT_R - d) / (JOINT_R * 0.4));
+        const k = 1 - JOINT_SHRINK * t * t * (3 - 2 * t);
+        pa.setXYZ(i, pa.getX(i) * k, pa.getY(i) * k, pa.getZ(i) * k);
+      }
+    }
+    const shaded = toCreasedNormals(flat, CREASE);
+    shaded.computeBoundingSphere();
+    const mesh = new THREE.Mesh(shaded, paint);
     mesh.castShadow = true; mesh.receiveShadow = true;
     return mesh;
   };
@@ -109,13 +170,13 @@ export async function loadWalkerRig(url: string): Promise<WalkerRig> {
   model.add(house); house.add(boom); boom.add(stick); stick.add(bucket, rocker, hlink);
   const origin = new THREE.Vector3();
   model.add(baked('base', origin));
-  house.add(baked('house', swingPivot));
-  boom.add(baked('boom', foot));
-  stick.add(baked('stick', bs));
-  const bucketMesh = baked('bucket', pb);
+  house.add(baked('house', swingPivot, true));
+  boom.add(baked('boom', foot, true));
+  stick.add(baked('stick', bs, true));
+  const bucketMesh = baked('bucket', pb, true);
   bucket.add(bucketMesh);
-  rocker.add(baked('rocker', R));
-  hlink.add(baked('hlink', B0));
+  rocker.add(baked('rocker', R, true));
+  hlink.add(baked('hlink', B0, true));
 
   // Bucket measurements (bucket-local): the teeth are the point farthest from the hinge.
   const bg = bucketMesh.geometry;
@@ -200,6 +261,7 @@ export async function loadWalkerRig(url: string): Promise<WalkerRig> {
 
   // Legs: hip (yaws), thigh, shin and foot, each about its own pin.
   const legs: LegRig[] = [];
+  const legHulls: SelfHull[] = [];
   for (const name of ['FL', 'FR', 'BL', 'BR'] as const) {
     // The template is the back right leg (+x, +z in the file); mirror it.
     const fx = name[1] === 'R' ? 1 : -1;
@@ -211,15 +273,19 @@ export async function loadWalkerRig(url: string): Promise<WalkerRig> {
     const shin = new THREE.Group(); shin.position.copy(K).sub(H);
     const footG = new THREE.Group(); footG.position.copy(A).sub(K);
     model.add(yaw); yaw.add(thigh); thigh.add(shin); shin.add(footG);
-    yaw.add(baked('hip' + name, Y));
-    thigh.add(baked('thigh' + name, H));
-    shin.add(baked('shin' + name, K));
-    footG.add(baked('foot' + name, A));
+    for (const [g, seg, pin] of [[yaw, 'hip', Y], [thigh, 'thigh', H], [shin, 'shin', K], [footG, 'foot', A]] as const) {
+      const mesh = baked(seg + name, pin, true);
+      g.add(mesh);
+      legHulls.push(hullOf(g, mesh));
+    }
     const out = new THREE.Vector3(A.x - Y.x, 0, A.z - Y.z).normalize();
     const axis = out.clone().cross(new THREE.Vector3(0, 1, 0)).normalize();
     legs.push({ name, yaw, thigh, shin, foot: footG, Y, H, K, A, soleBelowAnkle: A.y - soleY, axis });
   }
 
+  const stickMesh = stick.children.find((o) => (o as THREE.Mesh).isMesh) as THREE.Mesh;
+  const armProbes = [probeOf(bucket, bucketMesh, 0.22), probeOf(stick, stickMesh, 0.3)];
+
   update();
-  return { model, house, boom, stick, bucket, rest, tipLocal, mouthLocal, openingLocal, bucketWidth, update, legs };
+  return { model, house, boom, stick, bucket, rest, tipLocal, mouthLocal, openingLocal, bucketWidth, update, legs, legHulls, armProbes };
 }

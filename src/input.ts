@@ -1,12 +1,13 @@
 import type { ExcavatorInput } from './excavator';
 
-type Action = 'reset' | 'help' | 'mute' | 'switch';
+type Action = 'reset' | 'help' | 'mute' | 'switch' | 'seat';
 
 /** Keyboard + mouse + gamepad. Gamepad uses the common ISO excavator layout. */
 export class Input {
   private keys = new Set<string>();
   private pressed = new Set<Action>();
   private padSwitch = false;
+  private padSeat = false;
   private drag = { active: false, x: 0, y: 0, dx: 0, dy: 0, wheel: 0 };
 
   constructor(el: HTMLElement) {
@@ -15,6 +16,7 @@ export class Input {
       if (e.code === 'KeyR') this.pressed.add('reset');
       if (e.code === 'KeyH') this.pressed.add('help');
       if (e.code === 'KeyM') this.pressed.add('mute');
+      if (e.code === 'KeyC') this.pressed.add('seat');
       if (e.code === 'KeyV' || e.code === 'Tab') { this.pressed.add('switch'); e.preventDefault(); }
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -70,6 +72,10 @@ export class Input {
       const sw = !!pad.buttons[8]?.pressed;
       if (sw && !this.padSwitch) this.pressed.add('switch');
       this.padSwitch = sw;
+      // Menu/start button: turn the seat round (backhoe loader).
+      const seat = !!pad.buttons[9]?.pressed;
+      if (seat && !this.padSeat) this.pressed.add('seat');
+      this.padSeat = seat;
     }
   }
 

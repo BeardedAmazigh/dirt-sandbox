@@ -2,7 +2,7 @@
 
 A browser earthmoving and farming sandbox: heavy machines, dirt that behaves like a material, and a world that remembers every change.
 
-Status: **Phase 0, feel prototype.** A 384 × 384 m valley, all of it diggable, and five machines, an excavator, a wheel loader, a motor grader, a dump truck and a truck crane, that dig, carry, spread, dump and lift.
+Status: **Phase 0, feel prototype.** A 384 × 384 m valley, all of it diggable, and six machines, an excavator, a wheel loader, a backhoe loader, a motor grader, a dump truck and a truck crane, that dig, carry, spread, dump and lift (plus a walking excavator, a special machine).
 
 Research and full technical plan: [`docs/research.md`](docs/research.md)
 
@@ -17,7 +17,7 @@ Open the printed URL (default http://localhost:5173). `npm run build` produces a
 
 ## Controls
 
-**V** or **Tab** switches between the excavator, the wheel loader, the motor grader, the dump truck, the truck crane and the walking excavator (gamepad: Back/View button). The machine you leave parks with its brakes on.
+**V** or **Tab** switches between the excavator, the wheel loader, the backhoe loader, the motor grader, the dump truck, the truck crane and the walking excavator (gamepad: Back/View button). The machine you leave parks with its brakes on.
 
 Excavator:
 
@@ -46,6 +46,25 @@ Wheel loader:
 | U / O | bucket curl / dump |
 
 The bucket keeps its angle to the ground while the arm moves (self-levelling), as on a real loader.
+
+Backhoe loader:
+
+| Key | Action |
+|---|---|
+| C | turn the seat round: loader end / backhoe end (gamepad: Menu/Start) |
+| T / G | stabiliser legs down / up (either seat) |
+| *Facing the loader* | |
+| W / S | drive forward / reverse (about 10 km/h top speed) |
+| A / D | steer (front wheels) |
+| I / K | loader arm up / down |
+| U / O | bucket roll back / dump |
+| *Facing the backhoe* (the machine is braked) | |
+| Q / E | swing the backhoe left / right |
+| I / K | boom up / down |
+| J / L | dipper in / out |
+| U / O | bucket curl / dump |
+
+Let the stabilisers down before digging with the backhoe: they swing out and press their pads on the ground until the rear tyres are just clear, so the machine stays put. The panel shows the bucket of the end you face.
 
 Motor grader:
 
@@ -107,6 +126,7 @@ It is marked **SPECIAL** in the panel. Special machines are meant to be unlocked
 - **Trees** (`src/trees.ts`): pines, broadleaves (a spreading oak shape, a tall rounded one and a two-lobed one) and birches, with crowns built from many leaf clumps and tinted per tree, about 3,700 in the playable area, with forests and clearings. Every tree has a trunk collider. Drive into one, swing the bucket into it or hit it with a falling boulder and it breaks at the base and falls as a physics log with a crown, which can then be pushed around. Trees between the camera and the machine are hidden.
 - **Rocks and boulders** (`src/scenery.ts`): about 190 loose boulders (quarry rubble, scree, river stones) that roll and can be shoved with the bucket, plus bedded rock outcrops that can't be moved.
 - **Wheel loader** (`src/loader.ts`, `src/loaderModel.ts`): a 19 t articulated loader. One rigid body carries the rear frame; the front frame, its tyres and the lift arm swing about the centre hinge. Each tyre is a spring-damper ray contact; the rear axle oscillates, so its two tyres share their load. Each wheel has its own hydrostatic drive, with speeds set by the turning circle, and the same soil shear grip as the excavator's tracks. The Z-bar linkage (lift arm, bellcrank, tilt link and rams) is solved from its real pin positions each frame. The bucket uses the same grain simulation as the excavator's: drive it into a pile and it fills, curl and lift to carry, dump to tip. Pressing the bucket into firm ground lifts the front axle; the tipping moment of the arm is capped, so the loader never flips forward.
+- **Backhoe loader** (`src/backhoe.ts`, `src/backhoeModel.ts`): an 8.5 t backhoe loader with a 0.9 m³ loader bucket in front and a backhoe on a swing post at the back. Four ray-contact tyres with soil-shear grip and hydrostatic four-wheel drive, as on the wheel loader; the front axle oscillates, and the front wheels steer with Ackermann geometry. The operator works one end at a time. Facing forward, the loader digs and carries like the wheel loader, its bucket self-levelling as the arm lifts; its four-bar tilt linkage, lift rams and levelling link follow the pins. Facing back, the machine is braked and the backhoe swings (±88°), and its boom, dipper and bucket move like an excavator's arm. The bucket ram works through a rocker and link, solved from the real pins, and every ram telescopes. Both buckets dig with the grain simulation, and the earth, rock and other machines push back through the rams. The two stabiliser legs swing down about their pins and press pads onto the ground. Each leg stops once its pad bears and the rear tyre beside it is clear, and the pads grip sideways. Pressing the backhoe bucket down lifts the rear until the rams stall a few degrees up. The backhoe can't fold or swing into the machine: a move that takes its bucket further into the rear frame, the wheels or a stabiliser leg is not made.
 - **Motor grader** (`src/grader.ts`, `src/graderModel.ts`): a 16 t grader with a 3.5 m moldboard, a front push blade and a rear ripper. Six ray-contact tyres: the front axle oscillates and each side's tandem rocks on its pivot, so each pair shares its load. The four tandem wheels drive; the front wheels roll free and steer with Ackermann geometry. The moldboard hangs from a drawbar on a ball joint: the lift cylinders pitch it (blade up and down) and roll it (bank), the circle turns it and it side-shifts; the cylinders telescope to follow. The moldboard and the push blade cut and shove earth with the same grain simulation as the buckets, but open-ended: with the blade angled, the earth rolls off its trailing end into a windrow. The earth pushes back on the blade's face, so an angled blade also pulls the machine sideways (side draft), and a heap shoved ahead of a blade drags on the machine. The ripper's shanks turn native soil into loose soil to their depth (it then blades off far more easily) and drag in proportion to their depth; rock stops them.
 - **Dump truck** (`src/truck.ts` on `src/chassis.ts`, `src/truckModel.ts`): a 6×4 truck, 11.7 t empty, carrying up to ~13 m³ (over 20 t) of earth. Six ray-contact wheels on springs that settle ~4 cm empty and ~10 cm loaded, damped so a bump is gone in one swing; each side's rear tandem rocks on its pivot and the front pair shares most of its load through the frame's twist. It drives like an automatic truck: the pedal calls up engine torque (spooling up over a moment), limited by the engine's power at road speed (110 kW at the wheels) and a governor at 40 km/h, so an empty truck is lively and a loaded one pulls away slowly and crawls up a 17° ramp at walking pace. Pedal up, it coasts against engine braking and rolling resistance (higher in soft fill); pedal against the motion brakes all six wheels in proportion, about 0.6 g empty. The four tandem wheels are driven through diff locks, so one wheel off the ground or on a slick patch can't take all the drive. Tyres build side grip with slip angle and relax as they roll, so the truck corners progressively, the tandem scrubs round tight turns, and it turns on a ~10 m circle at full lock. The cab, bumper and frame are shaped for ~30° approach and departure angles and ~0.5 m clearance between the axles, and the frame ploughs a windrow of loose spoil aside instead of grounding on it. Earth dropped into the body settles into a heap (`Bed` in `src/granular.ts`), so a full load costs no more to simulate than an empty truck. The heap's weight sits on the frame where the heap is, so a loaded truck is heavy to start, stop and turn. The heap keeps to its angle of repose with gravity as it points in the body's frame: tip the body and the load slides back and pours over the tail as grains, which pile up behind the truck. A load heaped too high spills off the back or over the sides by itself. The body is lifted by a two-stage ram that telescopes to follow.
 - **Truck crane** (`src/crane.ts`, `src/craneModel.ts`): a ~21 t crane on the same six-wheeled chassis as the dump truck (the tyres, drivetrain, steering and frame plough are shared, in `src/chassis.ts`), rated 16 t. The house slews and the boom luffs as parts of the truck's rigid body, so where they point moves its centre of mass and it leans on its springs with the boom over the side. The hook block is a body of its own hung from the boom head by a rope joint (taut or slack, never stretched), so it swings when the crane slews or the truck brakes; the winch pays it out and reels it in, taking up slack. The hook takes hold of a loose body where it touches it, so the load hangs from that point and settles under it, and the pull of the rope acts on the boom head: a load too heavy for the reach tips the crane over. The outriggers slide out and their jacks press pads onto the ground until they carry the truck, tyres just clear, levelling it as they go; the pads grip the ground sideways up to their friction. A load-moment limiter works out what the crane may lift where the boom points from its actual stability: the load that would tip it about the nearest edge of what it stands on (the pads, or the tyres' centre lines), from where its centre of mass is with the house and boom as they are, with the rating rules' margins (75% on outriggers, less on tyres), capped by the boom's 16 t and 50 t·m. So it lifts most over the back and the sides, less over the cab, and a fraction on its tyres. It stops hoisting up, lowering the boom and slewing (looking ahead by the distance it takes to stop) wherever those would overload it.
@@ -147,11 +167,14 @@ src/
   machineContact.ts  buckets, blades and arms pressing on the other machines
   legs.ts       walking excavator's legs: stance forces, crawl gait, body sway, foot IK
   walkerModel.ts  loads and rigs the walking excavator model
+  backhoe.ts    backhoe loader: tyres, front steering, loader and backhoe digging, stabilisers, seat
+  backhoeModel.ts  loads and rigs the backhoe loader model
 tools/prep-loader.mjs  converts the source loader model into public/models/loader.glb
 tools/prep-grader.mjs  converts the source grader model into public/models/grader.glb
 tools/prep-truck.mjs  converts the source truck model into public/models/truck.glb
 tools/prep-crane.mjs  converts the source crane model into public/models/crane.glb
 tools/prep-walker.mjs  converts the source walking excavator model into public/models/walker.glb
+tools/prep-backhoe.mjs  converts the source backhoe loader model into public/models/backhoe.glb
 docs/research.md  research and technical plan
 ```
 
@@ -185,6 +208,11 @@ docs/research.md  research and technical plan
   Like the excavator, it is a placeholder: it must be replaced, or licensed from the author, before any
   commercial release, and before it is sold as an in-game purchase. `tools/prep-walker.mjs` bakes its
   textures into vertex colours, simplifies it to about 23k triangles, and splits it into rigged parts.
+- Backhoe loader model: derived from ["JCB Backhoe Loader 3CX Tractor"](https://sketchfab.com/3d-models/jcb-backhoe-loader-3cx-tractor-5b2d02e1c1c14deba0f9c8d75fff54b6)
+  by [Kyle Burton](https://sketchfab.com/chimeracreations) on Sketchfab, licensed **CC BY 4.0** (credit required).
+  `tools/prep-backhoe.mjs` colours each triangle with its texture averaged over the triangle, which removes the
+  maker's lettering (no brand markings remain; in the game it is a generic "BL-8"), simplifies it to about 28k
+  triangles, and splits it into rigged parts.
 
 ## Next up (see roadmap in docs)
 
