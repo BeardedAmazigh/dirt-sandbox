@@ -59,11 +59,11 @@ const TIP_BASE = 1.45;
 /** Most force the rams can put on a boulder or a rock face (N), ~ a 22 t machine's breakout force. */
 /** Swing motor torque (N·m): what holds the house when the bucket is pushed sideways. */
 /** Firm earth the bucket shoves aside with its back or sides (m³/s): past twice this the rams start to bear, past three times they stall. */
-const PUSH_LIMIT = 2.0;
+const PUSH_LIMIT = 3.0;
 /** Earth the rams cut per second before they slow to half speed (m³/s). */
-const CUT_EASE = 4.0;
+const CUT_EASE = 7.0;
 /** The rams never drop below this share of full speed while cutting. */
-const CUT_MIN_SPEED = 0.7;
+const CUT_MIN_SPEED = 0.85;
 
 export class Excavator {
   readonly name: string;

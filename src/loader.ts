@@ -56,7 +56,7 @@ const CUT_N = 20000, PUSH_N = 60000, DIG_N_MAX = 115000;
 /** Ground bearing under the bucket: resistance to it being pressed down (N per m/s), and its cap (× machine weight). */
 const BEAR_C = 500000, BEAR_MAX = 0.9;
 /** Firm earth shoved per second past which the lift and tilt rams stall. */
-const PUSH_LIMIT = 3.0;
+const PUSH_LIMIT = 4.5;
 /** Most force the lift/tilt rams can put on rock or the ground (N). */
 const ARM_FORCE = 140000;
 
@@ -475,7 +475,7 @@ export class WheelLoader {
     const dug = this.bucketH.excavate(true);
     this.moved += dug.native;
     const rate = (dug.cut + dug.pushed) / Math.max(dt, 1e-4);
-    this.cutResist = rate > 0.02 ? Math.max(0.6, 1 / (1 + rate / 6)) : 1;
+    this.cutResist = rate > 0.02 ? Math.max(0.8, 1 / (1 + rate / 10)) : 1;
     this.cutting = rate > 0.02;
 
     // Rock under the edge: the bucket bears on it (lifting the front), and the arm stalls going deeper.

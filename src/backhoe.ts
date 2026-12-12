@@ -34,7 +34,7 @@ const DRIVE = {
   stiffness: 150000, hold: 100000, wheelMass: 320, roll: 0.02,
 };
 const STEER = { max: 36 * DEG, speed: 30 * DEG, accel: 70 * DEG };
-const ARM = { min: 2 * DEG, max: 62 * DEG, up: 16 * DEG, down: 24 * DEG, accel: 40 * DEG };
+const ARM = { min: -3 * DEG, max: 62 * DEG, up: 16 * DEG, down: 24 * DEG, accel: 40 * DEG };
 /** Loader bucket relative to the arm (+ rolled back) and to the ground. */
 const TILT = { min: -95 * DEG, max: 42 * DEG, groundMin: -60 * DEG, speed: 45 * DEG, accel: 90 * DEG };
 /** Backhoe joints: range, rate. */
@@ -57,11 +57,11 @@ const GROUND = {
 const SHEAR_SAT = 4;
 const LATERAL = 0.9;
 /** Digging: N per m³/s cut / shoved, the most the earth resists, ground bearing under a bucket pressed into it. */
-const CUT_N = 14000, PUSH_N = 42000, DIG_N_MAX = 60000;
-const BEAR_C = 300000, BEAR_MAX = 0.6;
-const PUSH_LIMIT = 2.0;
+const CUT_N = 7000, PUSH_N = 20000, DIG_N_MAX = 32000;
+const BEAR_C = 60000, BEAR_MAX = 0.15;
+const PUSH_LIMIT = 4.0;
 /** Most force the loader / backhoe rams put on what the bucket meets (N). */
-const LOADER_FORCE = 62000, HOE_FORCE = 58000;
+const LOADER_FORCE = 85000, HOE_FORCE = 80000;
 
 interface Wheel {
   local: THREE.Vector3; front: boolean; left: boolean; r: number;
@@ -151,7 +151,7 @@ class Tool {
     if (pushRate > 3 * PUSH_LIMIT && ramVel.length() > 0.02 && ramVel.y < 0.1) {
       stall = true;
       // Pressed down into firm ground, the bucket bears on it and lifts that end of the machine.
-      if (ramVel.y < -0.05) m.ramReaction(new THREE.Vector3(0, m.totalMass * 9.81 * 0.35, 0), tip, dt, Infinity);
+      if (ramVel.y < -0.05) m.ramReaction(new THREE.Vector3(0, m.totalMass * 9.81 * 0.2, 0), tip, dt, Infinity);
     }
     const horiz = new THREE.Vector3(bucketVel.x, 0, bucketVel.z);
     const sp = horiz.length();
@@ -164,11 +164,11 @@ class Tool {
     if (bucketVel.y < -0.08 && (probe.cut + probe.pushed) > 0) {
       const f = Math.min(BEAR_MAX * m.totalMass * 9.81, (-bucketVel.y - 0.08) * BEAR_C);
       m.ramReaction(new THREE.Vector3(0, f, 0), tip, dt, Infinity);
-      if (m.lifted() > 0.12 && ramVel.y < 0) stall = true;
+      if (m.lifted() > 0.16 && ramVel.y < 0) stall = true;
     }
     const dug = this.h.excavate(true);
     const rate = (dug.cut + dug.pushed) / Math.max(dt, 1e-4);
-    this.cutResist = rate > 0.02 ? Math.max(0.55, 1 / (1 + rate / 4)) : 1;
+    this.cutResist = rate > 0.02 ? Math.max(0.85, 1 / (1 + rate / 10)) : 1;
     this.cutting = rate > 0.02;
 
     // Rock under the edge: the bucket bears on it, and the rams stall going deeper.
@@ -343,9 +343,10 @@ export class BackhoeLoader {
       const seg = new THREE.Line3(), c = new THREE.Vector3();
       for (const q of this.rig.hoeProbes) {
         p.copy(q); this.rig.hoeBucket.localToWorld(p); this.root.worldToLocal(p);
-        // The machine, seen from the backhoe: up to its back face at z = -2 within the wheels' width and below
-        // the cab roof; and the stabiliser legs.
-        worst = Math.max(worst, Math.min(p.z + 2.0, 1.35 - Math.abs(p.x), 3.1 - p.y));
+        // The machine, seen from the backhoe: up to its back face at z = -2 within the wheels' width, between the
+        // underside of the frame and the cab roof (a bucket down in a trench may curl in under the back); and the
+        // stabiliser legs.
+        worst = Math.max(worst, Math.min(p.z + 2.0, 1.35 - Math.abs(p.x), 3.1 - p.y, p.y + 0.1));
         for (const [a, b] of legs) {
           seg.set(a, b).closestPointToPoint(p, true, c);
           worst = Math.max(worst, 0.42 - c.distanceTo(p));

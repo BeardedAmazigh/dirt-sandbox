@@ -53,11 +53,11 @@ const GROUND = {
 const SHEAR_SAT = 4;
 const LATERAL = 0.9;
 /** Earth cut by a blade / shoved by it, and what that costs the machine (N per m³/s). */
-const CUT_N = 20000, PUSH_N = 60000, DIG_N_MAX = 100000;
+const CUT_N = 13000, PUSH_N = 40000, DIG_N_MAX = 75000;
 /** Loose earth shoved ahead of a blade: friction against the ground (N per m³). */
 const DRAG_N = 0.6 * 1700 * 9.81;
 const BEAR_C = 500000, BEAR_MAX = 0.6;
-const PUSH_LIMIT = 3.0;
+const PUSH_LIMIT = 4.5;
 /** Most force the blade cylinders can put on rock or the ground (N). */
 const ARM_FORCE = 110000;
 /** Ripper shank in native soil: draft per metre of depth (N/m), and on rock (N). */
@@ -230,7 +230,7 @@ export class MotorGrader {
       const r = this.dig(b, dt);
       stall ||= r.stall; cutting ||= r.cutting; rate += r.rate;
     }
-    this.cutResist = rate > 0.02 ? Math.max(0.6, 1 / (1 + rate / 6)) : 1;
+    this.cutResist = rate > 0.02 ? Math.max(0.8, 1 / (1 + rate / 10)) : 1;
     if (this.rip(dt)) { this.j.ripper = saved.ripper; this.jv.ripper = 0; cutting = true; }
     this.cutting = cutting;
     if (stall) {
