@@ -6,6 +6,7 @@ import { MAP_HALF, surfaceAt, fertile, riverAt } from './mapgen';
 import { LAYER_OUTLINE } from './render';
 import { fbm, rng, hash2 } from './noise';
 import { GROUPS_EXTRA } from './groups';
+import type { Vegetation } from './vegetation';
 
 /**
  * Trees: three low-poly species, each in a few shapes, drawn as instanced meshes with a
@@ -198,13 +199,15 @@ interface Tree {
   collider: RAPIER.Collider | null;
   body: RAPIER.RigidBody | null;
   fallen: boolean;
-  /** Slot in its mesh, and which tier (0 near with shadows, 1 near, 2 far). */
+  /** Slot in its mesh, and which tier (0 near with shadows, 1 near, 2 far, 3 distant). */
   slot: number;
   tier: number;
 }
 
 const NEAR = 80;
 const SHADOW = 48;
+/** Beyond this, the coarsest models (only the scenery past the mountains, mostly). */
+const LO = 160;
 const CELLW = 16;
 
 export interface TreeHitters {
@@ -223,6 +226,7 @@ export class Forest {
   private nearS: THREE.InstancedMesh[] = [];
   private near: THREE.InstancedMesh[] = [];
   private far: THREE.InstancedMesh[] = [];
+  private lo: THREE.InstancedMesh[] = [];
   private grid = new Map<number, number[]>();
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
@@ -236,7 +240,11 @@ export class Forest {
   private fixedBody: RAPIER.RigidBody;
   knocked = 0;
 
-  constructor(scene: THREE.Scene, private world: RAPIER.World, private terrain: Terrain) {
+  constructor(scene: THREE.Scene, private world: RAPIER.World, private terrain: Terrain, veg?: Vegetation | null) {
+    // With the loaded models, colliders and felling follow their measured sizes.
+    const loaded = (sp: Species, v: number, far: boolean, lo = false) => veg?.geo.get(`${sp}${v}${lo ? '_lo' : far ? '_far' : ''}`);
+    const useVeg = !!veg && SPECIES.every((sp) => veg.dims[sp] && [0, 1, 2].every((v) => loaded(sp, v, false) && loaded(sp, v, true)));
+    if (useVeg) for (const sp of SPECIES) Object.assign(DIM[sp], veg!.dims[sp]);
     this.fixedBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     const r = rng(42);
     const tints = ['#ffffff', '#e3efd2', '#f6f3d8', '#d3e4cc', '#fff3d6', '#e9f5e0', '#f0e6c8', '#cfdcc6'].map((c) => new THREE.Color(c));
@@ -302,21 +310,23 @@ export class Forest {
       for (let v = 0; v < VARIANTS; v++) {
         const k = sp * VARIANTS + v, cap = Math.max(1, counts[k]);
         const seed = 1000 + sp * 31 + v * 7;
-        const detailed = BUILD[SPECIES[sp]](seed, false);
+        const detailed = useVeg ? loaded(SPECIES[sp], v, false)! : BUILD[SPECIES[sp]](seed, false);
         const sm = new THREE.InstancedMesh(detailed, mat, cap);
         const nm = new THREE.InstancedMesh(detailed, mat, cap);
-        const fm = new THREE.InstancedMesh(BUILD[SPECIES[sp]](seed, true), mat, cap);
+        const farGeo = useVeg ? loaded(SPECIES[sp], v, true)! : BUILD[SPECIES[sp]](seed, true);
+        const fm = new THREE.InstancedMesh(farGeo, mat, cap);
+        const lm = new THREE.InstancedMesh((useVeg && loaded(SPECIES[sp], v, true, true)) || farGeo, mat, cap);
         sm.castShadow = sm.receiveShadow = true;
         nm.receiveShadow = true;
         fm.receiveShadow = true;
-        for (const im of [sm, nm, fm]) {
+        for (const im of [sm, nm, fm, lm]) {
           im.count = 0;
           im.layers.enable(LAYER_OUTLINE);
           im.frustumCulled = false;
           im.setColorAt(0, new THREE.Color(1, 1, 1));
           scene.add(im);
         }
-        this.nearS.push(sm); this.near.push(nm); this.far.push(fm);
+        this.nearS.push(sm); this.near.push(nm); this.far.push(fm); this.lo.push(lm);
       }
     }
   }
@@ -338,12 +348,12 @@ export class Forest {
   /** Redistribute trees between the detailed and the distant meshes around the viewer. */
   private relod(view: THREE.Vector3) {
     this.lodAt.copy(view);
-    const tiers = [this.nearS, this.near, this.far];
+    const tiers = [this.nearS, this.near, this.far, this.lo];
     const n = tiers.map((t) => t.map(() => 0));
     for (const t of this.trees) {
       const k = t.species * VARIANTS + t.variant;
       const d = Math.hypot(t.x - view.x, t.z - view.z);
-      const tier = t.body !== null || d < SHADOW ? 0 : d < NEAR ? 1 : 2;
+      const tier = t.body !== null || d < SHADOW ? 0 : d < NEAR ? 1 : d < LO ? 2 : 3;
       const im = tiers[tier][k];
       const slot = n[tier][k]++;
       im.setMatrixAt(slot, this.matrixOf(t, this.m));
@@ -355,7 +365,7 @@ export class Forest {
     }));
   }
 
-  private meshOf(t: Tree) { return [this.nearS, this.near, this.far][t.tier][t.species * VARIANTS + t.variant]; }
+  private meshOf(t: Tree) { return [this.nearS, this.near, this.far, this.lo][t.tier][t.species * VARIANTS + t.variant]; }
 
   private hidden = new Set<Tree>();
 
@@ -375,7 +385,7 @@ export class Forest {
         seen.add(key);
         for (const idx of this.grid.get(key) ?? []) {
           const t = this.trees[idx];
-          if (t.fallen || t.tier === 2) continue;
+          if (t.fallen || t.tier >= 2) continue;
           const d = DIM[SPECIES[t.species]];
           const px = t.x - cam.x, py = t.base + d.crownY * t.s - cam.y, pz = t.z - cam.z;
           const u = (px * dx + py * dy + pz * dz) / len2;

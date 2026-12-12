@@ -93,7 +93,7 @@ export class Hud {
         <div class="hint"><kbd>H</kbd> controls</div>
       </div>
       <div class="stats" data-k="stats"></div>
-      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck” and truck crane from “Kraz 250 KS-4562”, both by Randonavt, CC BY 4.0 · walking excavator from “Interplanetary Excavator” by Nordban, CC BY-NC 4.0 · backhoe loader from “JCB Backhoe loader” by sarvesh12, CC BY 4.0 (markings removed)</div>
+      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck” and truck crane from “Kraz 250 KS-4562”, both by Randonavt, CC BY 4.0 · walking excavator from “Interplanetary Excavator” by Nordban, CC BY-NC 4.0 · backhoe loader from “JCB Backhoe loader” by sarvesh12, CC BY 4.0 (markings removed) · trees and plants from “Low Poly Forest” by mikeW, CC BY 4.0 (recoloured)</div>
       <div class="panel help" data-k="help">
         <div class="title">CONTROLS</div>
         <div class="grid" data-k="keys"></div>

@@ -58,3 +58,12 @@ backhoe.glb
   swing post, boom, dipper, bucket, rams, telescopic stabilisers, cab glass) and rigged for animation;
   repainted at load time (src/paint.ts) to the fleet's worn ochre finish. Shown in the game as a
   generic backhoe loader, not as the maker's product.
+
+vegetation.glb
+  Derived from "Low Poly Forest" by mikeW (https://sketchfab.com/mikewee)
+  Source: https://sketchfab.com/3d-models/low-poly-forest-74e0a8f713bb4998a678bffe0e40a455
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: nine trees, a bush, two flowers and a grass tuft taken out of the diorama
+  (tools/prep-vegetation.mjs), rescaled, simplified into three levels of detail, and recoloured
+  from the original gradient textures to the game's palette with flat per-face colours
+  (birch bark repainted white with dark bands); grass blades rearranged into a tuft.

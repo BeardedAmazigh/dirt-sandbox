@@ -4,6 +4,7 @@ import { Renderer } from './render';
 import { Terrain, HALF } from './terrain';
 import { createSky, createLights, createFarTerrain, Grass, Boulders, Bushes, Rocks, River } from './scenery';
 import { Forest } from './trees';
+import { loadVegetation, type Vegetation } from './vegetation';
 import { Props } from './props';
 import { Clods } from './dirt';
 import { GranularSim } from './granular';
@@ -63,9 +64,15 @@ async function main() {
   const terrain = new Terrain(world);
   scene.add(terrain.mesh);
   const river = new River(scene);
-  const forest = new Forest(scene, world, terrain);
-  const grass = new Grass(scene, terrain);
-  const bushes = new Bushes(scene, terrain);
+  let veg: Vegetation | null = null;
+  try {
+    veg = await loadVegetation(import.meta.env.VITE_VEGETATION_URL || `${import.meta.env.BASE_URL}models/vegetation.glb`);
+  } catch (e) {
+    console.warn('vegetation models failed to load; using the built-in shapes', e);
+  }
+  const forest = new Forest(scene, world, terrain, veg);
+  const grass = new Grass(scene, terrain, veg);
+  const bushes = new Bushes(scene, terrain, veg);
   const clods = new Clods(scene, terrain);
   const grains = new GranularSim(scene, terrain, clods);
   const boulders = new Boulders(scene, world, terrain);

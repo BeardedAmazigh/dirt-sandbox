@@ -3,6 +3,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Terrain, HALF, N, CELL, groundMaterial } from './terrain';
 import { surfaceAt, riverPath, waterAt, MAP_HALF, fertile, riverAt, developed } from './mapgen';
+import type { Vegetation } from './vegetation';
 import { LAYER_OUTLINE } from './render';
 import { fbm, rng, hash2 } from './noise';
 import { GROUPS_EXTRA } from './groups';
@@ -181,10 +182,59 @@ export class Grass {
   private static readonly WIN = 72;
   private static readonly STEP = 0.46;
 
-  constructor(scene: THREE.Scene, private terrain: Terrain, private cap = 26000) {
-    // A tuft = 3 crossed blades, coloured dark at the root and light at the tip.
-    // Each blade is built with both windings (instead of DoubleSide) so back faces
-    // keep the upward normal and light like the ground.
+  constructor(scene: THREE.Scene, private terrain: Terrain, veg?: Vegetation | null, private cap = 26000) {
+    const geo = veg?.geo.get('grass')?.clone().scale(1.5, 0.85, 1.5) ?? Grass.tuft();
+    // Normals straight up, so the blades light like the ground they grow from.
+    const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
+    for (let i = 0; i < nrm.count; i++) nrm.setXYZ(i, 0, 1, 0);
+
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+    const time = this.time;
+    mat.onBeforeCompile = (sh) => {
+      sh.uniforms.uTime = time;
+      sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         vec3 ip = instanceMatrix[3].xyz;
+         float sway = sin(uTime * 1.7 + ip.x * 0.35 + ip.z * 0.21) * 0.5 + sin(uTime * 3.1 + ip.x * 1.3) * 0.2;
+         transformed.x += sway * 0.08 * smoothstep(0.0, 0.3, position.y);`,
+      );
+    };
+    this.mesh = new THREE.InstancedMesh(geo, mat, cap);
+    this.mesh.receiveShadow = true;
+    this.mesh.frustumCulled = false;
+    this.mesh.count = 0;
+    this.mesh.setColorAt(0, new THREE.Color(1, 1, 1));
+    // Wild flowers among the tufts: white heads, coloured per instance.
+    const fgeo = veg?.geo.get('flower0') && veg.geo.get('flower1')
+      ? mergeGeometries([veg.geo.get('flower0')!, veg.geo.get('flower1')!.clone().translate(0.16, 0, 0.05)])!
+      : Grass.flower();
+    this.flowers = new THREE.InstancedMesh(fgeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, flatShading: true }), Math.ceil(cap * 0.12));
+    this.flowers.frustumCulled = false;
+    this.flowers.count = 0;
+    this.flowers.setColorAt(0, new THREE.Color(1, 1, 1));
+    scene.add(this.flowers);
+    this.xs = new Float32Array(cap); this.zs = new Float32Array(cap);
+    this.vi = new Int32Array(cap); this.mats = new Float32Array(cap * 16);
+    scene.add(this.mesh);
+  }
+
+  /** Fallback flower: a stalk and a small head. */
+  private static flower() {
+    const stalk = new THREE.CylinderGeometry(0.008, 0.012, 0.42, 3);
+    stalk.translate(0, 0.21, 0);
+    const head = new THREE.IcosahedronGeometry(0.055, 0);
+    head.scale(1, 0.6, 1); head.translate(0, 0.43, 0);
+    const sc = new Float32Array(stalk.getAttribute('position').count * 3).fill(0);
+    for (let i = 0; i < sc.length; i += 3) { sc[i] = 0.22; sc[i + 1] = 0.38; sc[i + 2] = 0.15; }
+    stalk.setAttribute('color', new THREE.BufferAttribute(sc, 3));
+    head.setAttribute('color', new THREE.BufferAttribute(new Float32Array(head.getAttribute('position').count * 3).fill(1), 3));
+    stalk.deleteAttribute('uv'); head.deleteAttribute('uv');
+    return mergeGeometries([stalk.toNonIndexed(), head])!;
+  }
+
+  /** Fallback tuft: 3 crossed blades with both windings, dark at the root and light at the tip. */
+  private static tuft() {
     const blades: THREE.BufferGeometry[] = [];
     const H = 0.3;
     for (let b = 0; b < 3; b++) {
@@ -208,45 +258,7 @@ export class Grass {
       cols.set([c.r, c.g, c.b], i * 3);
     }
     geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
-    for (let i = 0; i < nrm.count; i++) nrm.setXYZ(i, 0, 1, 0);
-
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
-    const time = this.time;
-    mat.onBeforeCompile = (sh) => {
-      sh.uniforms.uTime = time;
-      sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-         vec3 ip = instanceMatrix[3].xyz;
-         float sway = sin(uTime * 1.7 + ip.x * 0.35 + ip.z * 0.21) * 0.5 + sin(uTime * 3.1 + ip.x * 1.3) * 0.2;
-         transformed.x += sway * 0.08 * smoothstep(0.0, 0.3, position.y);`,
-      );
-    };
-    this.mesh = new THREE.InstancedMesh(geo, mat, cap);
-    this.mesh.receiveShadow = true;
-    this.mesh.frustumCulled = false;
-    this.mesh.count = 0;
-    this.mesh.setColorAt(0, new THREE.Color(1, 1, 1));
-    // Wild flowers: a stalk and a small head, here and there among the tufts.
-    const stalk = new THREE.CylinderGeometry(0.008, 0.012, 0.42, 3);
-    stalk.translate(0, 0.21, 0);
-    const head = new THREE.IcosahedronGeometry(0.055, 0);
-    head.scale(1, 0.6, 1); head.translate(0, 0.43, 0);
-    const sc = new Float32Array(stalk.getAttribute('position').count * 3).fill(0);
-    for (let i = 0; i < sc.length; i += 3) { sc[i] = 0.22; sc[i + 1] = 0.38; sc[i + 2] = 0.15; }
-    stalk.setAttribute('color', new THREE.BufferAttribute(sc, 3));
-    head.setAttribute('color', new THREE.BufferAttribute(new Float32Array(head.getAttribute('position').count * 3).fill(1), 3));
-    stalk.deleteAttribute('uv'); head.deleteAttribute('uv');
-    const fgeo = mergeGeometries([stalk.toNonIndexed(), head])!;
-    this.flowers = new THREE.InstancedMesh(fgeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }), Math.ceil(cap * 0.12));
-    this.flowers.frustumCulled = false;
-    this.flowers.count = 0;
-    this.flowers.setColorAt(0, new THREE.Color(1, 1, 1));
-    scene.add(this.flowers);
-    this.xs = new Float32Array(cap); this.zs = new Float32Array(cap);
-    this.vi = new Int32Array(cap); this.mats = new Float32Array(cap * 16);
-    scene.add(this.mesh);
+    return geo;
   }
 
   /** Re-seed the tufts around a new centre (deterministic per spot, so nothing shifts). */
@@ -342,25 +354,9 @@ export class Grass {
 export class Bushes {
   private mesh: THREE.InstancedMesh;
   private xs: number[] = []; private zs: number[] = []; private vi: number[] = [];
-  constructor(scene: THREE.Scene, private terrain: Terrain) {
+  constructor(scene: THREE.Scene, private terrain: Terrain, veg?: Vegetation | null) {
     const r = rng(77);
-    const parts: THREE.BufferGeometry[] = [];
-    const dark = new THREE.Color('#2f6a2e'), light = new THREE.Color('#6fae45');
-    for (let b = 0; b < 5; b++) {
-      const g = new THREE.IcosahedronGeometry(0.42 + r() * 0.25, 0);
-      const p = g.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) * 0.75);
-      const a = (b / 5) * Math.PI * 2;
-      g.translate(Math.cos(a) * 0.4 * (b ? 1 : 0), 0.35 + r() * 0.15, Math.sin(a) * 0.4 * (b ? 1 : 0));
-      const ni = g.index ? g.toNonIndexed() : g; ni.computeVertexNormals();
-      const n = ni.getAttribute('normal') as THREE.BufferAttribute;
-      const cols = new Float32Array(n.count * 3), c = new THREE.Color();
-      for (let i = 0; i < n.count; i++) { c.copy(dark).lerp(light, 0.4 + n.getY(i) * 0.45); cols.set([c.r, c.g, c.b], i * 3); }
-      ni.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-      ni.deleteAttribute('uv');
-      parts.push(ni);
-    }
-    const geo = mergeGeometries(parts)!;
+    const geo = veg?.geo.get('bush')?.clone().scale(1.45, 0.8, 1.45) ?? Bushes.shrub(r);
     const T = terrain, V = N + 1;
     const spots: THREE.Matrix4[] = [];
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
@@ -385,6 +381,27 @@ export class Bushes {
     this.mesh.castShadow = this.mesh.receiveShadow = true;
     this.mesh.layers.enable(LAYER_OUTLINE);
     scene.add(this.mesh);
+  }
+
+  /** Fallback shrub: a cluster of faceted balls. */
+  private static shrub(r: () => number) {
+    const parts: THREE.BufferGeometry[] = [];
+    const dark = new THREE.Color('#2f6a2e'), light = new THREE.Color('#6fae45');
+    for (let b = 0; b < 5; b++) {
+      const g = new THREE.IcosahedronGeometry(0.42 + r() * 0.25, 0);
+      const p = g.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) * 0.75);
+      const a = (b / 5) * Math.PI * 2;
+      g.translate(Math.cos(a) * 0.4 * (b ? 1 : 0), 0.35 + r() * 0.15, Math.sin(a) * 0.4 * (b ? 1 : 0));
+      const ni = g.index ? g.toNonIndexed() : g; ni.computeVertexNormals();
+      const n = ni.getAttribute('normal') as THREE.BufferAttribute;
+      const cols = new Float32Array(n.count * 3), c = new THREE.Color();
+      for (let i = 0; i < n.count; i++) { c.copy(dark).lerp(light, 0.4 + n.getY(i) * 0.45); cols.set([c.r, c.g, c.b], i * 3); }
+      ni.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      ni.deleteAttribute('uv');
+      parts.push(ni);
+    }
+    return mergeGeometries(parts)!;
   }
 
   onSurfaceChanged(x0: number, z0: number, x1: number, z1: number) {
