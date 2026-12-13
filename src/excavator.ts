@@ -779,7 +779,9 @@ export class Excavator {
   private propReaction(dt: number): boolean {
     let stall = false;
     const imp = new THREE.Vector3(), at = new THREE.Vector3();
+    const one = new THREE.Vector3();
     this.world.contactPairsWith(this.bucketCollider, (other) => {
+      one.set(0, 0, 0);
       this.world.contactPair(this.bucketCollider, other, (m, flipped) => {
         const n = m.normal();
         const sgn = flipped ? -1 : 1; // normal from the bucket towards the prop
@@ -787,10 +789,18 @@ export class Excavator {
           const j = m.contactImpulse(i);
           const p = m.solverContactPoint(i);
           if (!p || j <= 0) continue;
-          imp.add({ x: -n.x * j * sgn, y: -n.y * j * sgn, z: -n.z * j * sgn } as THREE.Vector3);
+          one.add({ x: -n.x * j * sgn, y: -n.y * j * sgn, z: -n.z * j * sgn } as THREE.Vector3);
           at.set(p.x, p.y, p.z);
         }
       });
+      // A stone riding in the bucket is load, not an obstacle: it bears on the arm with little
+      // more than its weight, however the solver kicked it this step. Heavy things push in full.
+      const b = other.parent();
+      if (b && b.isDynamic() && b.mass() < this.totalMass * 0.05) {
+        const cap = b.mass() * 9.81 * 3 * dt, l = one.length();
+        if (l > cap) one.multiplyScalar(cap / l);
+      }
+      imp.add(one);
     });
     if (imp.lengthSq() < 1e-6) return false;
     return this.armReaction(imp.divideScalar(Math.max(dt, 1e-4)), at, dt) || stall;

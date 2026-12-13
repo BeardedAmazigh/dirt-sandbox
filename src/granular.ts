@@ -17,11 +17,11 @@ import { rng } from './noise';
  * the volume of the grains it made.
  */
 
-export const GRAIN_R = 0.07; // grain radius (m)
+export const GRAIN_R = 0.08; // grain radius (m)
 /** Bulk soil volume one grain stands for: its share of a packed bed. */
 export const GRAIN_VOL = (2 * GRAIN_R) ** 3;
 
-const MAX = 1800;
+const MAX = 3400;
 const MU_S = 0.85; // static friction, soil on soil / steel (~40°)
 const MU_K = 0.55; // kinetic friction
 const MU_GROUND = 0.9;
