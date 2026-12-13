@@ -30,6 +30,16 @@ truck.glb
   stickers and small cab-interior parts dropped, mesh simplified, regrouped into parts and
   rigged for animation; repainted at load time (src/paint.ts) to the fleet's worn ochre finish.
 
+truck2.glb
+  Derived from "Magirus 290 dump truck" by Randonavt (https://sketchfab.com/Randonavt)
+  Source: https://sketchfab.com/3d-models/magirus-290-dump-truck-6cba526e6b98422db22f2a788628182b
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: textures baked into blurred vertex colours (maker's name, badges and lettering
+  removed), brand trim, number plate and small cab-interior parts dropped, body split from its
+  subframe and the hoist ram into its stages, mesh simplified, regrouped into parts and rigged
+  for animation; repainted at load time (src/paint.ts) to the fleet's worn ochre finish. In the
+  game it is the "HT-30 haul truck".
+
 crane.glb
   Derived from "Kraz 250 KS-4562" by Randonavt (https://sketchfab.com/Randonavt)
   Source: https://sketchfab.com/3d-models/kraz-250-ks-4562-2d21be86e41c45d6ab999026bf573a15

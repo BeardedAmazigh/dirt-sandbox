@@ -4,18 +4,20 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { BedSpec } from './granular';
 
 /**
- * Rig for the dump truck model (from "Kraz 250 dump truck" by Randonavt, CC BY 4.0; see
- * public/models/CREDITS.txt). tools/prep-truck.mjs has already split the file into its moving
- * parts, as named nodes in metres (x across with +x the truck's left, +z forward, Y up; the
- * ground at y = 0.52). Pins below were measured in those coordinates.
+ * Rigs for the dump trucks. Each model file has been split by a tools/prep-truck*.mjs script into
+ * its moving parts, as named nodes in metres (x across with +x the truck's left, +z forward, Y
+ * up). The pins and sizes in each TruckGeometry below were measured in those model coordinates.
  *
  * Machine frame: +Z forward, +X to the left, Y up; origin between the tandem axles at axle height.
  *
  * - Chassis: frame, cab, engine and everything that does not move.
  * - Front wheels steer about their kingpins; every wheel spins. The rear tandem is two axles of
  *   twin tyres (one node each side per axle).
- * - Body: tips about the hinge pin at the back of the frame, lifted by a two-stage telescopic
- *   ram from the frame to the underside of the body.
+ * - Body: tips about the hinge pin at the back of the frame, lifted by a telescopic ram whose
+ *   stages slide out of each other between its pin on the frame and its pin on the body.
+ *
+ * Models: "Kraz 250 dump truck" and "Magirus 290 dump truck", both by Randonavt, CC BY 4.0; see
+ * public/models/CREDITS.txt. In the game they carry neutral names (no maker's names or badges).
  */
 export interface TruckRig {
   model: THREE.Group;
@@ -28,6 +30,8 @@ export interface TruckRig {
   hinge: THREE.Vector3;
   /** Kingpin of each steered wheel, machine frame (x is ± per side). */
   kingpinX: number;
+  /** What the truck is: its name, size, weight and shape for the physics. */
+  spec: TruckGeometry['truck'];
   pose(p: TruckPose): void;
 }
 
@@ -48,30 +52,109 @@ export interface TruckWheel {
   width: number;
 }
 
-const AXLE_Y = 1.155; // wheel centre height (model)
-const Z0 = -1.915; // between the tandem axles
-const WHEELS = {
-  front: { x: 1.26, z: 3.925, width: 0.38 },
-  rear: { x: 1.195, z: [-1.075, -2.755], width: 0.79 },
-  radius: 0.635, kingpin: 1.0,
-};
-const PIN = {
-  hinge: [0, 1.951, -3.59], // body on the frame
-  ramBase: [0, 1.83, -0.81], // tipping ram on the frame
-  ramEnd: [0, 2.05, -2.18], // ...and on the body
-} as const;
+type V3 = readonly [number, number, number];
 
-/** Model (x, y, z) -> machine frame (m). */
-const M = (x: number, y: number, z: number) => new THREE.Vector3(x, y - AXLE_Y, z - Z0);
-const Mp = (p: readonly number[]) => M(p[0], p[1], p[2]);
-const G = new THREE.Matrix4().makeTranslation(0, -AXLE_Y, -Z0);
+/** One truck model's measurements (model coordinates unless noted). */
+export interface TruckGeometry {
+  axleY: number; // wheel centre height
+  z0: number; // between the tandem axles
+  groundY: number;
+  wheels: {
+    front: { x: number; z: number; width: number };
+    rear: { x: number; z: readonly [number, number]; width: number };
+    radius: number; kingpin: number;
+  };
+  hinge: V3; // body on the frame
+  /** The tipping ram: its pin on the frame, its pin on the body, and its stages' parts from the
+   * one that rides with the body pin to the one that stays at the frame pin. */
+  ram: { base: V3; end: V3; stages: readonly string[] };
+  bed: BedSpec; // model coordinates (the rig makes it relative to the hinge)
+  paint: { hue: [number, number]; v: number; tint?: THREE.Color };
+  truck: {
+    name: string; model: string;
+    /** kg: frame and running gear, cab and engine, body. */
+    mass: { frame: number; front: number; body: number };
+    /** Convex outlines (machine frame): the frame under the body, and the cab and engine. */
+    frameHull: number[][]; cabHull: number[][];
+    frameBottom: number; plough: [number, number];
+    tipMax: number; // rad
+    capacity: number; // m³, heaped
+    /** Running gear scale against the first truck: tyres, engine and brakes. */
+    scale: number;
+  };
+}
+
+const DEG = Math.PI / 180;
+const sides = (h: number, pts: number[][]) => [-h, h].flatMap((x) => pts.map(([y, z]) => [x, y, z]));
+
+/** The six-wheeler with the long bonnet: ~12 t empty, 13 m³. */
+export const TRUCK_DT25: TruckGeometry = {
+  axleY: 1.155, z0: -1.915, groundY: 0.52,
+  wheels: {
+    front: { x: 1.26, z: 3.925, width: 0.38 },
+    rear: { x: 1.195, z: [-1.075, -2.755], width: 0.79 },
+    radius: 0.635, kingpin: 1.0,
+  },
+  hinge: [0, 1.951, -3.59],
+  ram: { base: [0, 1.83, -0.81], end: [0, 2.05, -2.18], stages: ['ram2', 'ram1'] },
+  bed: {
+    halfW: 1.4, zTail: -4.6, zRamp: -3.98, zFront: 0.33,
+    floorY: 2.33, lipY: 2.52, bottomY: 2.21, wallTop: 3.3, frontTop: 3.5, wall: 0.06,
+  },
+  paint: { hue: [0, 30], v: 0.8 },
+  truck: {
+    name: 'DUMP TRUCK', model: 'DT-25',
+    mass: { frame: 3800, front: 4300, body: 3600 },
+    // Undersides follow the truck's: the bumper and the frame's rear end are swept up behind the
+    // tyres, giving ~30° approach and departure angles, and ~0.5 m under the frame between the
+    // axles, so the truck can nose into a dip or over a heap without grounding at once.
+    frameHull: sides(0.55, [[-0.15, 4.9], [-0.15, -1.2], [0.18, -2.3], [0.45, -2.3], [0.45, 4.9]]),
+    cabHull: sides(1.3, [[-0.05, 3.95], [-0.05, 6.35], [0.3, 7.3], [2.15, 7.25], [2.15, 3.95]]),
+    frameBottom: -0.15, plough: [-2.0, 4.6],
+    tipMax: 52 * DEG, capacity: 13, scale: 1,
+  },
+};
+
+/**
+ * The bigger forward-control six-wheeler: a flat-fronted cab over the engine, a deep body with a
+ * cab guard, and a four-stage ram standing behind the cab. ~15 t empty, about 20 m³ heaped.
+ */
+export const TRUCK_HT30: TruckGeometry = {
+  axleY: 0.72, z0: -2.97, groundY: -0.05,
+  wheels: {
+    front: { x: 1.505, z: 3.10, width: 0.43 },
+    rear: { x: 1.315, z: [-2.05, -3.89], width: 0.97 },
+    radius: 0.77, kingpin: 1.25,
+  },
+  hinge: [0, 1.80, -4.56],
+  ram: { base: [0, 1.60, 0.385], end: [0, 3.93, 1.0], stages: ['ram1', 'ram2', 'ram3', 'ram4'] },
+  bed: {
+    halfW: 1.55, zTail: -5.85, zRamp: -3.48, zFront: -0.45,
+    floorY: 1.80, lipY: 2.30, bottomY: 1.68, wallTop: 3.48, frontTop: 3.95, wall: 0.06,
+  },
+  paint: { hue: [0, 30], v: 0.86, tint: new THREE.Color(1.0, 0.93, 0.82) },
+  truck: {
+    name: 'HAUL TRUCK', model: 'HT-30',
+    mass: { frame: 4600, front: 5200, body: 4800 },
+    frameHull: sides(0.6, [[-0.1, 7.0], [-0.1, -1.2], [0.3, -2.1], [0.96, -2.1], [0.96, 7.0]]),
+    cabHull: sides(1.25, [[-0.05, 4.2], [-0.05, 7.2], [0.3, 7.85], [1.9, 7.85], [2.94, 5.8], [2.94, 4.2]]),
+    frameBottom: -0.1, plough: [-1.6, 4.9],
+    tipMax: 50 * DEG, capacity: 20, scale: 1.25,
+  },
+};
+
 const zAxis = new THREE.Vector3(0, 0, 1);
 
-export async function loadTruckRig(url: string): Promise<TruckRig> {
+export async function loadTruckRig(url: string, G0: TruckGeometry = TRUCK_DT25): Promise<TruckRig> {
+  const { axleY: AXLE_Y, z0: Z0, wheels: WHEELS } = G0;
+  /** Model (x, y, z) -> machine frame (m). */
+  const M = (x: number, y: number, z: number) => new THREE.Vector3(x, y - AXLE_Y, z - Z0);
+  const Mp = (p: readonly number[]) => M(p[0], p[1], p[2]);
+  const G = new THREE.Matrix4().makeTranslation(0, -AXLE_Y, -Z0);
   const gltf = await new GLTFLoader().loadAsync(url);
   const parts = new Map<string, THREE.Mesh>();
   gltf.scene.traverse((o) => { if ((o as THREE.Mesh).isMesh) parts.set(o.name || o.parent?.name || '', o as THREE.Mesh); });
-  const need = ['chassis', 'body', 'ram1', 'ram2', 'wheelFL', 'wheelFR', 'wheelML', 'wheelMR', 'wheelRL', 'wheelRR'];
+  const need = ['chassis', 'body', ...G0.ram.stages, 'wheelFL', 'wheelFR', 'wheelML', 'wheelMR', 'wheelRL', 'wheelRR'];
   for (const n of need) if (!parts.has(n)) throw new Error(`truck model is missing part ${n}`);
 
   const paint = paintMaterial();
@@ -83,7 +166,7 @@ export async function loadTruckRig(url: string): Promise<TruckRig> {
     if (g.index) g = g.toNonIndexed();
     // The fleet's worn ochre finish (see paint.ts) in place of the file's orange, soil on the
     // wheels and underside. Done in the machine frame, before the part is moved to its pivot.
-    if (name !== 'glass') repaint(g, { paintHue: [0, 30], paintV: 0.8, groundY: 0.52 - AXLE_Y, dirtHeight: 1.2 });
+    if (name !== 'glass') repaint(g, { paintHue: G0.paint.hue, paintV: G0.paint.v, tint: G0.paint.tint, groundY: G0.groundY - AXLE_Y, dirtHeight: 1.2 });
     g.translate(-origin.x, -origin.y, -origin.z);
     g.computeVertexNormals();
     return g;
@@ -98,29 +181,30 @@ export async function loadTruckRig(url: string): Promise<TruckRig> {
   model.add(mesh('chassis'));
   if (parts.has('glass')) model.add(mesh('glass'));
 
-  const hinge = Mp(PIN.hinge);
+  const hinge = Mp(G0.hinge);
   const body = new THREE.Group();
   body.position.copy(hinge);
   body.add(mesh('body', hinge));
   model.add(body);
 
-  // Tipping ram: the barrel turns about its pin on the frame towards the body pin; the inner
-  // stage rides from the body pin back into the barrel.
-  const base = Mp(PIN.ramBase), end = Mp(PIN.ramEnd);
+  // Tipping ram: it turns about its pin on the frame to point at the body's pin. Its stages are
+  // laid along it: the first rides with the body's pin, the last stays at the frame's, and the
+  // ones between share the stroke evenly, so they slide out of each other as the body rises.
+  const base = Mp(G0.ram.base), end = Mp(G0.ram.end);
   const endLocal = end.clone().sub(hinge); // in the body's frame
-  const along = (name: string, a: THREE.Vector3, b: THREE.Vector3) => {
-    const g = geo(name, a);
-    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(b.clone().sub(a).normalize(), zAxis));
+  const rest = end.distanceTo(base);
+  const toAxis = new THREE.Quaternion().setFromUnitVectors(end.clone().sub(base).normalize(), zAxis);
+  const ram = new THREE.Group();
+  ram.position.copy(base);
+  model.add(ram);
+  const stages = G0.ram.stages.map((name) => {
+    const g = geo(name, base);
+    g.applyQuaternion(toAxis);
     const m = new THREE.Mesh(g, paint);
     m.castShadow = true; m.receiveShadow = true;
-    const o = new THREE.Group();
-    o.add(m);
-    model.add(o);
-    return o;
-  };
-  const barrel = along('ram1', base, end);
-  const rod = along('ram2', end, base);
-
+    ram.add(m);
+    return m;
+  });
   const wheels: TruckWheel[] = [];
   const names = [['wheelFL', 'wheelFR'], ['wheelML', 'wheelMR'], ['wheelRL', 'wheelRR']];
   for (let k = 0; k < 3; k++) for (const left of [true, false]) {
@@ -147,29 +231,27 @@ export async function loadTruckRig(url: string): Promise<TruckRig> {
     });
   }
 
-  // The load space, measured from the body (model coordinates, then relative to the hinge).
-  const hy = PIN.hinge[1], hz = PIN.hinge[2];
+  // The load space, relative to the hinge.
+  const hy = G0.hinge[1], hz = G0.hinge[2], b = G0.bed;
   const bed: BedSpec = {
-    halfW: 1.4,
-    zTail: -4.6 - hz, zRamp: -3.98 - hz, zFront: 0.33 - hz,
-    floorY: 2.33 - hy, lipY: 2.52 - hy, bottomY: 2.21 - hy,
-    wallTop: 3.3 - hy, frontTop: 3.5 - hy, wall: 0.06,
+    halfW: b.halfW, wall: b.wall,
+    zTail: b.zTail - hz, zRamp: b.zRamp - hz, zFront: b.zFront - hz,
+    floorY: b.floorY - hy, lipY: b.lipY - hy, bottomY: b.bottomY - hy,
+    wallTop: b.wallTop - hy, frontTop: b.frontTop - hy,
   };
 
-  const tmp = new THREE.Vector3(), q = new THREE.Quaternion();
-  const aim = (o: THREE.Object3D, from: THREE.Vector3, to: THREE.Vector3) => {
-    o.position.copy(from);
-    o.quaternion.copy(q.setFromUnitVectors(zAxis, tmp.copy(to).sub(from).normalize()));
-  };
+  const tmp = new THREE.Vector3(), e = new THREE.Vector3();
   const pose = (p: TruckPose) => {
     for (const w of wheels) if (w.steer) w.steer.rotation.y = w.left ? p.steerL : p.steerR;
     body.rotation.x = -p.tip;
     body.updateMatrix();
-    const e = endLocal.clone().applyMatrix4(body.matrix);
-    aim(barrel, base, e);
-    aim(rod, e, base);
+    e.copy(endLocal).applyMatrix4(body.matrix);
+    tmp.copy(e).sub(base);
+    const stroke = tmp.length() - rest, n = stages.length;
+    ram.quaternion.setFromUnitVectors(zAxis, tmp.normalize());
+    stages.forEach((m, i) => { m.position.z = n > 1 ? stroke * (1 - i / (n - 1)) : stroke; });
   };
   pose({ steerL: 0, steerR: 0, tip: 0 });
 
-  return { model, wheels, body, bed, hinge, kingpinX: WHEELS.kingpin, pose };
+  return { model, wheels, body, bed, hinge, kingpinX: WHEELS.kingpin, spec: G0.truck, pose };
 }

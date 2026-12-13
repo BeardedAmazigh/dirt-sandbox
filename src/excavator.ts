@@ -6,7 +6,7 @@ import { LAYER_OUTLINE } from './render';
 import { GROUPS } from './groups';
 import { ToolPush, PushShape, capsulePose } from './machineContact';
 import type { ExcavatorRig } from './excavatorModel';
-import type { WalkerRig, SelfHull, ArmProbe } from './walkerModel';
+import { WALKER_SCALE, type WalkerRig, type SelfHull, type ArmProbe } from './walkerModel';
 import { Legs } from './legs';
 
 const DEG = Math.PI / 180;
@@ -179,12 +179,13 @@ export class Excavator {
       // Walking: the frame the legs hang from, high off the ground, and the house over it. The
       // legs carry the machine through their feet (legs.ts); these solids only meet what the
       // body itself runs into, or the ground if the legs fold under it.
+      const k = WALKER_SCALE;
       world.createCollider(
-        RAPIER.ColliderDesc.roundCuboid(1.0, 0.6, 1.7, 0.1).setTranslation(0, 0.1, -0.05).setMass(this.spec.mass * 0.45)
+        RAPIER.ColliderDesc.roundCuboid(1.0 * k, 0.6 * k, 1.7 * k, 0.1 * k).setTranslation(0, 0.1 * k, -0.05 * k).setMass(this.spec.mass * 0.45)
           .setFriction(0.4).setCollisionGroups(vehicleGroups), this.body);
-      this.houseOff.set(-0.3, 2.1, -0.85);
+      this.houseOff.set(-0.3 * k, 2.1 * k, -0.85 * k);
       this.houseCollider = world.createCollider(
-        RAPIER.ColliderDesc.cuboid(1.7, 1.25, 2.0).setTranslation(this.houseOff.x, this.houseOff.y, this.houseOff.z)
+        RAPIER.ColliderDesc.cuboid(1.7 * k, 1.25 * k, 2.0 * k).setTranslation(this.houseOff.x, this.houseOff.y, this.houseOff.z)
           .setMass(this.spec.mass * 0.55).setFriction(0.5).setCollisionGroups(vehicleGroups), this.body);
       this.legs = new Legs(world, terrain, this.body, legRigs, this.spec.mass);
       this.legHulls = (rig as WalkerRig).legHulls; this.armProbes = (rig as WalkerRig).armProbes;
@@ -221,9 +222,10 @@ export class Excavator {
     // Kinematic bucket collider so the bucket can shove boulders and dirt.
     this.bucketBody = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased());
     // A ball behind the cavity (the bucket's back), clear of where dirt pours out.
-    const back = this.mouthLocal.clone().addScaledVector(this.openingLocal, -0.4);
+    const ks = legRigs ? WALKER_SCALE : 1;
+    const back = this.mouthLocal.clone().addScaledVector(this.openingLocal, -0.4 * ks);
     this.bucketCollider = world.createCollider(
-      RAPIER.ColliderDesc.ball(0.38).setTranslation(back.x, back.y, back.z).setCollisionGroups(GROUPS.tool),
+      RAPIER.ColliderDesc.ball(0.38 * ks).setTranslation(back.x, back.y, back.z).setCollisionGroups(GROUPS.tool),
       this.bucketBody);
 
     const pts: THREE.Vector3[] = [];
@@ -986,7 +988,7 @@ export class Excavator {
   /** Belt speeds (m/s), left and right. */
   get beltSpeeds() { return this.legs ? [this.legs.speed, 0] : this.belt; }
   /** Shoe pitch (m), for the clank rate. */
-  get shoePitch() { return this.legs ? 0.6 : this.rig?.tracks ? this.rig.tracks.pitch : TRACK_LEN * 2.4 / CLEATS_PER_TRACK; }
+  get shoePitch() { return this.legs ? 0.6 * WALKER_SCALE : this.rig?.tracks ? this.rig.tracks.pitch : TRACK_LEN * 2.4 / CLEATS_PER_TRACK; }
   /** The walking excavator's feet (debug/tests). */
   get feet() { return this.legs?.feet ?? []; }
   /** Forget track contact history (after a teleport or reset). */

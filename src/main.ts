@@ -19,7 +19,7 @@ import { loadLoaderRig } from './loaderModel';
 import { WheelLoader } from './loader';
 import { loadGraderRig } from './graderModel';
 import { MotorGrader } from './grader';
-import { loadTruckRig } from './truckModel';
+import { loadTruckRig, TRUCK_HT30 } from './truckModel';
 import { DumpTruck } from './truck';
 import { loadCraneRig } from './craneModel';
 import { TruckCrane } from './crane';
@@ -33,16 +33,21 @@ type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | 
 const PHYSICS_DT = 1 / 60;
 const CRANE_AT = { x: 24, z: 8, yaw: Math.PI * 0.5 };
 const BACKHOE_AT = { x: 9, z: 17, yaw: Math.PI * 0.4 };
+const HAULER_AT = { x: 19, z: -11, yaw: Math.PI * 0.62 };
 const WALKER_AT = { x: -4, z: -14, yaw: Math.PI * 0.15 };
 /**
  * Special machines are not part of the standard fleet: later they will be unlocked through
  * missions or bought. Until there are missions and a shop, they are all unlocked.
  */
 const SPECIALS_UNLOCKED = true;
-/** The walking excavator: a heavier machine on four hydraulic legs. */
+/**
+ * The walking excavator: a massive machine on four hydraulic legs, built 1.5 times the size it was
+ * first fitted at (see WALKER_SCALE), so weight goes up with its volume (×3.4) and its rams and
+ * swing motor with what they have to move.
+ */
 const WALKER_SPEC = {
   name: 'WALKING EXCAVATOR', model: 'STRIDER', travelLabel: 'LEGS', special: true,
-  mass: 30000, armMass: 3600, armForce: 190000, swingTorque: 95000,
+  mass: 100000, armMass: 12000, armForce: 640000, swingTorque: 480000,
 };
 const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
 
@@ -133,6 +138,13 @@ async function main() {
   } catch (e) {
     console.warn('Dump truck model failed to load; the truck is not available.', e);
   }
+  let hauler: DumpTruck | null = null;
+  try {
+    const hrig = await loadTruckRig(`${import.meta.env.VITE_TRUCK2_URL || `${import.meta.env.BASE_URL}models/truck2.glb`}`, TRUCK_HT30);
+    hauler = new DumpTruck(scene, world, terrain, grains, hrig, HAULER_AT.x, HAULER_AT.z, HAULER_AT.yaw);
+  } catch (e) {
+    console.warn('Haul truck model failed to load; it is not available.', e);
+  }
   let crane: TruckCrane | null = null;
   try {
     const crig = await loadCraneRig(`${import.meta.env.VITE_CRANE_URL || `${import.meta.env.BASE_URL}models/crane.glb`}`);
@@ -156,7 +168,7 @@ async function main() {
       console.warn('Walking excavator model failed to load; it is not available.', e);
     }
   }
-  const machines: Machine[] = [excavator, loader, backhoe, grader, truck, crane, walker].filter((m): m is Machine => !!m);
+  const machines: Machine[] = [excavator, loader, backhoe, grader, truck, hauler, crane, walker].filter((m): m is Machine => !!m);
   // The crane's hook takes hold of loose things, not of the other machines.
   if (crane) for (const m of machines) crane.noLift.add(m.body.handle);
   let active: Machine = excavator;
@@ -171,7 +183,8 @@ async function main() {
           : m === backhoe ? { idle: 'idle', base: 50, wheels: true, level: 0.85 }
             : m === grader ? { idle: 'idle_deep', base: 31, wheels: true }
               : m === truck ? { idle: 'truck_idle', base: 40, truck: true, level: 1.05 }
-                : { idle: 'truck_idle', base: 45, wheels: true };
+                : m === hauler ? { idle: 'truck_idle', base: 34, truck: true, level: 1.15 }
+                  : { idle: 'truck_idle', base: 45, wheels: true };
   const audio = new SoundSystem(machines.map((m) => ({ m, v: voiceOf(m) })));
   // Distance from a point to the nearest water (sampled on rings, refreshed twice a second).
   let waterDist = 1e9, waterAt = -1;
@@ -210,7 +223,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, backhoe, grader, truck, crane, walker, machines, terrain, grains, rubble, boulders, forest, props, water, audio, ctl, world, cam, renderer,
+    excavator, loader, backhoe, grader, truck, hauler, crane, walker, machines, terrain, grains, rubble, boulders, forest, props, water, audio, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,

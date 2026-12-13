@@ -9,7 +9,8 @@ import type { TruckRig, TruckPose } from './truckModel';
 import type { ExcavatorInput } from './excavator';
 
 /**
- * Six-wheeled dump truck, ~12 t empty, carrying up to ~13 m³ (over 20 t) of earth.
+ * Six-wheeled dump truck: the DT-25 is ~12 t empty and carries up to ~13 m³ (over 20 t) of
+ * earth; the HT-30 is ~15 t and carries about 20 m³ (see the geometries in truckModel.ts).
  *
  * One rigid body carries the frame, cab and engine on six tyres (see TruckChassis in chassis.ts:
  * tyres, drivetrain, steering and the frame's plough are shared with the truck crane).
@@ -21,7 +22,6 @@ import type { ExcavatorInput } from './excavator';
  * tail; a load heaped too high spills off the back or the sides on its own.
  */
 const DEG = Math.PI / 180;
-const MASS = { frame: 3800, front: 4300, body: 3600 };
 /** Loose earth (kg/m³). */
 const EARTH = 1700;
 /**
@@ -47,13 +47,20 @@ const DRIVE = {
   lock: 40000,
   stiffness: 300000, hold: 200000, wheelMass: 450,
 };
-/** Running gear: see ChassisSpec. */
-const SPEC: ChassisSpec = { tyre: TYRE, drive: DRIVE, frameBottom: -0.15, plough: [-2.0, 4.6] };
-const TIP = { max: 52 * DEG, up: 8 * DEG, down: 12 * DEG, accel: 30 * DEG };
+/** Running gear (see ChassisSpec), for a truck `k` times the first one's weight. */
+const specFor = (t: TruckRig['spec']): ChassisSpec => {
+  const k = t.scale, sc = <T extends { k: number; c: number }>(x: T) => ({ k: x.k * k, c: x.c * k });
+  return {
+    tyre: { ...TYRE, front: sc(TYRE.front), rear: sc(TYRE.rear) },
+    drive: { ...DRIVE, force: DRIVE.force * k, power: DRIVE.power * k, brake: DRIVE.brake * k, engineBrake: DRIVE.engineBrake * k, lock: DRIVE.lock * k },
+    frameBottom: t.frameBottom, plough: t.plough,
+  };
+};
+const TIP = { up: 8 * DEG, down: 12 * DEG, accel: 30 * DEG };
 
 export class DumpTruck extends TruckChassis {
-  readonly name = 'DUMP TRUCK';
-  readonly model = 'DT-25';
+  readonly name: string;
+  readonly model: string;
   readonly travelLabel = 'WHEELS';
   readonly loadLabel = 'BODY';
   readonly bed: Bed;
@@ -69,21 +76,16 @@ export class DumpTruck extends TruckChassis {
 
   constructor(scene: THREE.Scene, world: RAPIER.World, terrain: Terrain,
               grains: GranularSim, rig: TruckRig, x: number, z: number, yaw = 0) {
-    super(world, terrain, SPEC, rig.kingpinX, x, terrain.heightAt(x, z) + rig.wheels[0].radius + 0.15, z, yaw);
+    super(world, terrain, specFor(rig.spec), rig.kingpinX, x, terrain.heightAt(x, z) + rig.wheels[0].radius + 0.15, z, yaw);
     this.rig = rig;
+    const t = rig.spec, MASS = t.mass;
+    this.name = t.name; this.model = t.model; this.bucketCapacity = t.capacity; this.tipMax = t.tipMax;
     const vg = GROUPS.vehicle;
-    // Frame rails and the gear under the body, and the cab and engine over the front axle. Their
-    // undersides follow the truck's: the bumper and the frame's rear end are swept up behind the
-    // tyres, giving ~30° approach and departure angles, and ~0.5 m under the frame between the
-    // axles, so the truck can nose into a dip or over a heap without grounding at once.
+    // Frame rails and the gear under the body, and the cab and engine over the front axle (their
+    // outlines come with the model: see truckModel.ts).
     const hull = (pts: number[][]) => RAPIER.ColliderDesc.convexHull(new Float32Array(pts.flat()))!;
-    const fy = -0.15, fx = 0.55;
-    world.createCollider(hull([-fx, fx].flatMap((x) => [
-      [x, fy, 4.9], [x, fy, -1.2], [x, 0.18, -2.3], [x, 0.45, -2.3], [x, 0.45, 4.9]]))
-      .setMass(MASS.frame).setFriction(0.5).setCollisionGroups(vg), this.body);
-    world.createCollider(hull([-1.3, 1.3].flatMap((x) => [
-      [x, -0.05, 3.95], [x, -0.05, 6.35], [x, 0.3, 7.3], [x, 2.15, 7.25], [x, 2.15, 3.95]]))
-      .setMass(MASS.front).setFriction(0.5).setCollisionGroups(vg), this.body);
+    world.createCollider(hull(t.frameHull).setMass(MASS.frame).setFriction(0.5).setCollisionGroups(vg), this.body);
+    world.createCollider(hull(t.cabHull).setMass(MASS.front).setFriction(0.5).setCollisionGroups(vg), this.body);
     // The body follows its tip angle; the load is a mass of its own where the heap is.
     const s = rig.bed;
     // The body's outline: floor, tail ramp up to the lip, walls. It meets other machines and
@@ -112,7 +114,8 @@ export class DumpTruck extends TruckChassis {
 
   /** Earth in the body (m³). */
   get load() { return this.bed.volume; }
-  readonly bucketCapacity = 13;
+  readonly bucketCapacity: number;
+  private tipMax: number;
   /** Earth delivered: poured out of the body (m³). */
   get moved() { return this.bed.poured; }
   /** The truck has no digging tools. */
@@ -124,7 +127,7 @@ export class DumpTruck extends TruckChassis {
     this.steerStep(dt, input);
     // Tipping: the ram lifts slowly against the load, and the body comes down under its weight.
     const up = input.boom >= 0;
-    [this.tip, this.tipVel] = actuate(this.tip, this.tipVel, this.tip + input.boom * 10, up ? TIP.up : TIP.down, TIP.accel, dt, 0, TIP.max);
+    [this.tip, this.tipVel] = actuate(this.tip, this.tipVel, this.tip + input.boom * 10, up ? TIP.up : TIP.down, TIP.accel, dt, 0, this.tipMax);
 
     this.syncVisual();
     this.root.updateMatrixWorld(true);

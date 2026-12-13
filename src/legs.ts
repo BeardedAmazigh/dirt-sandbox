@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Terrain } from './terrain';
 import { GROUPS } from './groups';
-import type { LegRig, LegName } from './walkerModel';
+import { WALKER_SCALE as K, type LegRig, type LegName } from './walkerModel';
 
 /**
  * Four hydraulic legs that carry and walk a machine.
@@ -19,12 +19,12 @@ import type { LegRig, LegName } from './walkerModel';
  */
 
 /** Height of the body's origin over the ground under the feet when standing (m). */
-const STAND = 2.75;
+const STAND = 2.75 * K;
 /** Top walking speed (m/s), turning rate (rad/s), how fast the command ramps (m/s², rad/s²). */
-const WALK = { speed: 0.384, turn: 0.18, accel: 0.3, turnAccel: 0.24 };
+const WALK = { speed: 0.384 * K, turn: 0.18, accel: 0.3 * K, turnAccel: 0.24 };
 /** How far each foot travels under the body in one stroke (m), and step height (m). */
-const STROKE = 1.0;
-const STEP_HIGH = 0.45;
+const STROKE = 1.0 * K;
+const STEP_HIGH = 0.45 * K;
 /**
  * Crawl: when in the cycle each foot is in the air. Between steps all four feet are down while
  * the body moves over the three that will carry it through the next step.
@@ -36,17 +36,20 @@ const SWAY_KEYS: [number, number, number][] = [
   [0.11, -1, 1], [0.25, -1, 1], [0.36, -1, -1], [0.5, -1, -1],
   [0.61, 1, 1], [0.75, 1, 1], [0.86, 1, -1], [1.0, 1, -1], [1.11, -1, 1],
 ];
-/** Leg actuator: stiffness (N/m) and damping (N·s/m) holding the hip's height, and its force limit (N). */
-const LEG_K = 2.2e6, LEG_C = 2.4e5, LEG_MAX = 320000;
+/**
+ * Leg actuator, per 30 t of machine: stiffness (N/m) and damping (N·s/m) holding the hip's height,
+ * and its force limit (N). Scaled by the machine's mass, so it stands and settles the same at any size.
+ */
+const LEG_K = 2.2e6, LEG_C = 2.4e5, LEG_MAX = 320000, LEG_PER = 30000;
 /** Feet: grip on the ground (friction coefficient), stiffness holding the body over them (per kg, 1/s²), damping (1/s). */
 const GRIP = 0.75, HOLD_W2 = 25, HOLD_D = 7;
 /**
  * Body sway (m): before a foot lifts, the body moves over the three that stay down, sideways away
  * from the side that steps and fore and aft away from the end that steps.
  */
-const SWAY = { side: 0.17, fore: 0.11 };
+const SWAY = { side: 0.17 * K, fore: 0.11 * K };
 /** A foot this far (m) off where it should be under the body is moved back with a step. */
-const RECENTRE = 0.45;
+const RECENTRE = 0.45 * K;
 
 interface LegState {
   rig: LegRig;
@@ -83,9 +86,12 @@ export class Legs {
   footfalls = 0;
   /** From the centre to the nearest edge of the feet (m): how far the machine can lean before it tips. */
   readonly tipBase: number;
+  private legK: number; private legC: number; private legMax: number;
 
   constructor(private world: RAPIER.World, private terrain: Terrain, private body: RAPIER.RigidBody,
               rigs: LegRig[], private mass: number) {
+    const m = mass / LEG_PER;
+    this.legK = LEG_K * m; this.legC = LEG_C * m; this.legMax = LEG_MAX * m;
     this.legs = rigs.map((rig) => {
       const out = new THREE.Vector3(rig.A.x - rig.H.x, 0, rig.A.z - rig.H.z);
       const u = (p: THREE.Vector3) => new THREE.Vector3(p.x - rig.H.x, 0, p.z - rig.H.z).dot(out.clone().normalize());
@@ -126,7 +132,7 @@ export class Legs {
 
   /** Ground (or whatever is on it) under a point: the top of what a foot would stand on. */
   private groundY(x: number, z: number, fromY: number) {
-    const top = Math.max(fromY, this.terrain.heightAt(x, z)) + 1.5;
+    const top = Math.max(fromY, this.terrain.heightAt(x, z)) + 1.5 * K;
     const hit = this.world.castRay(new RAPIER.Ray({ x, y: top, z }, { x: 0, y: -1, z: 0 }), 12, true,
       undefined, GROUPS.groundQuery, undefined, this.body);
     return hit ? top - hit.timeOfImpact : this.terrain.heightAt(x, z);
@@ -153,7 +159,7 @@ export class Legs {
     const { v: cv, w: cw } = this.cmd;
 
     // Gait: the cycle runs on as fast as the feet must travel under the body.
-    const footSpeed = Math.abs(cv) + Math.abs(cw) * 2.2;
+    const footSpeed = Math.abs(cv) + Math.abs(cw) * 2.2 * K;
     let rate = footSpeed / (STROKE / (1 - SWING_SHARE));
     // Standing still: finish any step under way, and step the feet back under the body if they were pushed off.
     const inAir = this.legs.some((l) => !l.planted);
@@ -165,7 +171,7 @@ export class Legs {
     // steps, back while a front one does.
     this.swayOn += THREE.MathUtils.clamp((rate > 1e-4 ? 1 : 0) - this.swayOn, -dt, dt);
     const shift = new THREE.Vector3(machineCom.x - this.centre.x, 0, machineCom.z - this.centre.z);
-    if (shift.length() > 0.7) shift.setLength(0.7);
+    if (shift.length() > 0.7 * K) shift.setLength(0.7 * K);
     const sway = this.swayAt(this.phase).sub(shift).multiplyScalar(this.swayOn);
     // How fast the sway carries the body (world, m/s): the legs drive it along, not only towards it.
     const swayVel = this.swayAt((this.phase + rate * dt) % 1).sub(this.swayAt(this.phase))
@@ -231,11 +237,11 @@ export class Legs {
       const minUp = Math.sqrt(Math.max(0, l.reach[0] ** 2 - dx * dx));
       const yWant = THREE.MathUtils.clamp(levelY, l.foot.y + l.rig.soleBelowAnkle + minUp, l.foot.y + l.rig.soleBelowAnkle + maxUp);
       const vh = vel(hip);
-      let fUp = share * g + LEG_K * (yWant - hip.y) - LEG_C * vh.y;
+      let fUp = share * g + this.legK * (yWant - hip.y) - this.legC * vh.y;
       // Straight, the leg can't lift the body any further; folded, it bottoms out hard.
-      if (span > maxUp) fUp = Math.min(fUp, share * g * Math.max(0, 1 - (span - maxUp) / 0.05));
-      if (span < minUp) fUp += LEG_K * 4 * (minUp - span);
-      fUp = THREE.MathUtils.clamp(fUp, 0, LEG_MAX);
+      if (span > maxUp) fUp = Math.min(fUp, share * g * Math.max(0, 1 - (span - maxUp) / (0.05 * K)));
+      if (span < minUp) fUp += this.legK * 4 * (minUp - span);
+      fUp = THREE.MathUtils.clamp(fUp, 0, this.legMax);
       l.load = fUp;
 
       // Along the ground: push the body so the foot sits where the stroke says it should.
@@ -243,7 +249,7 @@ export class Legs {
       // (Swayed over by `sway`, the body wants each foot that much further the other way.)
       const err = new THREE.Vector3(act.x - l.want.x + sway.x, 0, act.z - l.want.z + sway.z).applyQuaternion(yawQ);
       // A foot dragged far off its line (slid, or the body shoved) gives up and resets its stroke.
-      if (err.length() > 0.35) { err.setLength(0.35); const e = err.clone().applyQuaternion(yawQ.clone().invert()); l.want.set(act.x - e.x + sway.x, 0, act.z - e.z + sway.z); }
+      if (err.length() > 0.35 * K) { err.setLength(0.35 * K); const e = err.clone().applyQuaternion(yawQ.clone().invert()); l.want.set(act.x - e.x + sway.x, 0, act.z - e.z + sway.z); }
       const vDes = new THREE.Vector3(0, 0, cv).applyQuaternion(yawQ).add(swayVel)
         .add(new THREE.Vector3(0, cw, 0).cross(new THREE.Vector3(hip.x - pos.x, 0, hip.z - pos.z)));
       const vErr = vDes.sub(new THREE.Vector3(vh.x, 0, vh.z));

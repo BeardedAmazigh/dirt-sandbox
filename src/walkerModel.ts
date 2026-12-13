@@ -10,8 +10,13 @@ import type { ExcavatorRig } from './excavatorModel';
  * own frame (Y up, the arm pointing -Z, file units). Pins were measured in that frame.
  */
 
-/** File units to metres: the feet span ~7.8 m, the arm reaches ~9.5 m. */
-const S = 0.2;
+/**
+ * How big the walker is built: 1.5 times the size the model was first fitted at. A special
+ * machine, it towers over the fleet: its feet span ~11.7 m and its arm reaches ~14 m.
+ */
+export const WALKER_SCALE = 1.5;
+/** File units to metres. */
+const S = 0.2 * WALKER_SCALE;
 const SWING = { x: 0.03, y: 3.0, z: -0.97 };
 /** Pins in the file's (y, z); the arm's centre plane is at x = ARM_X. */
 const ARM_X = -2.3;
@@ -78,7 +83,7 @@ function cells(mesh: THREE.Mesh, size: number) {
   return [...map.values()];
 }
 function hullOf(obj: THREE.Object3D, mesh: THREE.Mesh): SelfHull {
-  const spheres = cells(mesh, 0.3).map((vs) => {
+  const spheres = cells(mesh, 0.3 * WALKER_SCALE).map((vs) => {
     const c = vs.reduce((a, v) => a.add(v), new THREE.Vector3()).divideScalar(vs.length);
     return { c, r: Math.max(0.08, ...vs.map((v) => v.distanceTo(c))) };
   });
@@ -128,7 +133,7 @@ export async function loadWalkerRig(url: string): Promise<WalkerRig> {
   // At each joint the model has matching rings (eye inside fork, pin bosses) on both parts, faceted differently, so
   // their surfaces cross in stripes that crawl as the joint turns. Pull each part's own joint end in a little
   // (about 2 cm at most, fading out away from the pin) so the two sets of rings sit apart.
-  const JOINT_R = 0.55, JOINT_SHRINK = 0.035;
+  const JOINT_R = 0.55 * WALKER_SCALE, JOINT_SHRINK = 0.035 * WALKER_SCALE;
   const baked = (name: string, pivot: THREE.Vector3, joint = false) => {
     const m = part(name);
     const g = m.geometry.clone();
@@ -284,7 +289,7 @@ export async function loadWalkerRig(url: string): Promise<WalkerRig> {
   }
 
   const stickMesh = stick.children.find((o) => (o as THREE.Mesh).isMesh) as THREE.Mesh;
-  const armProbes = [probeOf(bucket, bucketMesh, 0.22), probeOf(stick, stickMesh, 0.3)];
+  const armProbes = [probeOf(bucket, bucketMesh, 0.22 * WALKER_SCALE), probeOf(stick, stickMesh, 0.3 * WALKER_SCALE)];
 
   update();
   return { model, house, boom, stick, bucket, rest, tipLocal, mouthLocal, openingLocal, bucketWidth, update, legs, legHulls, armProbes };
