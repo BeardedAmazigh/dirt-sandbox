@@ -60,7 +60,7 @@ const SPECIALS_UNLOCKED = true;
  */
 const WALKER_SPEC = {
   name: 'WALKING EXCAVATOR', model: 'STRIDER', travelLabel: 'LEGS', special: true,
-  mass: 100000, armMass: 12000, armForce: 640000, swingTorque: 480000,
+  mass: 100000, armMass: 12000, armForce: 640000, swingTorque: 480000, bucketOpen: 65,
 };
 const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
 

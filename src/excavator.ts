@@ -29,6 +29,8 @@ export interface ExcavatorSpec {
   mass: number; armMass: number; armForce: number; swingTorque: number;
   /** A special machine (unlocked through missions or bought), not part of the standard fleet. */
   special?: boolean;
+  /** How far the bucket opens past the stick line (deg): deeper buckets need more to dump. */
+  bucketOpen?: number;
 }
 const STANDARD: ExcavatorSpec = {
   name: 'EXCAVATOR', model: 'EX-22', travelLabel: 'TRACKS', mass: 22000, armMass: 2600, armForce: 150000, swingTorque: 70000,
@@ -64,6 +66,8 @@ const PUSH_LIMIT = 3.0;
 const CUT_EASE = 7.0;
 /** The rams never drop below this share of full speed while cutting. */
 const CUT_MIN_SPEED = 0.85;
+/** The standard excavator's bucket (m³): PUSH_LIMIT and CUT_EASE are for a bucket this size, and scale with the bucket. */
+const STD_BUCKET = 2.1;
 
 export class Excavator {
   readonly name: string;
@@ -113,6 +117,8 @@ export class Excavator {
   /** Seconds left of hydraulic relief: a ram pressed against its stop or a stalled arm (for the sound). */
   relief = 0;
   private cutResist = 1;
+  /** This bucket against the standard one: a bigger bucket on stronger rams takes a bigger bite in its stride. */
+  private digScale = 1;
   /** Belt travel (m, for animation), belt speed (m/s) and commanded speed, per track: [left (+X), right]. */
   private beltTravel = [0, 0];
   private belt = [0, 0];
@@ -262,6 +268,8 @@ export class Excavator {
     if (rig) this.root.add(rig.model);
     else this.cleats = this.buildMeshes();
     this.bucketH = grains.attachBucket(this.bucket);
+    this.digScale = Math.max(1, this.bucketCapacity / STD_BUCKET);
+    if (this.spec.bucketOpen !== undefined) this.bucketJ.max = this.spec.bucketOpen * DEG;
     // Boulders and logs meet the bucket's whole outer shell, not just a ball at its back.
     const hull = this.bucketH.hullPoints();
     const hullDesc = hull ? RAPIER.ColliderDesc.convexHull(hull) : null;
@@ -894,7 +902,8 @@ export class Excavator {
     const probe = this.bucketH.excavate(false);
     const pushRate = probe.pushed / Math.max(dt, 1e-4);
     let bearing = 0;
-    if (pushRate > 2 * PUSH_LIMIT) bearing = Math.min(1, (pushRate - 2 * PUSH_LIMIT) / PUSH_LIMIT);
+    const pushLimit = PUSH_LIMIT * this.digScale;
+    if (pushRate > 2 * pushLimit) bearing = Math.min(1, (pushRate - 2 * pushLimit) / pushLimit);
     // Pulling up out of the ground breaks the earth over the bucket loose: slow, never stalled.
     if (bearing >= 1 && !liftingOut) {
       // Three times the limit: the arm can't shove that, it stalls and bears on the ground.
@@ -911,9 +920,9 @@ export class Excavator {
     const dug = this.bucketH.excavate(true);
     this.moved += dug.native;
     // Cutting force: the more earth moved per second, the more the rams slow.
-    const rate = (dug.cut + dug.pushed) / Math.max(dt, 1e-4) + bearing;
-    this.cutResist = rate > 0.02 ? Math.max(CUT_MIN_SPEED, 1 / (1 + rate / CUT_EASE)) : 1;
-    this.cutting = rate > 0.02;
+    const rate = (dug.cut + dug.pushed) / Math.max(dt, 1e-4) + bearing * this.digScale;
+    this.cutResist = rate > 0.02 * this.digScale ? Math.max(CUT_MIN_SPEED, 1 / (1 + rate / (CUT_EASE * this.digScale))) : 1;
+    this.cutting = rate > 0.02 * this.digScale;
 
     // Reaction: the bucket pressed into rock, or its back pushed down into the ground,
     // lifts the machine (and the arm stalls rather than driving through).
