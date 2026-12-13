@@ -21,7 +21,7 @@ export const WC = CELL * 2;
 export const S = N / 2;
 const TS = 16, NT = S / TS;
 const G = 9.81;
-const DT = 1 / 60;
+const DT = 1 / 30;
 const AREA = WC * WC;
 /** Flow gained per step per metre of head difference: dt·g·(pipe area)/(pipe length), pipe area = WC². */
 const PIPE = DT * G * WC;
@@ -30,6 +30,10 @@ const NONE = -1e9;
 export const MIN_DEPTH = 0.004;
 /** Thin films soak into the ground / evaporate at this rate (m/s). */
 const SOAK = 0.0004, FILM = 0.015;
+/** Bed roughness (Manning's n, s/m^⅓): friction grows with the square of speed, as in real channels. */
+const MANNING = 0.035;
+/** Speed the river runs at (m/s). */
+const RIVER_SPEED = 0.9;
 
 export class WaterSim {
   readonly bed = new Float32Array(S * S);
@@ -43,6 +47,10 @@ export class WaterSim {
   readonly river = new Float32Array(S * S).fill(NONE);
   /** Cells under the river's own surface mesh (not drawn by the free-water mesh). */
   readonly underRiver = new Uint8Array(S * S);
+  /** River cells at the east edge, where the river leaves the map. */
+  readonly outLevel = new Float32Array(S * S).fill(NONE);
+  /** g·n² per cell (bed friction; see MANNING). */
+  readonly rough = new Float32Array(S * S).fill(G * MANNING * MANNING);
   /** How recently each cell was wet (255 = wet now), for darkening the ground. */
   readonly wet = new Uint8Array(S * S);
   /** Tiles computed this step; how long each has been still; which hold wet ground; which changed since drawn. */
@@ -62,35 +70,61 @@ export class WaterSim {
   computed = 0;
   /** Push queue from machines (cell, direction 0..3, flow). */
   private pushes: number[] = [];
+  /** Steps taken so far. */
+  steps = 0;
 
   constructor(private terrain: Terrain) {
     for (let b = 0; b < S; b++) for (let a = 0; a < S; a++) this.bed[b * S + a] = this.bedOf(a, b);
+    // The river is real water: its channel starts full at the design level, with the current already
+    // running (a Manning estimate from the design slope), fed at the west edge of the map and
+    // spilling off the east edge. Dam it and it backs up; cut its bank and it runs out.
+    const lvl = new Float32Array(S * S).fill(NONE);
     for (let b = 0; b < S; b++) for (let a = 0; a < S; a++) {
       const i = b * S + a;
       const x = (a + 0.5) * WC - HALF, z = (b + 0.5) * WC - HALF;
       const r = riverAt(x, z), d = Math.abs(r.sd);
       if (d < r.halfW + 1.8) this.underRiver[i] = 1;
-      if (d < r.halfW + 3.5 && r.level > this.bed[i] + 0.005) {
-        this.river[i] = r.level;
-        this.depth[i] = r.level - this.bed[i];
-        this.wake(a, b);
-      }
+      if (d < r.halfW + 3.5 && r.level > this.bed[i] + 0.005) lvl[i] = r.level;
     }
-    // Ground beside the channel that lies below the river (a few millimetres, in hollows of the shore)
-    // belongs to the river too; otherwise it would take a trickle for ever and never let the river rest.
+    // Ground beside the channel lying below the river (hollows of the shore) fills with it.
     const queue: number[] = [];
-    for (let i = 0; i < S * S; i++) if (this.river[i] > NONE) queue.push(i);
+    for (let i = 0; i < S * S; i++) if (lvl[i] > NONE) queue.push(i);
     for (let q = 0; q < queue.length; q++) {
-      const i = queue[q], a = i % S, b = (i / S) | 0, lv = this.river[i];
+      const i = queue[q], a = i % S, b = (i / S) | 0, lv = lvl[i];
       for (const j of [a > 0 ? i - 1 : -1, a < S - 1 ? i + 1 : -1, b > 0 ? i - S : -1, b < S - 1 ? i + S : -1]) {
-        if (j < 0 || this.river[j] > NONE || this.bed[j] >= lv) continue;
+        if (j < 0 || lvl[j] > NONE || this.bed[j] >= lv) continue;
         const x = (j % S + 0.5) * WC - HALF, z = (((j / S) | 0) + 0.5) * WC - HALF;
-        const r = riverAt(x, z);
-        if (Math.abs(r.sd) > r.halfW + 8) continue;
-        this.river[j] = lv; this.depth[j] = lv - this.bed[j];
-        this.wake(j % S, (j / S) | 0);
+        if (Math.abs(riverAt(x, z).sd) > riverAt(x, z).halfW + 8) continue;
+        lvl[j] = lv;
         queue.push(j);
       }
+    }
+    for (let i = 0; i < S * S; i++) {
+      if (lvl[i] === NONE) continue;
+      const a = i % S, b = (i / S) | 0, d = lvl[i] - this.bed[i];
+      this.depth[i] = d;
+      if (a <= 1) this.river[i] = lvl[i]; // inflow: held at the design level
+      else if (a >= S - 2) this.outLevel[i] = lvl[i]; // outflow: spills away above the design level
+      // Current along the falling design level.
+      const x = (a + 0.5) * WC - HALF, z = (b + 0.5) * WC - HALF;
+      const gx = (riverAt(x + 2, z).level - riverAt(x - 2, z).level) / 4, gz = (riverAt(x, z + 2).level - riverAt(x, z - 2).level) / 4;
+      const sl = Math.hypot(gx, gz);
+      // Rapids are rough and pools smooth: the bed's roughness is set so the river runs at about
+      // RIVER_SPEED everywhere at its design depth, which keeps it at its design level.
+      const n = Math.min(0.25, Math.max(0.012, Math.pow(Math.max(d, 0.3), 2 / 3) * Math.sqrt(sl) / RIVER_SPEED));
+      this.rough[i] = G * n * n;
+      if (d > 0.05) {
+        // Along the channel (across the gradient of distance from the centre line), downstream = +x.
+        const sx = riverAt(x + 1, z).sd - riverAt(x - 1, z).sd, sz = riverAt(x, z + 1).sd - riverAt(x, z - 1).sd;
+        let tx = sz, tz = -sx;
+        if (tx < 0) { tx = -tx; tz = -tz; }
+        const tl = Math.hypot(tx, tz) || 1;
+        const v = 0.55 * Math.min(1, d / 0.6);
+        const vx = tx / tl * v, vz = tz / tl * v, q = d * WC;
+        this.fxp[i] = Math.max(0, vx) * q; this.fxn[i] = Math.max(0, -vx) * q;
+        this.fzp[i] = Math.max(0, vz) * q; this.fzn[i] = Math.max(0, -vz) * q;
+      }
+      this.wake(a, b);
     }
     this.wetTex = new THREE.DataTexture(this.wet, S, S, THREE.RedFormat, THREE.UnsignedByteType);
     this.wetTex.magFilter = THREE.LinearFilter;
@@ -165,7 +199,7 @@ export class WaterSim {
     this.wake(i % S, (i / S) | 0);
   }
 
-  /** Advance by dt (fixed 60 Hz steps, at most `maxSteps` per call). */
+  /** Advance by dt (fixed 30 Hz steps, at most `maxSteps` per call). */
   update(dt: number, maxSteps = 2) {
     this.acc = Math.min(this.acc + dt, DT * maxSteps);
     while (this.acc >= DT) { this.step(); this.acc -= DT; }
@@ -215,20 +249,21 @@ export class WaterSim {
           const d = depth[i];
           if (d <= 0 || a === 0 || b === 0 || a === S - 1 || b === S - 1) { fxp[i] = fxn[i] = fzp[i] = fzn[i] = 0; continue; }
           const h = bed[i] + d;
-          // Friction: mild in deep water, strong in thin films (so they creep, not race).
-          const damp = 1 / (1 + DT * (0.35 + 0.0015 / (d * d + 2e-4)));
-          const isR = river[i] > NONE;
-          let r = 0, l = 0, u = 0, w = 0;
-          if (!(isR && river[i + 1] > NONE)) r = Math.max(0, fxp[i] * damp + PIPE * (h - bed[i + 1] - depth[i + 1]));
-          if (!(isR && river[i - 1] > NONE)) l = Math.max(0, fxn[i] * damp + PIPE * (h - bed[i - 1] - depth[i - 1]));
-          if (!(isR && river[i + S] > NONE)) u = Math.max(0, fzp[i] * damp + PIPE * (h - bed[i + S] - depth[i + S]));
-          if (!(isR && river[i - S] > NONE)) w = Math.max(0, fzn[i] * damp + PIPE * (h - bed[i - S] - depth[i - S]));
-          const sum = r + l + u + w;
+          // Friction: bed drag growing with the square of the speed (Manning), extra damping of slow
+          // sloshing so ponds settle (none on a running current), and strong drag in thin films.
+          const sp = (fxp[i] + fxn[i] + fzp[i] + fzn[i]) / (WC * Math.max(d, 0.02));
+          const damp = 1 / (1 + DT * (0.004 + 0.06 * Math.max(0, 1 - sp * 5) + this.rough[i] * sp / Math.pow(Math.max(d, 0.02), 4 / 3) + 0.0015 / (d * d + 2e-4)));
+          const rr0 = Math.max(0, fxp[i] * damp + PIPE * (h - bed[i + 1] - depth[i + 1]));
+          const ll0 = Math.max(0, fxn[i] * damp + PIPE * (h - bed[i - 1] - depth[i - 1]));
+          let u = Math.max(0, fzp[i] * damp + PIPE * (h - bed[i + S] - depth[i + S]));
+          let w = Math.max(0, fzn[i] * damp + PIPE * (h - bed[i - S] - depth[i - S]));
+          let rr = rr0, ll = ll0;
+          const sum = rr + ll + u + w;
           if (sum > 0) {
             const k = Math.min(1, (d * AREA) / (sum * DT));
-            r *= k; l *= k; u *= k; w *= k;
+            rr *= k; ll *= k; u *= k; w *= k;
           }
-          fxp[i] = r; fxn[i] = l; fzp[i] = u; fzn[i] = w;
+          fxp[i] = rr; fxn[i] = ll; fzp[i] = u; fzn[i] = w;
         }
       }
     }
@@ -246,6 +281,7 @@ export class WaterSim {
           if (d <= 0 && inn <= 0) continue;
           let nd = d + (DT * (inn - out)) / AREA;
           if (river[i] > NONE) nd = Math.max(0, river[i] - bed[i]);
+          else if (this.outLevel[i] > NONE) nd = Math.min(nd, Math.max(0, this.outLevel[i] - bed[i]));
           else if (a === 0 || b === 0 || a === S - 1 || b === S - 1) nd = 0; // runs off the map
           else if (nd < FILM) nd = Math.max(0, nd - SOAK * DT);
           if (nd < 1e-6) nd = 0;
@@ -255,25 +291,28 @@ export class WaterSim {
           depth[i] = nd;
           if (nd > MIN_DEPTH) {
             any = 1;
-            if (this.wet[i] !== 255 && river[i] === NONE) { this.wet[i] = 255; this.wetDirty = true; }
+            if (this.wet[i] !== 255) { this.wet[i] = 255; this.wetDirty = true; }
           }
         }
       }
       computed += TS * TS;
       if (any) { this.wetTile[t] = 1; this.tileWater[t] = 1; } else this.tileWater[t] = 0;
-      // Awake while levels move faster than ~0.5 mm/s; ripples smaller than that die out asleep.
-      if (change > 8e-6) {
+      // Awake while levels move faster than ~2 mm/s; ripples smaller than that die out asleep.
+      if (change > 6e-5) {
         this.awake[t] = 1; this.quiet[t] = 0; this.drawDirty[t] = 1;
-      } else if (this.awake[t] && ++this.quiet[t] > 90) {
-        // Still for 1.5 s: sleep, letting go of what little flow is left.
+      } else if (this.awake[t] && ++this.quiet[t] > 45) {
+        // Unchanging for 1.5 s: sleep. Still water lets go of what little flow is left; a steady
+        // current (the river) keeps its flow, frozen until something nearby changes.
         this.awake[t] = 0;
         for (let b = b0; b < b0 + TS; b++) for (let a = a0; a < a0 + TS; a++) {
-          const i = b * S + a; fxp[i] = fxn[i] = fzp[i] = fzn[i] = 0;
+          const i = b * S + a;
+          if (fxp[i] + fxn[i] + fzp[i] + fzn[i] < 2e-3 * WC * Math.max(depth[i], 0.01)) fxp[i] = fxn[i] = fzp[i] = fzn[i] = 0;
         }
         this.drawDirty[t] = 1;
       }
     }
     this.computed = computed;
+    this.steps++;
   }
 
   /** Wet ground dries over about a minute. */
@@ -447,74 +486,111 @@ const MAXD = 900, MAXR = 60, MAXF = 400;
 const UP = new THREE.Vector3(0, 1, 0);
 
 /**
- * Flecks of foam and bubbles riding the current: born where water runs, carried by the simulated flow,
- * so moving water visibly travels and gathers in eddies; on still water they drift to a stop and fade.
+ * Flow lines: crisp white slashes lying on the water and carried by the simulated current, the
+ * game's way of showing running water. Fast water gets long, dense slashes; slow water a few short
+ * ones; still water only sparse little ticks drifting with the breeze. They live in a window round the
+ * camera, so their cost does not grow with the amount of water on the map.
  */
-export class Flecks {
+export class Dashes {
   private mesh: THREE.InstancedMesh;
   private x = new Float32Array(MAXK); private z = new Float32Array(MAXK);
-  private life = new Float32Array(MAXK); private max = new Float32Array(MAXK); private sz = new Float32Array(MAXK); private rot = new Float32Array(MAXK);
+  private life = new Float32Array(MAXK); private max = new Float32Array(MAXK);
+  private w = new Float32Array(MAXK); private len = new Float32Array(MAXK);
   private n = 0;
   private m = new THREE.Matrix4(); private q = new THREE.Quaternion(); private sc = new THREE.Vector3(); private pos = new THREE.Vector3();
-  private col = new THREE.Color(); private v = { x: 0, z: 0 }; private vs = { x: 0, z: 0 };
+  private col = new THREE.Color();
+  /** Flow and surface at the last sampled point. */
+  private fv = { x: 0, z: 0, y: 0, d: 0 }; private vs = { x: 0, z: 0 };
   constructor(scene: THREE.Scene, private sim: WaterSim) {
-    const g = new THREE.CircleGeometry(1, 5);
-    g.rotateX(-Math.PI / 2);
+    // A slash: a long thin lens, pointed at both ends.
+    const pts: number[] = [], idx: number[] = [], K = 8;
+    for (let k = 0; k <= K; k++) {
+      const u = k / K, hw = 0.5 * Math.pow(Math.sin(Math.PI * u), 0.7);
+      pts.push(u - 0.5, 0, -hw, u - 0.5, 0, hw);
+      if (k) { const a = (k - 1) * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    g.setIndex(idx);
     this.mesh = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({
-      color: '#ffffff', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+      color: '#ffffff', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: true,
     }), MAXK);
     this.mesh.count = 0; this.mesh.frustumCulled = false; this.mesh.renderOrder = 2;
     this.mesh.setColorAt(0, this.col.setRGB(1, 1, 1));
     scene.add(this.mesh);
   }
-  add(x: number, z: number, size: number) {
+
+  /** A slash at (x, z) (`big` for churned water below a fall or behind a machine). */
+  add(x: number, z: number, big = false) {
     const i = this.n < MAXK ? this.n++ : Math.floor(Math.random() * MAXK);
     this.x[i] = x + (Math.random() - 0.5) * WC; this.z[i] = z + (Math.random() - 0.5) * WC;
-    this.max[i] = this.life[i] = 4 + Math.random() * 5;
-    this.sz[i] = size * (0.5 + Math.random());
-    this.rot[i] = Math.random() * Math.PI * 2;
+    this.max[i] = this.life[i] = big ? 0.6 + Math.random() * 0.6 : 1.1 + Math.random() * 1.4;
+    this.w[i] = (big ? 0.15 : 0.1) * (0.7 + Math.random() * 0.6);
+    this.len[i] = 0.7 + Math.random() * 0.6;
   }
-  /** Flow at (x, z), blended between the four nearest cells. */
-  private flowAt(x: number, z: number) {
+
+  /** Flow (capped at 3 m/s) and water surface at (x, z), blended between the four nearest cells. */
+  private sample(x: number, z: number) {
+    const sim = this.sim, f = this.fv;
     const fx = (x + HALF) / WC - 0.5, fz = (z + HALF) / WC - 0.5;
     const a = Math.floor(fx), b = Math.floor(fz), tx = fx - a, tz = fz - b;
-    this.v.x = 0; this.v.z = 0;
-    if (a < 1 || b < 1 || a >= S - 2 || b >= S - 2) return this.v;
+    f.x = 0; f.z = 0; f.y = 0; f.d = 0;
+    if (a < 1 || b < 1 || a >= S - 2 || b >= S - 2) return f;
+    let wy = 0;
     for (let k = 0; k < 4; k++) {
       const i = (b + (k >> 1)) * S + a + (k & 1);
       const w = (k & 1 ? tx : 1 - tx) * (k >> 1 ? tz : 1 - tz);
-      this.sim.velocity(i, this.vs);
+      const d = sim.depth[i];
+      f.d += d * w;
+      if (d <= MIN_DEPTH) continue;
+      sim.velocity(i, this.vs);
       let vx = this.vs.x, vz = this.vs.z;
       const sp = Math.hypot(vx, vz);
       if (sp > 3) { vx *= 3 / sp; vz *= 3 / sp; }
-      this.v.x += vx * w; this.v.z += vz * w;
+      f.x += vx * w; f.z += vz * w; f.y += (sim.bed[i] + d) * w; wy += w;
     }
-    return this.v;
+    if (wy > 0) { f.x /= wy; f.z /= wy; f.y /= wy; }
+    return f;
   }
-  update(dt: number) {
-    const sim = this.sim;
+
+  update(dt: number, focus: THREE.Vector3) {
+    const sim = this.sim, NTs = sim.tilesPerSide, tsz = sim.tileSize * WC;
+    // New slashes on water tiles round the camera, more where the water runs fast.
+    const R = 70, tc = (v: number) => Math.floor((v + HALF) / tsz);
+    const ta0 = Math.max(0, tc(focus.x - R)), ta1 = Math.min(NTs - 1, tc(focus.x + R));
+    const tb0 = Math.max(0, tc(focus.z - R)), tb1 = Math.min(NTs - 1, tc(focus.z + R));
+    for (let tb = tb0; tb <= tb1; tb++) for (let ta = ta0; ta <= ta1; ta++) {
+      if (!sim.tileWater[tb * NTs + ta]) continue;
+      for (let tries = Math.floor(SPAWN * dt + Math.random()); tries > 0; tries--) {
+        const x = (ta + Math.random()) * tsz - HALF, z = (tb + Math.random()) * tsz - HALF;
+        if (sim.depthAt(x, z) < 0.04) continue;
+        const f = this.sample(x, z);
+        if (f.d < 0.04) continue;
+        const sp = Math.hypot(f.x, f.z);
+        if (Math.random() < (sp > 0.08 ? Math.min(1, 0.2 + sp * 0.55) : 0.08)) this.add(x, z);
+      }
+    }
     let n = 0;
     for (let i = 0; i < this.n; i++) {
       let x = this.x[i], z = this.z[i];
-      const c = sim.cellOf(x, z);
-      if (c < 0 || sim.depth[c] < 0.015 || sim.underRiver[c]) continue;
-      const v = this.flowAt(x, z);
-      x += v.x * dt; z += v.z * dt;
-      // Still water lets them rest and fade faster; running water keeps them going.
-      const sp = Math.hypot(v.x, v.z);
-      let life = this.life[i] - dt * (sp < 0.05 ? 2.5 : 1);
-      if (life <= 0) continue;
-      const ws = sim.surfaceAt(x, z);
-      if (ws === -Infinity) continue;
-      if (n !== i) { this.max[n] = this.max[i]; this.sz[n] = this.sz[i]; this.rot[n] = this.rot[i]; }
+      const f = this.sample(x, z);
+      const life = this.life[i] - dt;
+      if (life <= 0 || f.d < 0.012 || f.y === 0) continue;
+      let vx = f.x, vz = f.z, sp = Math.hypot(vx, vz);
+      // On still water they drift with the breeze.
+      if (sp < 0.08) { vx = WIND_X; vz = WIND_Z; sp = Math.hypot(vx, vz); }
+      x += vx * dt; z += vz * dt;
+      const dx = x - focus.x, dz = z - focus.z, dist = Math.hypot(dx, dz);
+      if (dist > R + 10) continue;
+      if (n !== i) { this.max[n] = this.max[i]; this.w[n] = this.w[i]; this.len[n] = this.len[i]; }
       this.x[n] = x; this.z[n] = z; this.life[n] = life;
-      const k = life / this.max[n], fade = Math.min(1, (1 - k) * 6) * Math.min(1, k * 3);
-      // Stretched a little along the flow.
-      const s = this.sz[n], st = 1 + Math.min(1.2, sp * 0.6);
-      this.q.setFromAxisAngle(UP, sp > 0.05 ? Math.atan2(-v.z, v.x) : this.rot[n]);
-      this.m.compose(this.pos.set(x, ws + 0.012, z), this.q, this.sc.set(s * st, 1, s));
+      const k = life / this.max[n];
+      const fade = Math.min(1, (1 - k) * 6) * Math.min(1, k * 3) * Math.min(1, (R + 10 - dist) / 25);
+      const L = this.len[n] * (0.35 + Math.min(2.5, sp) * 1.1);
+      this.q.setFromAxisAngle(UP, Math.atan2(-vz, vx));
+      this.m.compose(this.pos.set(x, f.y + 0.02, z), this.q, this.sc.set(L, 1, this.w[n]));
       this.mesh.setMatrixAt(n, this.m);
-      this.mesh.setColorAt(n, this.col.setScalar(fade * 0.42));
+      this.mesh.setColorAt(n, this.col.setScalar(fade * 0.8));
       n++;
     }
     this.n = n;
@@ -522,8 +598,13 @@ export class Flecks {
     this.mesh.instanceMatrix.needsUpdate = true;
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
   }
+  get count() { return this.n; }
 }
-const MAXK = 1600;
+const MAXK = 4000;
+/** The breeze that drifts the slashes on still water (m/s). */
+const WIND_X = 0.12, WIND_Z = 0.05;
+/** Places tried for a new slash per water tile (8 m square) per second. */
+const SPAWN = 70;
 
 interface DrawTile { mesh: THREE.Mesh; pos: Float32Array; wa: Float32Array; foam: Float32Array }
 
@@ -534,39 +615,28 @@ export class WaterView {
   private vel = { x: 0, z: 0 };
   private emitAcc = 0;
   private calmAcc = 0;
-  flecksAt(x: number, z: number) { this.flecks.add(x, z, 0.07); }
-  constructor(private scene: THREE.Scene, private sim: WaterSim, private splash: Splashes, private flecks: Flecks) {
-    const mat = new THREE.MeshStandardMaterial({ color: '#3a8db4', roughness: 0.3, metalness: 0, transparent: true, opacity: 1 });
+  flecksAt(x: number, z: number) { this.flecks.add(x, z, true); }
+  constructor(private scene: THREE.Scene, private sim: WaterSim, private splash: Splashes, private flecks: Dashes) {
+    const mat = new THREE.MeshStandardMaterial({ color: '#2f7f84', roughness: 0.3, metalness: 0, transparent: true, opacity: 1 });
     mat.onBeforeCompile = (sh) => waterShader(sh,
       'attribute vec4 wa; attribute float foam; varying vec4 vWa; varying float vFoam;',
       'vWa = wa; vFoam = foam;',
-      `varying vec4 vWa; varying float vFoam;
-       // Streaks carried along the flow (two staggered phases, so they never stretch out of shape).
-       float streaks(vec2 p, vec2 v) {
-         float sp = length(v);
-         vec2 dir = sp > 1e-3 ? v / sp : vec2(1.0, 0.0), perp = vec2(-dir.y, dir.x);
-         vec2 q = vec2(dot(p, dir), dot(p, perp));
-         float t = uTime * 0.5, f0 = fract(t), f1 = fract(t + 0.5);
-         float s0 = vn(vec2((q.x - sp * f0 * 2.0) * 0.3, q.y * 1.3));
-         float s1 = vn(vec2((q.x - sp * f1 * 2.0) * 0.3 + 7.3, q.y * 1.3 + 3.1));
-         return mix(s0, s1, abs(1.0 - 2.0 * f0));
-       }`,
+      'varying vec4 vWa; varying float vFoam;',
       `if (vWa.x < 0.5) discard;
-       float depth = vWa.y; vec2 vel = vWa.zw; float speed = length(vel);
+       float depth = vWa.y; vec2 vel = vWa.zw;
        wVel = vel;
-       // Shallow water shows a lighter, greener tint over its bed; deep water the river's blue, darkening with depth.
-       vec3 shallow = vec3(0.26, 0.52, 0.5);
-       diffuseColor.rgb = mix(shallow, diffuseColor.rgb, smoothstep(0.03, 0.6, depth));
-       diffuseColor.rgb *= mix(1.0, 0.72, smoothstep(0.6, 2.5, depth));
-       float st = step(0.72, streaks(vWp.xz, vel)) * smoothstep(0.12, 0.7, speed);
-       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.84, 0.92), st * 0.45);
+       // Clear teal: shallow water shows its bed through a light green tint, deeper water turns a
+       // denser blue-green.
+       vec3 shallow = vec3(0.2, 0.42, 0.36);
+       diffuseColor.rgb = mix(shallow, diffuseColor.rgb, smoothstep(0.05, 0.9, depth));
+       diffuseColor.rgb *= mix(1.0, 0.75, smoothstep(0.9, 3.0, depth));
+       // A soft pale rim along the shore, and white water where it is churned.
        float br = vn(vWp.xz * 2.4 + vec2(uTime * 0.7, -uTime * 0.4));
-       float edge = smoothstep(0.05, 0.0, depth - (br - 0.5) * 0.05);
-       float fm = clamp(vFoam + edge * 0.8, 0.0, 1.0);
-       fm = smoothstep(0.42, 0.68, fm + (br - 0.5) * 0.35);
+       float edge = smoothstep(0.06, 0.0, depth - (br - 0.5) * 0.05);
+       float fm = smoothstep(0.42, 0.68, clamp(vFoam + edge * 0.6, 0.0, 1.0) + (br - 0.5) * 0.35);
        wFoam = fm;
-       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.94, 0.97, 0.98), fm);
-       diffuseColor.a = mix(mix(0.62, 0.9, smoothstep(0.0, 0.5, depth)), 0.97, fm);`);
+       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.96, 0.96), fm * 0.85);
+       diffuseColor.a = mix(mix(0.42, 0.86, smoothstep(0.0, 1.0, depth)), 0.95, fm);`);
     this.mat = mat;
   }
 
@@ -592,27 +662,36 @@ export class WaterView {
     return d;
   }
 
-  update(dt: number) {
+  private lastSteps = -1;
+  update(dt: number, focus: THREE.Vector3) {
     const sim = this.sim, NTs = sim.tilesPerSide;
-    const { bed, depth, underRiver } = sim;
+    const stepped = sim.steps !== this.lastSteps;
+    this.lastSteps = sim.steps;
+    const { bed, depth } = sim;
     this.emitAcc += dt;
     const emitting = this.emitAcc > 0.05;
     for (let t = 0; t < NTs * NTs; t++) {
       if (!sim.drawDirty[t]) continue;
+      // Moving water is redrawn once per simulation step, and far from the camera every 4th step.
+      if (sim.isAwake(t)) {
+        if (!stepped) continue;
+        const cx = ((t % NTs) + 0.5) * TS * WC - HALF, cz = (((t / NTs) | 0) + 0.5) * TS * WC - HALF;
+        if ((sim.steps + t) % 4 && Math.hypot(cx - focus.x, cz - focus.z) > 100) continue;
+      }
       sim.drawDirty[t] = 0;
       const a0 = (t % NTs) * TS, b0 = ((t / NTs) | 0) * TS;
       // Any water to draw (in this tile or along its far edges, which its last row/column reach)?
       let show = false;
       for (let b = b0; b <= Math.min(S - 1, b0 + TS) && !show; b++) for (let a = a0; a <= Math.min(S - 1, a0 + TS); a++) {
         const i = b * S + a;
-        if (depth[i] > MIN_DEPTH && !underRiver[i]) { show = true; break; }
+        if (depth[i] > MIN_DEPTH) { show = true; break; }
       }
       if (!show) { const d = this.tiles.get(t); if (d) d.mesh.visible = false; continue; }
       const d = this.tile(t);
       d.mesh.visible = true;
       for (let z = 0; z < VS; z++) for (let x = 0; x < VS; x++) {
         const a = Math.min(S - 1, a0 + x), b = Math.min(S - 1, b0 + z), i = b * S + a, k = z * VS + x;
-        const wetHere = depth[i] > MIN_DEPTH && !underRiver[i];
+        const wetHere = depth[i] > MIN_DEPTH;
         let y: number;
         if (depth[i] > MIN_DEPTH) y = bed[i] + depth[i];
         else {
@@ -654,10 +733,9 @@ export class WaterView {
           if (emitting && sp > 2.5 && Math.random() < 0.04) this.splash.emit(d.pos[k * 3], hs + 0.03, d.pos[k * 3 + 2], this.vel.x * 0.5, 0.8, this.vel.z * 0.5, 1, 0.5, 0.035);
         }
         d.foam[k] = Math.min(1, Math.max(0, (sp - 2.5) * 0.8) + fall * 25);
-        // Foam flecks set off on running water, and in heaps below a fall.
-        if (emitting && wetHere && x < TS && z < TS && depth[i] > 0.03) {
-          if (sp > 0.2 && Math.random() < Math.min(0.08, sp * 0.02)) this.flecks.add(d.pos[k * 3], d.pos[k * 3 + 2], 0.045);
-          if (fall > 0.002 && Math.random() < Math.min(0.6, fall * 40)) this.flecks.add(d.pos[k * 3], d.pos[k * 3 + 2], 0.08);
+        // Churned water below a fall: a burst of slashes.
+        if (emitting && wetHere && x < TS && z < TS && depth[i] > 0.03 && fall > 0.002 && Math.random() < Math.min(0.6, fall * 40)) {
+          this.flecks.add(d.pos[k * 3], d.pos[k * 3 + 2], true);
         }
       }
       const g = d.mesh.geometry;
@@ -690,7 +768,9 @@ export class Water {
   readonly sim: WaterSim;
   readonly view: WaterView;
   readonly splash: Splashes;
-  readonly flecks: Flecks;
+  readonly flecks: Dashes;
+  /** Where the camera looks: flow lines are drawn round it. */
+  readonly focus = new THREE.Vector3();
   private probes = new Map<object, { pts: THREE.Vector3[]; prev: THREE.Vector3[]; bucketPrev: THREE.Vector3[] }>();
   private tmp = new THREE.Vector3();
   private vel = new THREE.Vector3();
@@ -699,7 +779,7 @@ export class Water {
   constructor(scene: THREE.Scene, private terrain: Terrain) {
     this.sim = new WaterSim(terrain);
     this.splash = new Splashes(scene, (x, z) => terrain.inBounds(x, z, 0) ? terrain.heightAt(x, z) : -1e9);
-    this.flecks = new Flecks(scene, this.sim);
+    this.flecks = new Dashes(scene, this.sim);
     this.view = new WaterView(scene, this.sim, this.splash, this.flecks);
   }
 
@@ -715,8 +795,8 @@ export class Water {
     this.sim.update(dt);
     this.wade(dt, machines);
     if (grains) this.plop(grains);
-    this.view.update(dt);
-    this.flecks.update(dt);
+    this.view.update(dt, this.focus);
+    this.flecks.update(dt, this.focus);
     this.splash.update(dt, (x, z) => this.sim.surfaceAt(x, z));
   }
 

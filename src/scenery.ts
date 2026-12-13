@@ -140,12 +140,14 @@ export class River {
     // Wound so its face points up.
     const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
     if (nrm.getY(0) < 0) { geo.setIndex(idx.map((_, k) => idx[k - (k % 3) + [0, 2, 1][k % 3]])); geo.computeVertexNormals(); }
-    const mat = new THREE.MeshStandardMaterial({ color: '#3f93b8', roughness: 0.18, metalness: 0, transparent: true, opacity: 0.8 });
+    const mat = new THREE.MeshStandardMaterial({ color: '#2f7f84', roughness: 0.18, metalness: 0, transparent: true, opacity: 0.84 });
     mat.onBeforeCompile = (sh) => waterShader(sh,
       'attribute float edge; attribute float along; attribute vec2 flow; varying float vEdge; varying float vAlong; varying vec2 vFlow;',
       'vEdge = edge; vAlong = along; vFlow = flow;',
       'varying float vEdge; varying float vAlong; varying vec2 vFlow;',
-      `float e = abs(vEdge);
+      `// Inside the play area the simulated water draws the river.
+       if (abs(vWp.x) < ${(HALF - 0.6).toFixed(2)} && abs(vWp.z) < ${(HALF - 0.6).toFixed(2)}) discard;
+       float e = abs(vEdge);
        // The current: about 1 m/s mid-stream, slack at the banks.
        wVel = normalize(vFlow) * 1.0 * (1.0 - e * e);
        vec2 q = vec2(vAlong * 0.35 - uTime * 0.9, vEdge * 3.0);

@@ -44,7 +44,7 @@ const PARS = /* glsl */ `
 /** Bends the surface normal with the waves (world → view space). */
 const NORMAL = /* glsl */ `
   {
-    float e = 0.05, amp = mix(0.035, 0.09, wFlowing(wVel)) * (1.0 - wFoam * 0.7);
+    float e = 0.05, amp = mix(0.025, 0.05, wFlowing(wVel)) * (1.0 - wFoam * 0.7);
     float h0 = wvH(vWp.xz, wVel), hx = wvH(vWp.xz + vec2(e, 0.0), wVel), hz = wvH(vWp.xz + vec2(0.0, e), wVel);
     vec3 nW = normalize(vec3(-(hx - h0) / e * amp, 1.0, -(hz - h0) / e * amp));
     normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
@@ -64,7 +64,7 @@ const REFLECT = /* glsl */ `
     float fr = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
     vec3 rW = (vec4(reflect(-Vv, normal), 0.0) * viewMatrix).xyz;
     vec3 sky = mix(uSkyHorizon, uSkyTop, smoothstep(0.15, 0.6, rW.y));
-    float amt = fr * (1.0 - wFoam) * mix(0.6, 0.45, wFlowing(wVel));
+    float amt = fr * (1.0 - wFoam) * 0.3;
     outgoingLight = mix(outgoingLight, sky, amt);
     diffuseColor.a = mix(diffuseColor.a, 1.0, amt * 0.7);
   }

@@ -259,6 +259,7 @@ async function main() {
     props.sync();
     grains.sync(dt);
     for (const m of machines) m.updateVisual();
+    water.focus.copy(cam.target);
     water.update(dt, machines, grains);
 
     // Camera
