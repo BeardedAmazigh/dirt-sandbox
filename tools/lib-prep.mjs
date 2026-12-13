@@ -193,3 +193,16 @@ export async function writeParts(parts, out, { budget = {}, glassRe = /glass/i, 
   outDoc.getRoot().getAsset().extras = extras;
   await new NodeIO().write(out, outDoc);
 }
+
+/**
+ * A track belt's loop, from the centres of its shoes ([x, y, z] each): ordered round the loop as
+ * seen from the side, running forwards (+z) along the bottom. Returns [[y, z], ...] (not closed).
+ */
+export function beltLoop(centres) {
+  const n = centres.length;
+  const my = centres.reduce((a, c) => a + c[1], 0) / n, mz = centres.reduce((a, c) => a + c[2], 0) / n;
+  // Angle round the middle, so that the bottom run (below it) goes towards +z: anticlockwise in (z, y).
+  const pts = centres.map((c) => [c[1], c[2]]).sort((a, b) => Math.atan2(a[0] - my, a[1] - mz) - Math.atan2(b[0] - my, b[1] - mz));
+  // atan2(y, z) increasing runs bottom (y < my) from -z to +z: forwards along the bottom.
+  return pts.map(([y, z]) => [+y.toFixed(4), +z.toFixed(4)]);
+}

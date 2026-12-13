@@ -37,22 +37,27 @@ const JOINT = {
 };
 type JointName = keyof typeof JOINT;
 /** Track contacts: suspension per bottom contact per kg of machine (the frame is near-rigid, the soil gives). */
-const SUSP_K_PER_KG = 4.2, SUSP_C_PER_KG = 0.58;
+const SUSP_K_PER_KG = 12, SUSP_C_PER_KG = 1.5;
 const RAY_LEN = 0.95;
 const ARC_CONTACTS = [35, 60, 82];
 const ARC_STIFF = 3, ARC_LATERAL = 0.15;
 const SHEAR_SAT = 4;
 const SINK_PRESSURE = 80000;
 const BELLY_Y = -0.15;
+/**
+ * Soil under the shoes: cohesion (Pa), friction, shear deformation modulus (m: how much slip
+ * builds full grip) and how fast a spinning track digs. Grousers bite deep, so a dozer's track
+ * grips far better than a tyre: about its own weight in pull on firm ground.
+ */
 const GROUND = {
-  compact: { c: 9000, tanPhi: 0.65, K: 0.035, dig: 0.02 },
-  loose: { c: 2500, tanPhi: 0.62, K: 0.05, dig: 0.06 },
-  rock: { c: 0, tanPhi: 0.6, K: 0.01, dig: 0 },
+  compact: { c: 16000, tanPhi: 0.8, K: 0.02, dig: 0.02 },
+  loose: { c: 5000, tanPhi: 0.72, K: 0.03, dig: 0.06 },
+  rock: { c: 0, tanPhi: 0.7, K: 0.01, dig: 0 },
 };
 /** Specific cutting resistance of native soil and of loose fill at the edge (Pa = N per m² of cut). */
-const CUT_NATIVE = 40000, CUT_LOOSE = 4000;
+const CUT_NATIVE = 28000, CUT_LOOSE = 3000;
 /** The heap ahead of the blade dragged over the ground: friction × its weight (N per m³). */
-const HEAP_N = 0.4 * 1600 * 9.81;
+const HEAP_N = 0.3 * 1600 * 9.81;
 
 interface Contact {
   local: THREE.Vector3; dir: THREE.Vector3; tan: THREE.Vector3; bottom: boolean; side: number;
@@ -206,7 +211,7 @@ export class Dozer {
       if (this.j[name] < J.min) { this.j[name] = J.min; this.jv[name] = 0; }
       if (this.j[name] > J.max) { this.j[name] = J.max; this.jv[name] = 0; }
     };
-    drive('lift', this.bladeControl(input.boom));
+    drive('lift', this.bladeControl(input.boom, dt));
     drive('pitch', -input.bucket);
     drive('tilt', input.swing);
     this.relief = Math.max(0, this.relief - dt);
@@ -230,20 +235,43 @@ export class Dozer {
   }
 
   /**
-   * Automatic blade control (as on real dozers): with the lift key off, the blade holds the
-   * height it was left at relative to the machine, measured straight up and down, so the machine
-   * pitching over a bump or into its own cut does not drive the edge deeper (or lift it out).
-   * The lift command to use.
+   * Automatic blade control (as on real dozers' grade control): with the lift key off, the blade
+   * holds the cut depth it was left at below the native ground just ahead of it. So it follows
+   * the lie of the land, and neither the machine pitching nor its tracks dropping into its own
+   * cut drives the edge deeper (or lifts it out). And load control: when the tracks start to slip
+   * under a cut, it eases the blade up until they bite again, so the machine keeps pushing
+   * rather than spinning. The lift command to use.
    */
-  private bladeControl(boom: number): number {
+  private bladeControl(boom: number, dt: number): number {
     if (Math.abs(boom) > 0.05) { this.holdRef = null; return boom; }
-    const h = this.prevEdge.y - this.body.translation().y;
+    const ref = this.groundAhead();
+    if (ref === null) { this.holdRef = null; return 0; }
+    const h = this.prevEdge.y - ref;
     if (this.holdRef === null) { this.holdRef = h; return 0; }
+    const slip = Math.max(this.slip[0], this.slip[1]);
+    if (slip > 0.25 && this.cut.areaNative > 0.05 && this.speed < 1.2) this.holdRef += Math.min(0.3, (slip - 0.25) * 0.6) * dt;
     const err = h - this.holdRef;
     if (Math.abs(err) < 0.01) return 0;
     const arm = this.D.pin.length() + this.D.edge.length();
     // drive() turns a command into a joint rate of about 60× it (capped at the joint's speed).
     return THREE.MathUtils.clamp((-err / arm) * 5 / 60, -1, 1);
+  }
+
+  /** Native ground (under any loose earth) a little ahead of the blade's edge, across its width. */
+  private groundAhead(): number | null {
+    const T = this.terrain, e = this.prevEdge;
+    const f = this.v3.set(0, 0, 1).applyQuaternion(this.root.quaternion).setY(0);
+    if (f.lengthSq() < 1e-6) return null;
+    f.normalize();
+    const a = 0.9, w = this.D.bladeHalfW * 0.6;
+    let sum = 0, n = 0;
+    for (const o of [-w, 0, w]) {
+      const x = e.x + f.x * a - f.z * o, z = e.z + f.z * a + f.x * o;
+      if (!T.inBounds(x, z, 2)) continue;
+      const i = T.index(Math.round(T.toGrid(x)), Math.round(T.toGrid(z)));
+      sum += T.rock[i] + T.soil[i]; n++;
+    }
+    return n ? sum / n : null;
   }
 
   private moveBladeBody() {
@@ -574,6 +602,7 @@ export class Dozer {
 
   updateVisual() {
     this.syncVisual();
+    this.rig.tracks(this.beltTravel);
     this.root.updateMatrixWorld(true);
   }
 
