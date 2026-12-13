@@ -1,0 +1,93 @@
+{
+ "idle": {
+  "loop": [
+   0.05,
+   8.05
+  ]
+ },
+ "idle_deep": {
+  "loop": [
+   0.05,
+   8.05
+  ]
+ },
+ "work": {
+  "loop": [
+   0.05,
+   4.6499773242630384
+  ]
+ },
+ "truck_idle": {
+  "loop": [
+   0.05,
+   8.05
+  ]
+ },
+ "hyd": {
+  "loop": [
+   0.05,
+   6.05
+  ]
+ },
+ "bedhyd": {
+  "loop": [
+   0.05,
+   8.05
+  ]
+ },
+ "dig": {
+  "loop": [
+   0.05,
+   5.05
+  ]
+ },
+ "pour": {
+  "loop": [
+   0.05,
+   8.05
+  ]
+ },
+ "river": {
+  "loop": [
+   0.05,
+   20.05
+  ]
+ },
+ "meadow": {
+  "loop": [
+   0.05,
+   30.05
+  ]
+ },
+ "beep": {
+  "loop": [
+   0.05,
+   0.69
+  ]
+ },
+ "scoop0": {},
+ "scoop1": {},
+ "scoop2": {},
+ "scoop3": {},
+ "scoop4": {},
+ "scoop5": {},
+ "scoop6": {},
+ "stone0": {},
+ "stone1": {},
+ "stone2": {},
+ "stone3": {},
+ "rubble": {},
+ "splash0": {},
+ "splash1": {},
+ "splash2": {},
+ "air": {},
+ "clank0": {},
+ "clank1": {},
+ "clank2": {},
+ "clank3": {},
+ "clank4": {},
+ "clank5": {},
+ "slam": {},
+ "bodyfall": {},
+ "clod": {}
+}

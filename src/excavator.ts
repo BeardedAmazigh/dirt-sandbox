@@ -110,6 +110,8 @@ export class Excavator {
   get tools() { return [this.bucketH]; }
   moved = 0; // total m³ dug
   cutting = false;
+  /** Seconds left of hydraulic relief: a ram pressed against its stop or a stalled arm (for the sound). */
+  relief = 0;
   private cutResist = 1;
   /** Belt travel (m, for animation), belt speed (m/s) and commanded speed, per track: [left (+X), right]. */
   private beltTravel = [0, 0];
@@ -423,6 +425,7 @@ export class Excavator {
 
   step(dt: number, input: ExcavatorInput) {
     const loadFrac = this.load / this.bucketCapacity;
+    this.relief = Math.max(0, this.relief - dt);
     // Hydraulic joints: ramp toward commanded speed; slower when loaded or cutting.
     const resist = this.cutResist;
     const saved = [this.swing.angle, this.boomJ.angle, this.stickJ.angle, this.bucketJ.angle];
@@ -450,6 +453,7 @@ export class Excavator {
       // Hydraulic stall: the bucket is pressed into something it cannot cut,
       // so the arm stops moving rather than driving through it.
       [this.swing.angle, this.boomJ.angle, this.stickJ.angle, this.bucketJ.angle] = saved;
+      this.relief = 0.15;
       for (const j of [this.swing, this.boomJ, this.stickJ, this.bucketJ]) j.vel *= 0.3;
       this.syncVisual();
       this.root.updateMatrixWorld(true);
@@ -525,8 +529,8 @@ export class Excavator {
     const dv = THREE.MathUtils.clamp(target - j.vel, -j.accel * dt, j.accel * dt);
     j.vel += dv;
     j.angle += j.vel * dt;
-    if (j.angle < j.min) { j.angle = j.min; j.vel = 0; }
-    if (j.angle > j.max) { j.angle = j.max; j.vel = 0; }
+    if (j.angle < j.min) { j.angle = j.min; j.vel = 0; if (cmd < -0.3) this.relief = 0.1; }
+    if (j.angle > j.max) { j.angle = j.max; j.vel = 0; if (cmd > 0.3) this.relief = 0.1; }
   }
 
   /**

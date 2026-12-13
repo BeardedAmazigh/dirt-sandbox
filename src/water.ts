@@ -800,6 +800,10 @@ export class Water {
     this.splash.update(dt, (x, z) => this.sim.surfaceAt(x, z));
   }
 
+  /** Things breaking the surface since the sound last looked (position and size 0..1): read and cleared by the audio. */
+  readonly events: { x: number; y: number; z: number; size: number }[] = [];
+  private event(x: number, y: number, z: number, size: number) { if (this.events.length < 24) this.events.push({ x, y, z, size }); }
+
   /** Earth falling into water: a splash where each clod breaks the surface. */
   private plop(grains: { count: number; positions: Readonly<Float32Array>; velocities: Readonly<Float32Array> }) {
     const P = grains.positions, Vv = grains.velocities;
@@ -811,6 +815,7 @@ export class Water {
       if (ws === -Infinity || y > ws + 0.02 || y < ws - 0.12 || Math.random() > 0.5) continue;
       this.splash.emit(x, ws + 0.03, z, Vv[i * 3] * 0.2, 0.8 + Math.min(1.8, -vy * 0.4), Vv[i * 3 + 2] * 0.2, 2, 0.6, 0.045);
       if (Math.random() < 0.25) this.splash.ring(x, ws, z, 0.35);
+      if (Math.random() < 0.15) this.event(x, ws, z, Math.min(0.5, -vy * 0.08));
     }
   }
 
@@ -870,6 +875,7 @@ export class Water {
         if (wasAbove && w.y <= ws && vy < -0.3) {
           this.splash.emit(w.x, ws + 0.05, w.z, this.vel.x * 0.3, 1.2 + Math.min(2, -vy), this.vel.z * 0.3, 8 + Math.floor(Math.min(10, -vy * 4)), 1.1, 0.065);
           this.splash.ring(w.x, ws, w.z, 0.8);
+          this.event(w.x, ws, w.z, Math.min(1, 0.4 - vy * 0.2));
         }
         if (w.y - 0.3 > ws) continue;
         const sp = Math.hypot(this.vel.x, this.vel.z);
@@ -898,6 +904,7 @@ export class Water {
           if (crossed && Math.abs(vy) > 0.3) {
             this.splash.emit(p.x, ws + 0.05, p.z, vx * 0.3, 1.5 + Math.abs(vy) * 0.8, vz * 0.3, 10 + Math.floor(Math.abs(vy) * 6), 1.3, 0.07);
             this.splash.ring(p.x, ws, p.z, 1.2);
+            this.event(p.x, ws, p.z, Math.min(1, 0.5 + Math.abs(vy) * 0.2));
           } else if (p.y < ws && p.y > ws - 1.2 && Math.hypot(vx, vz) > 0.5) {
             this.sim.push(p.x, p.z, vx, vz, 0.2);
             if (spray && Math.random() < 0.3) this.splash.emit(p.x, ws + 0.05, p.z, vx * 0.4, 1.0, vz * 0.4, 2, 0.7, 0.05);

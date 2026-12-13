@@ -13,7 +13,7 @@ import { GranularSim } from './granular';
 import { Excavator, ExcavatorInput } from './excavator';
 import { Input } from './input';
 import { Hud } from './hud';
-import { EngineAudio } from './audio';
+import { SoundSystem, type Voice } from './audio';
 import { loadExcavatorRig, ExcavatorRig } from './excavatorModel';
 import { loadLoaderRig } from './loaderModel';
 import { WheelLoader } from './loader';
@@ -163,7 +163,31 @@ async function main() {
 
   const input = new Input(renderer.gl.domElement);
   const hud = new Hud();
-  const audio = new EngineAudio();
+  // Each machine's voice: which idle recording and how fast its engine fires (bigger engines fire slower).
+  const voiceOf = (m: Machine): Voice =>
+    m === walker ? { idle: 'idle', base: 36, legs: true, level: 1.15 }
+      : m === excavator ? { idle: 'idle', base: 43, tracks: true }
+        : m === loader ? { idle: 'idle_deep', base: 34, wheels: true, level: 1.1 }
+          : m === backhoe ? { idle: 'idle', base: 50, wheels: true, level: 0.85 }
+            : m === grader ? { idle: 'idle_deep', base: 31, wheels: true }
+              : m === truck ? { idle: 'truck_idle', base: 40, truck: true, level: 1.05 }
+                : { idle: 'truck_idle', base: 45, wheels: true };
+  const audio = new SoundSystem(machines.map((m) => ({ m, v: voiceOf(m) })));
+  // Distance from a point to the nearest water (sampled on rings, refreshed twice a second).
+  let waterDist = 1e9, waterAt = -1;
+  const waterNear = (x: number, z: number) => {
+    const now = performance.now();
+    if (now - waterAt < 500) return waterDist;
+    waterAt = now; waterDist = 1e9;
+    for (const r of [0, 4, 8, 14, 22, 32, 45]) {
+      const n = r ? 12 : 1;
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * Math.PI * 2;
+        if (water.sim.depthAt(x + Math.cos(a) * r, z + Math.sin(a) * r) > 0.15) { waterDist = r; return r; }
+      }
+    }
+    return waterDist;
+  };
 
   // Camera orbit state
   const cam = { yaw: Math.PI * 0.85 + Math.PI, pitch: 0.42, dist: 15, target: new THREE.Vector3() };
@@ -186,7 +210,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, backhoe, grader, truck, crane, walker, machines, terrain, grains, rubble, boulders, forest, props, water, ctl, world, cam, renderer,
+    excavator, loader, backhoe, grader, truck, crane, walker, machines, terrain, grains, rubble, boulders, forest, props, water, audio, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -288,7 +312,10 @@ async function main() {
     sun.target.position.copy(cam.target);
     sun.position.copy(cam.target).add(SUN_OFFSET);
 
-    audio.update(active, ctl);
+    audio.update(dt, {
+      active, ctl, camera, focus: cam.target, grains, splashes: water.events, waterNear,
+      groundAt: (x, z) => terrain.inBounds(x, z, 0) ? terrain.heightAt(x, z) : -1e9,
+    });
     if (input.consume('mute')) audio.toggleMute();
     if (input.consume('help')) hud.toggleHelp();
     hud.update(active, grains.count, fpsSmooth, audio.muted);

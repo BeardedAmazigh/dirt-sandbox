@@ -1,0 +1,48 @@
+Sounds in this folder are cut, looped and mixed from field recordings on Freesound (freesound.org).
+Every one of them is released under Creative Commons 0 (public domain dedication):
+https://creativecommons.org/publicdomain/zero/1.0/
+No attribution is required, but we credit the recordists with thanks.
+
+Freesound id  Recordist          Recording -> used for
+     125961  Ryding             "Excavator.wav by Ryding" -> hydraulic pump whine and relief squeal; stones knocked by the bucket
+             https://freesound.org/s/125961/
+     128160  ibirdfilm          "Diesel Truck Idling Front.wav by ibirdfilm" -> truck engine idle
+             https://freesound.org/s/128160/
+     197166  Disasteradio       "Truck Reverse Beeper.wav by Disasteradio" -> reversing beeper
+             https://freesound.org/s/197166/
+     319222  worthahep88        "Single Rock hit Dirt.wav by worthahep88" -> clods landing
+             https://freesound.org/s/319222/
+     336023  adamgryu           "Rocks.wav by adamgryu" -> rubble
+             https://freesound.org/s/336023/
+     353907  dr19               "Shovel_dirt.wav by dr19" -> bucket biting into earth
+             https://freesound.org/s/353907/
+     457294  brunoboselli       "Air (or steam) pressure release by brunoboselli" -> air brakes
+             https://freesound.org/s/457294/
+     503672  RavenWolfProds     "Shovel in dirt by RavenWolfProds" -> bucket biting into earth
+             https://freesound.org/s/503672/
+     504626  leonelmail         "BODY FALL - V HVY - DIRT by leonelmail" -> walking excavator foot; clods landing
+             https://freesound.org/s/504626/
+     528629  cpark12            "BULLDOZER EXCAVATOR Working.wav by cpark12" -> engine working hard (all machines)
+             https://freesound.org/s/528629/
+     545547  rsellick           "metal clanks.wav by rsellick" -> track shoes clanking
+             https://freesound.org/s/545547/
+     545823  benj500            "Water Splosh by benj500" -> splash
+             https://freesound.org/s/545823/
+     565597  C-V                "Diesel idle 2.wav by C-V" -> engine idle
+             https://freesound.org/s/565597/
+     606943  eZZin              "Excavator 4.wav by eZZin" -> bucket grinding through earth
+             https://freesound.org/s/606943/
+     608141  EminYILDIRIM       "River Flow Loop by EminYILDIRIM" -> river
+             https://freesound.org/s/608141/
+     637883  kyles              "tractor idle engine motor close1.flac by kyles" -> deep engine idle (wheel loader, grader)
+             https://freesound.org/s/637883/
+     640204  7of9Designs        "Heavy Metal Thud on Ground by 7of9Designs" -> walking excavator foot
+             https://freesound.org/s/640204/
+     692048  Garuda1982         "summer meadow near village in the morning by Garuda1982" -> meadow and birds
+             https://freesound.org/s/692048/
+     752270  flumpytripod       "Stone Collision with Water by flumpytripod" -> splashes
+             https://freesound.org/s/752270/
+     872390  MillennialGhost    "Hydraulic Dump Truck Dumping Dirt by MillennialGhost" -> dump body pump; earth pouring; tyres on dirt
+             https://freesound.org/s/872390/
+
+The loops and one-shots are made from these recordings with tools/build-sounds.py (not needed to play).
