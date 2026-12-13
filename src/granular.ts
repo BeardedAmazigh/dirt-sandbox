@@ -693,6 +693,11 @@ export class GranularSim {
   private carry = 0;
   /** Native ground the buckets have dug out (m³; re-handled loose soil not counted). */
   excavated = 0;
+  /**
+   * Told of the native soil each bucket's cut takes out of the ground: its volume (m³), where
+   * (the cut's middle, by volume) and about how widely it spreads (m). For stones in the soil.
+   */
+  onNativeCut: ((x: number, y: number, z: number, vol: number, spread: number) => void) | null = null;
 
   constructor(scene: THREE.Scene, private terrain: Terrain, private clods: Clods) {
     this.mesh = new THREE.InstancedMesh(rockGeometry(41, 1, 0),
@@ -789,6 +794,7 @@ export class GranularSim {
     const carved = new Map<number, number>();
     const half = T.cellSize * 0.5;
     let full = false;
+    let nx = 0, ny = 0, nz = 0;
     for (let iz = iz0; iz <= iz1; iz++) {
       for (let ix = ix0; ix <= ix1; ix++) {
         const wx = T.gridX(ix), wz = T.gridX(iz);
@@ -833,6 +839,7 @@ export class GranularSim {
           const vol = T.take(ix, iz, depth);
           if (vol <= 0) continue;
           res.native += T.lastNative;
+          nx += wx * T.lastNative; ny += (s0 + s1) * 0.5 * T.lastNative; nz += wz * T.lastNative;
           res.pushed += vol;
           this.shoveAside(bk, wx, wz, vol, M, inv, b);
           continue;
@@ -840,6 +847,7 @@ export class GranularSim {
         const vol = T.take(ix, iz, depth);
         if (vol <= 0) continue;
         res.native += T.lastNative;
+        nx += wx * T.lastNative; ny += (s0 + s1) * 0.5 * T.lastNative; nz += wz * T.lastNative;
         this.carry += vol;
         const k = Math.floor(this.carry / GRAIN_VOL + 1e-9);
         if (k <= 0) continue;
@@ -862,7 +870,12 @@ export class GranularSim {
         }
       }
     }
-    if (commit) { bk.carved = carved; this.excavated += res.native; }
+    if (commit) {
+      bk.carved = carved; this.excavated += res.native;
+      if (res.native > 0 && this.onNativeCut) {
+        this.onNativeCut(nx / res.native, ny / res.native, nz / res.native, res.native, Math.min(S.halfW, Math.max(0.15, (wx1 - wx0) * 0.25)));
+      }
+    }
     return res;
   }
 

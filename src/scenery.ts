@@ -568,7 +568,7 @@ export class Boulders {
   }
 
   /**
-   * A rock turned up out of the ground (a dozer's blade or ripper): a loose boulder of about
+   * A rock turned up out of the ground (by a bucket or a blade): a loose boulder of about
    * `size` m radius at (x, y, z), moving with (vx, vy, vz). Past DUG_MAX of them, the oldest
    * one dug out is taken away to make room.
    */

@@ -30,7 +30,8 @@ import { loadWalkerRig } from './walkerModel';
 import { loadBackhoeRig } from './backhoeModel';
 import { BackhoeLoader } from './backhoe';
 import { Dozer } from './dozer';
-import { buildDozer } from './dozerModel';
+import { loadDozerRig, DOZER_BZ24, DOZER_CZ7 } from './dozerModel';
+import { Stones } from './stones';
 import type { TreeHitters } from './trees';
 
 type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader | Car | Dozer;
@@ -43,6 +44,7 @@ const CAR_AT = { x: -3, z: -1, yaw: -Math.PI * 0.3 };
 const WAGON_AT = { x: -16, z: -12, yaw: -Math.PI * 0.75 }; // in the open beside the grader
 const HAULER_AT = { x: 19, z: -11, yaw: Math.PI * 0.62 };
 const DOZER_AT = { x: 30, z: -1.5, yaw: Math.PI * 0.25 }; // open meadow ahead of it to push in
+const CRAWLER_AT = { x: 33, z: -6, yaw: Math.PI * 0.25 }; // beside the bulldozer, its own strip of meadow ahead
 const WALKER_AT = { x: -4, z: -14, yaw: Math.PI * 0.15 };
 /**
  * Special machines are not part of the standard fleet: later they will be unlocked through
@@ -102,6 +104,9 @@ async function main() {
     console.warn('rock models failed to load; using the built-in shapes', e);
   }
   const boulders = new Boulders(scene, world, terrain, rockPack);
+  // Every bucket's cut of native ground turns up a few stones.
+  const stones = new Stones(terrain, boulders);
+  grains.onNativeCut = (x, y, z, vol, spread) => stones.fromBucket(x, y, z, vol, spread);
   new Rocks(scene, world, terrain, rockPack);
   const props = new Props(scene, world, terrain);
   terrain.onSurfaceChanged = (x0, z0, x1, z1) => {
@@ -190,7 +195,20 @@ async function main() {
   } catch (e) {
     console.warn('Backhoe loader model failed to load; it is not available.', e);
   }
-  const dozer = new Dozer(scene, world, terrain, grains, boulders, buildDozer(), DOZER_AT.x, DOZER_AT.z, DOZER_AT.yaw);
+  let dozer: Dozer | null = null;
+  try {
+    const drig = await loadDozerRig(`${import.meta.env.VITE_DOZER_URL || `${import.meta.env.BASE_URL}models/dozer.glb`}`, DOZER_BZ24);
+    dozer = new Dozer(scene, world, terrain, grains, stones, drig, DOZER_AT.x, DOZER_AT.z, DOZER_AT.yaw);
+  } catch (e) {
+    console.warn('Bulldozer model failed to load; it is not available.', e);
+  }
+  let crawler: Dozer | null = null;
+  try {
+    const crig = await loadDozerRig(`${import.meta.env.VITE_CRAWLER_URL || `${import.meta.env.BASE_URL}models/crawler.glb`}`, DOZER_CZ7);
+    crawler = new Dozer(scene, world, terrain, grains, stones, crig, CRAWLER_AT.x, CRAWLER_AT.z, CRAWLER_AT.yaw);
+  } catch (e) {
+    console.warn('Crawler dozer model failed to load; it is not available.', e);
+  }
   let walker: Excavator | null = null;
   if (SPECIALS_UNLOCKED) {
     try {
@@ -200,7 +218,7 @@ async function main() {
       console.warn('Walking excavator model failed to load; it is not available.', e);
     }
   }
-  const machines: Machine[] = [excavator, loader, backhoe, dozer, grader, truck, hauler, crane, crane2, car, wagon, walker].filter((m): m is Machine => !!m);
+  const machines: Machine[] = [excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker].filter((m): m is Machine => !!m);
   // The crane's hook takes hold of loose things, not of the other machines.
   for (const c of [crane, crane2]) if (c) for (const m of machines) c.noLift.add(m.body.handle);
   let active: Machine = excavator;
@@ -214,7 +232,8 @@ async function main() {
         : m === loader ? { idle: 'idle_deep', base: 34, wheels: true, level: 1.1 }
           : m === backhoe ? { idle: 'idle', base: 50, wheels: true, level: 0.85 }
             : m === grader ? { idle: 'idle_deep', base: 31, wheels: true }
-              : m === dozer ? { idle: 'idle_deep', base: 27, tracks: true, level: 1.25 }
+              : m === dozer ? { idle: 'idle_deep', base: 30, tracks: true, level: 1.15 }
+              : m === crawler ? { idle: 'idle', base: 38, tracks: true, level: 0.9 }
               : m === truck ? { idle: 'truck_idle', base: 40, truck: true, level: 1.05 }
                 : m === hauler ? { idle: 'truck_idle', base: 34, truck: true, level: 1.15 }
                   : m === crane2 ? { idle: 'idle_deep', base: 29, wheels: true, level: 1.1 }
@@ -259,7 +278,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, backhoe, dozer, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, terrain, grains, rubble, boulders, forest, props, water, audio, ctl, world, cam, renderer,
+    excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,

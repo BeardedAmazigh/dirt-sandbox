@@ -429,23 +429,6 @@ export class Terrain {
   }
   private bladeSeq = 0;
 
-  /**
-   * A ripper shank below the rock surface at (x, z) breaks the rock it reaches, down to floorY
-   * and at most `maxDepth` deeper than the rock surface there: broken rock becomes loose rubble
-   * in place (the surface does not move). Returns the rock volume broken (m³).
-   */
-  breakRock(x: number, z: number, floorY: number, maxDepth: number): number {
-    const ix = Math.round(this.toGrid(x)), iz = Math.round(this.toGrid(z));
-    if (ix < 2 || iz < 2 || ix > N - 2 || iz > N - 2) return 0;
-    const i = iz * V + ix;
-    const m = Math.min(maxDepth, this.rock[i] - floorY);
-    if (m <= 0.002) return 0;
-    this.rock[i] -= m; this.loose[i] += m;
-    this.disturb(ix, iz, 255, 140);
-    this.markDirty(ix, iz);
-    return m * CELL * CELL;
-  }
-
   /** Mark ground under a track/tyre as driven on (grass torn up, slight rut). */
   trample(x: number, z: number) {
     const ix = Math.round(this.toGrid(x)), iz = Math.round(this.toGrid(z));

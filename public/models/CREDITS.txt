@@ -113,3 +113,19 @@ rocks.glb
   Changes: the eleven rocks recentred and rescaled to a common size (tools/prep-rocks.mjs); the
   hand-painted texture replaced by flat per-face colours from the game's rock palette, shaded by the
   painting's brightness, with moss added on some upward faces.
+
+dozer.glb
+  Derived from "Bulldozer" by semyon.kan (https://sketchfab.com/semyon.kan)
+  Source: https://sketchfab.com/3d-models/bulldozer-b06a715d23a7450babac383b8bb7fb0a
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: textures baked into blurred vertex colours (lettering and badges removed), blade
+  assembly split into moldboard, push arms and lift cylinders and rigged for animation, mesh
+  simplified, turned to face +z.
+
+crawler.glb
+  Derived from "DT 75" by Stanz (https://sketchfab.com/arxwizard)
+  Source: https://sketchfab.com/3d-models/dt-75-e75ef392a2244b169cfc1a9bf6d44bce
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: textures baked into blurred vertex colours (lettering and badges removed), blade
+  assembly split into moldboard, push arms and lift cylinder and rigged for animation, mesh
+  simplified.
