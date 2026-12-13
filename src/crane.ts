@@ -33,7 +33,7 @@ const DEG = Math.PI / 180;
 const specFor = (c: CraneRig['spec']): ChassisSpec => ({
   tyre: { ...c.tyre, rayUp: 0.25, rayExtra: 0.4 },
   drive: { ...c.drive, stiffness: 300000, hold: 200000 },
-  frameBottom: c.frameBottom, plough: c.plough,
+  frameBottom: c.frameBottom, plough: c.plough, cornerG: 0.18,
 });
 const SLEW = { speed: 11 * DEG, accel: 9 * DEG };
 /** Luffing speeds (its limits come with the crane's measurements). */

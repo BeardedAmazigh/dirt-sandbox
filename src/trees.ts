@@ -293,9 +293,11 @@ export class Forest {
         const hh = Math.min(d.trunkH, 6) * t.s * 0.5;
         t.collider = world.createCollider(
           RAPIER.ColliderDesc.cylinder(hh, d.trunkR * t.s).setTranslation(t.x, t.base + hh, t.z)
-            .setCollisionGroups(GROUPS_EXTRA.prop).setFriction(0.8),
+            .setCollisionGroups(GROUPS_EXTRA.prop).setFriction(0.8)
+            .setActiveHooks(RAPIER.ActiveHooks.FILTER_CONTACT_PAIRS),
           this.fixedBody,
         );
+        this.byCollider.set(t.collider.handle, t);
         const key = this.cellKey(t.x, t.z);
         let list = this.grid.get(key);
         if (!list) { list = []; this.grid.set(key, list); }
@@ -422,9 +424,73 @@ export class Forest {
 
   /** Per physics step: knock over trees the machine pushes into. */
   /** Knock down trees the machines hit. */
+  /** Standing trees by their trunk collider. */
+  private byCollider = new Map<number, Tree>();
+  /** Machines' motion as the physics step starts (by body handle). */
+  private motion = new Map<number, { vx: number; vz: number; mass: number }>();
+  /** Trees a machine is driving through this step, and the machine. */
+  private smashed = new Map<Tree, number>();
+  /** Trunks just snapped by a machine driving through: they don't catch on it for a moment. */
+  private passing = new Map<number, { body: number; until: number }>();
+  private stepNo = 0;
+
+  /** Work to snap a standing trunk (J), growing with its section: ~40 kJ for a 30 cm trunk. */
+  private breakWork(t: Tree) {
+    const r = DIM[SPECIES[t.species]].trunkR * t.s;
+    return 1.5e6 * r * r * r;
+  }
+
+  /**
+   * Before the physics step: each machine's motion, for the contact filter below. A machine
+   * driven into a trunk with more than the work it takes to snap it goes on through: the trunk
+   * puts up no wall for it (no contact impulse), the tree goes over, and the machine loses the
+   * energy it took. One too slow or too light to snap it meets it as a wall, and pushes it over
+   * only by leaning on it.
+   */
+  beforeStep(hitters: TreeHitters[]) {
+    this.motion.clear();
+    for (const h of hitters) {
+      const v = h.body.linvel();
+      this.motion.set(h.body.handle, { vx: v.x, vz: v.z, mass: h.body.mass() });
+    }
+  }
+
+  readonly hooks: RAPIER.PhysicsHooks = {
+    filterContactPair: (c1, c2, b1, b2) => {
+      const pass = this.passing.get(c1) ?? this.passing.get(c2);
+      if (pass) return pass.body === b1 || pass.body === b2 ? RAPIER.SolverFlags.EMPTY : RAPIER.SolverFlags.COMPUTE_IMPULSE;
+      let t = this.byCollider.get(c1), other = b2;
+      if (!t) { t = this.byCollider.get(c2); other = b1; }
+      if (!t || t.fallen) return RAPIER.SolverFlags.COMPUTE_IMPULSE;
+      const m = this.motion.get(other);
+      if (!m) return RAPIER.SolverFlags.COMPUTE_IMPULSE;
+      const energy = 0.5 * m.mass * (m.vx * m.vx + m.vz * m.vz);
+      if (energy < 1.3 * this.breakWork(t)) return RAPIER.SolverFlags.COMPUTE_IMPULSE;
+      this.smashed.set(t, other);
+      return RAPIER.SolverFlags.EMPTY;
+    },
+    filterIntersectionPair: () => true,
+  };
+
   step(dt: number, hitters: TreeHitters[]) {
+    // Trees driven through this step: over they go, and the machine pays the work of snapping them.
+    for (const [t, handle] of this.smashed) {
+      const h = hitters.find((x) => x.body.handle === handle), m = this.motion.get(handle);
+      if (!h || !m || t.fallen) continue;
+      this.fell(t, m.vx, m.vz, { speed: Math.hypot(m.vx, m.vz), body: handle });
+      const v = h.body.linvel(), v2 = v.x * v.x + v.z * v.z;
+      if (v2 > 1e-6) {
+        const k = Math.sqrt(Math.max(0, v2 - (2 * this.breakWork(t)) / m.mass) / v2);
+        h.body.setLinvel({ x: v.x * k, y: v.y, z: v.z * k }, true);
+      }
+    }
+    this.smashed.clear();
+    this.stepNo++;
+    for (const [c, p] of this.passing) if (p.until < this.stepNo) this.passing.delete(c);
     for (const h of hitters) this.stepOne(dt, h);
   }
+
+
 
   private stepOne(dt: number, h: TreeHitters) {
     const bp = h.bucketPos(this.v);
@@ -455,7 +521,10 @@ export class Forest {
         for (let c = 0; c < h.body.numColliders() && !hit; c++) {
           this.world.contactPair(t.collider, h.body.collider(c), (m) => { if (m.numContacts() > 0) hit = true; });
         }
-        if (hit && machineMoving) { this.fell(t, t.x - mp.x + mv.x, t.z - mp.z + mv.z); continue; }
+        if (hit && machineMoving) {
+          this.fell(t, t.x - mp.x + mv.x, t.z - mp.z + mv.z);
+          continue;
+        }
         // A boulder or a falling log crashing into it.
         let vx = 0, vz = 0, crash = false;
         this.world.contactPairsWith(t.collider, (o) => {
@@ -470,10 +539,11 @@ export class Forest {
   }
 
   /** Topple a standing tree towards (dx, dz). */
-  fell(t: Tree, dx: number, dz: number) {
+  fell(t: Tree, dx: number, dz: number, crash?: { speed: number; body: number }) {
     if (t.fallen || !t.collider) return;
     t.fallen = true;
     this.knocked++;
+    this.byCollider.delete(t.collider.handle);
     this.world.removeCollider(t.collider, false);
     t.collider = null;
     let l = Math.hypot(dx, dz);
@@ -486,9 +556,9 @@ export class Forest {
         .setLinearDamping(0.15).setAngularDamping(0.6),
     );
     const th = d.trunkH * s * 0.5;
-    this.world.createCollider(
+    const log = this.world.createCollider(
       RAPIER.ColliderDesc.cylinder(th, d.trunkR * s * 0.85).setTranslation(0, th, 0).setDensity(650).setFriction(0.9)
-        .setCollisionGroups(GROUPS_EXTRA.prop), body,
+        .setCollisionGroups(GROUPS_EXTRA.prop).setActiveHooks(RAPIER.ActiveHooks.FILTER_CONTACT_PAIRS), body,
     );
     const crown = t.species === 0
       ? RAPIER.ColliderDesc.cone(d.crownH * s * 0.5, d.crownR * s * 0.8)
@@ -496,9 +566,14 @@ export class Forest {
     this.world.createCollider(
       crown.setTranslation(0, d.crownY * s, 0).setDensity(45).setFriction(0.7).setCollisionGroups(GROUPS_EXTRA.foliage), body,
     );
-    // Starts to tip away from the push; gravity does the rest.
-    body.setAngvel({ x: dz * 0.55, y: 0, z: -dx * 0.55 }, true);
-    body.setLinvel({ x: dx * 0.4, y: 0, z: dz * 0.4 }, true);
+    // Starts to tip away from the push; gravity does the rest. Driven through, the trunk snaps at
+    // the bumper and is flung over ahead of the machine, which passes over the stump and the butt
+    // for a moment without catching on them.
+    const kick = crash ? crash.speed : 0;
+    const tip = 0.55 + kick / Math.max(1, th);
+    body.setAngvel({ x: dz * tip, y: 0, z: -dx * tip }, true);
+    body.setLinvel({ x: dx * (0.4 + 0.6 * kick), y: 0, z: dz * (0.4 + 0.6 * kick) }, true);
+    if (crash) this.passing.set(log.handle, { body: crash.body, until: this.stepNo + 60 });
     t.body = body;
     this.falling.push(t);
     this.lodAt.set(1e9, 0, 0); // fallen trees always draw detailed

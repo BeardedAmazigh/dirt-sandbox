@@ -41,7 +41,7 @@ const DRIVE = {
   /** Pedal response: the engine takes a moment to come up to torque (s). */
   spool: 1.1,
   /** Engine braking (N per m/s, total, through the driven wheels) when the pedal is up in gear. */
-  engineBrake: 500,
+  engineBrake: 900,
   brake: 85000, // N, total brake force (all wheels), full pedal: ~0.7 g empty, ~0.3 g loaded
   /** How firmly the driven wheels are tied together (inter-axle and cross-axle diff locks), N per m/s. */
   lock: 40000,
@@ -53,7 +53,7 @@ const specFor = (t: TruckRig['spec']): ChassisSpec => {
   return {
     tyre: { ...TYRE, front: sc(TYRE.front), rear: sc(TYRE.rear) },
     drive: { ...DRIVE, force: DRIVE.force * k, power: DRIVE.power * k, brake: DRIVE.brake * k, engineBrake: DRIVE.engineBrake * k, lock: DRIVE.lock * k },
-    frameBottom: t.frameBottom, plough: t.plough,
+    frameBottom: t.frameBottom, plough: t.plough, cornerG: 0.25,
   };
 };
 const TIP = { up: 8 * DEG, down: 12 * DEG, accel: 30 * DEG };

@@ -23,20 +23,22 @@ import { loadTruckRig, TRUCK_HT30 } from './truckModel';
 import { DumpTruck } from './truck';
 import { loadCraneRig, CRANE_MC25 } from './craneModel';
 import { TruckCrane } from './crane';
-import { SiteCar } from './car';
-import { loadCarRig } from './carModel';
+import { Car, SITE_CAR, CREW_WAGON } from './car';
+import { TruckChassis } from './chassis';
+import { loadCarRig, CAR_CW } from './carModel';
 import { loadWalkerRig } from './walkerModel';
 import { loadBackhoeRig } from './backhoeModel';
 import { BackhoeLoader } from './backhoe';
 import type { TreeHitters } from './trees';
 
-type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader | SiteCar;
+type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader | Car;
 
 const PHYSICS_DT = 1 / 60;
 const CRANE_AT = { x: 24, z: 8, yaw: Math.PI * 0.5 };
 const BACKHOE_AT = { x: 9, z: 17, yaw: Math.PI * 0.4 };
 const MOBILE_CRANE_AT = { x: -8, z: 24, yaw: Math.PI * 0.5 }; // its boom reaches 23 m ahead
 const CAR_AT = { x: -3, z: -1, yaw: -Math.PI * 0.3 };
+const WAGON_AT = { x: -16, z: -12, yaw: -Math.PI * 0.75 }; // in the open beside the grader
 const HAULER_AT = { x: 19, z: -11, yaw: Math.PI * 0.62 };
 const WALKER_AT = { x: -4, z: -14, yaw: Math.PI * 0.15 };
 /**
@@ -77,6 +79,7 @@ async function main() {
   const river = new River(scene);
   const water = new Water(scene, terrain);
   terrain.submerged = (ix, iz) => water.sim.depthAt(ix * CELL - HALF, iz * CELL - HALF) > 0.08;
+  TruckChassis.waterAt = (x, z) => water.sim.depthAt(x, z);
   let veg: Vegetation | null = null;
   try {
     veg = await loadModelPack(import.meta.env.VITE_VEGETATION_URL || `${import.meta.env.BASE_URL}models/vegetation.glb`);
@@ -163,13 +166,20 @@ async function main() {
   } catch (e) {
     console.warn('Mobile crane model failed to load; it is not available.', e);
   }
-  let car: SiteCar | null = null;
+  let car: Car | null = null;
   try {
     const carRig = await loadCarRig(`${import.meta.env.VITE_CAR_URL || `${import.meta.env.BASE_URL}models/car.glb`}`);
-    car = new SiteCar(scene, world, terrain, carRig, CAR_AT.x, CAR_AT.z, CAR_AT.yaw);
+    car = new Car(scene, world, terrain, carRig, SITE_CAR, CAR_AT.x, CAR_AT.z, CAR_AT.yaw);
   } catch (e) {
     console.warn('Site car model failed to load; it is not available.', e);
+  }  let wagon: Car | null = null;
+  try {
+    const wagonRig = await loadCarRig(`${import.meta.env.VITE_WAGON_URL || `${import.meta.env.BASE_URL}models/wagon.glb`}`, CAR_CW);
+    wagon = new Car(scene, world, terrain, wagonRig, CREW_WAGON, WAGON_AT.x, WAGON_AT.z, WAGON_AT.yaw);
+  } catch (e) {
+    console.warn('Crew wagon model failed to load; it is not available.', e);
   }
+
   let backhoe: BackhoeLoader | null = null;
   try {
     const brig = await loadBackhoeRig(`${import.meta.env.VITE_BACKHOE_URL || `${import.meta.env.BASE_URL}models/backhoe.glb`}`);
@@ -186,7 +196,7 @@ async function main() {
       console.warn('Walking excavator model failed to load; it is not available.', e);
     }
   }
-  const machines: Machine[] = [excavator, loader, backhoe, grader, truck, hauler, crane, crane2, car, walker].filter((m): m is Machine => !!m);
+  const machines: Machine[] = [excavator, loader, backhoe, grader, truck, hauler, crane, crane2, car, wagon, walker].filter((m): m is Machine => !!m);
   // The crane's hook takes hold of loose things, not of the other machines.
   for (const c of [crane, crane2]) if (c) for (const m of machines) c.noLift.add(m.body.handle);
   let active: Machine = excavator;
@@ -204,6 +214,7 @@ async function main() {
                 : m === hauler ? { idle: 'truck_idle', base: 34, truck: true, level: 1.15 }
                   : m === crane2 ? { idle: 'idle_deep', base: 29, wheels: true, level: 1.1 }
                     : m === car ? { idle: 'truck_idle', base: 58, wheels: true, level: 0.7 }
+                    : m === wagon ? { idle: 'truck_idle', base: 50, wheels: true, level: 0.75 }
                   : { idle: 'truck_idle', base: 45, wheels: true };
   const audio = new SoundSystem(machines.map((m) => ({ m, v: voiceOf(m) })));
   // Distance from a point to the nearest water (sampled on rings, refreshed twice a second).
@@ -243,7 +254,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, backhoe, grader, truck, hauler, crane, crane2, car, walker, machines, terrain, grains, rubble, boulders, forest, props, water, audio, ctl, world, cam, renderer,
+    excavator, loader, backhoe, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, terrain, grains, rubble, boulders, forest, props, water, audio, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -269,6 +280,7 @@ async function main() {
     });
   }
 
+  const stepEvents = new RAPIER.EventQueue(true);
   function physicsStep() {
     input.read(ctl);
     if (game.overrideInput) Object.assign(ctl, game.overrideInput);
@@ -278,7 +290,9 @@ async function main() {
     for (const m of machines) m.step(PHYSICS_DT, m === active ? ctl : idle);
     // The earth in motion: grains in and around the buckets, under gravity and friction.
     grains.step(PHYSICS_DT);
-    world.step();
+    forest.beforeStep(treeHitters);
+    // (Rapier only runs contact hooks when it is given an event queue to fill.)
+    world.step(stepEvents, forest.hooks);
     forest.step(PHYSICS_DT, treeHitters);
     props.step(PHYSICS_DT, treeHitters);
     terrain.relax(4);

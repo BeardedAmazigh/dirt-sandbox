@@ -50,6 +50,15 @@ crane2.glb
   animation; repainted at load time (src/paint.ts) to the fleet's worn ochre finish. In the game
   it is the "MC-25 mobile crane".
 
+wagon.glb
+  Derived from "1970 Truck" by Raphael Escamilla (https://sketchfab.com/Raffey)
+  Source: https://sketchfab.com/3d-models/1970-truck-e0953a2cfb7349dab78fa363fe6545e8
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: textures baked into blurred vertex colours (the number plates come out blank), the
+  engine card, suspension arms, screws and small cab parts dropped, wheels split apart, mesh
+  simplified, scaled to metres and rigged for animation; weathered at load time (src/paint.ts).
+  In the game it is the "CW-70 crew wagon".
+
 car.glb
   Derived from "1989 Chevrolet Suburban" by Randomness (https://sketchfab.com/jvfrhrbf9435793)
   Source: https://sketchfab.com/3d-models/1989-chevrolet-suburban-44bdb8317f0840b3bc858e606f86db6b

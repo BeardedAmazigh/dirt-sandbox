@@ -8,6 +8,7 @@
 import { NodeIO, Document } from '@gltf-transform/core';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import { PNG } from 'pngjs';
+import jpeg from 'jpeg-js';
 
 export const io = () => new NodeIO();
 await MeshoptSimplifier.ready;
@@ -19,7 +20,9 @@ function colourMap(tex) {
   if (maps.has(tex)) return maps.get(tex);
   let m = null;
   try {
-    const { width: W, height: H, data } = PNG.sync.read(Buffer.from(tex.getImage()));
+    const img = Buffer.from(tex.getImage());
+    const { width: W, height: H, data } = tex.getMimeType() === 'image/jpeg'
+      ? jpeg.decode(img, { useTArray: true, maxMemoryUsageInMB: 1024 }) : PNG.sync.read(img);
     const acc = new Float64Array(MAP * MAP * 4);
     for (let y = 0; y < H; y++) {
       const my = Math.min(MAP - 1, Math.floor((y / H) * MAP));
@@ -30,7 +33,7 @@ function colourMap(tex) {
     }
     m = new Float32Array(MAP * MAP * 3);
     for (let k = 0; k < MAP * MAP; k++) for (let c = 0; c < 3; c++) m[k * 3 + c] = acc[k * 4 + c] / Math.max(1, acc[k * 4 + 3]);
-  } catch { m = null; } // not a PNG: the material's colour alone
+  } catch { m = null; } // not a PNG or JPEG: the material's colour alone
   maps.set(tex, m);
   return m;
 }

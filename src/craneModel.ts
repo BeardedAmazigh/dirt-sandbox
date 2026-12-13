@@ -105,7 +105,7 @@ export interface CraneGeometry {
     bodies: { hull: number[][]; mass: number }[];
     house: number; boom: number; hookMass: number;
     tyre: { front: { k: number; c: number }; rear: { k: number; c: number } };
-    drive: { maxSpeed: number; maxReverse: number; force: number; power: number; spool: number; engineBrake: number; brake: number; lock: number; wheelMass: number };
+    drive: { maxSpeed: number; maxReverse: number; force: number; power: number; spool: number; engineBrake: number; brake: number; lock: number; wheelMass: number; allWheel?: boolean };
     frameBottom: number; plough: [number, number];
     /** Luffing above the rest (rad): most, and below `clear` the house can't slew. */
     luffMax: number; luffClear: number;
@@ -159,7 +159,7 @@ export const CRANE_TC16: CraneGeometry = {
     house: 9000, boom: 1800, hookMass: 320,
     // Heavier on its springs than the empty dump truck: ~6 cm static deflection.
     tyre: { front: { k: 650000, c: 66000 }, rear: { k: 820000, c: 86000 } },
-    drive: { maxSpeed: 11, maxReverse: 2.5, force: 125000, power: 125000, spool: 1.2, engineBrake: 700, brake: 150000, lock: 50000, wheelMass: 450 },
+    drive: { maxSpeed: 11, maxReverse: 2.5, force: 125000, power: 125000, spool: 1.2, engineBrake: 2200, brake: 150000, lock: 50000, wheelMass: 450 },
     frameBottom: -0.2, plough: [-2.4, 6.4],
     luffMax: 72 * DEG, luffClear: 7 * DEG,
     hoistMax: 26,
@@ -203,7 +203,7 @@ export const CRANE_MC25: CraneGeometry = {
     house: 17000, boom: 3200, hookMass: 450,
     // ~33 t on eight tyres: ~6 cm static deflection.
     tyre: { front: { k: 1.3e6, c: 110000 }, rear: { k: 1.4e6, c: 120000 } },
-    drive: { maxSpeed: 5.5, maxReverse: 2, force: 170000, power: 110000, spool: 1.3, engineBrake: 5000, brake: 230000, lock: 70000, wheelMass: 500 },
+    drive: { maxSpeed: 5.5, maxReverse: 2, force: 170000, power: 110000, spool: 1.3, engineBrake: 5000, brake: 230000, lock: 70000, wheelMass: 500, allWheel: true },
     frameBottom: -0.25, plough: [-0.9, 5.8],
     luffMax: 72 * DEG, luffClear: 2 * DEG,
     hoistMax: 24,

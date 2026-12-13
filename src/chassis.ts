@@ -7,27 +7,48 @@ import type { ExcavatorInput } from './excavator';
 
 /**
  * The running gear shared by the wheeled road machines (the dump trucks, the cranes and the
- * car): one rigid body on its tyres, six on a truck with a rear tandem or four on two axles.
+ * cars): one rigid body on its tyres, six on a truck with a rear tandem or four on two axles.
  * Each tyre is a ray contact with a stiff spring and damper (tyre and spring together); on a
- * tandem each side's pair rocks on its pivot, so the pair shares its load. The rear wheels are
- * driven through a gearbox the engine's power limits (full force when crawling, less the faster
- * it goes) and tied together by diff locks; the front wheels roll free and steer with Ackermann
- * geometry. Tyres grip through soil shear, as the loader's do, with
- * a carcass that relaxes as it rolls (progressive side grip in a bend).
+ * tandem each side's pair rocks on its pivot, so the pair shares its load. The rear wheels (or,
+ * on a four-wheel-drive machine, all of them) are driven through a gearbox the engine's power
+ * limits (full force when crawling, less the faster it goes) and tied together by diff locks;
+ * the front wheels steer with Ackermann geometry. Tyres grip through soil shear, as the
+ * loader's do, with a carcass that relaxes as it rolls (progressive side grip in a bend).
+ *
+ * What the ground does to a tyre: grass and firm dirt roll with a few per cent of the load
+ * against them, loose fill the tyre sinks into with several times that (and less grip), bare
+ * rock with little; wet ground (shallow water over it) is slippery and draggy. With the pedal up
+ * the engine holds the truck back in gear and, once it is down to a walk, the driver's foot
+ * holds it on the brake, on a hill as on the flat; pulling away, the brake comes off as the
+ * engine takes up. Braking is anti-locked, so a truck braked hard in a bend still steers instead
+ * of skating sideways on locked wheels.
  *
  * Machine frame: +Z forward, +X to the left, Y up; origin at axle height between the tandem axles
  * (on a two-axle machine, on the rear axle).
  */
 const DEG = Math.PI / 180;
-/** Rolling resistance (fraction of load): firm ground, and soft fill the tyres sink into. */
-const ROLL = { firm: 0.015, loose: 0.06 };
-/** Steering: lock at a crawl, eased off with speed (a truck is not steered to full lock at 50 km/h). */
-const STEER = { max: 36 * DEG, fast: 9 * DEG, speed: 32 * DEG, accel: 90 * DEG };
+/**
+ * Rolling resistance (fraction of load): bare rock, grass and firm dirt, and soft fill the tyres
+ * sink into (more the deeper it is), and wet ground.
+ */
+const ROLL = { rock: 0.02, firm: 0.035, loose: 0.07, looseDeep: 0.22, wet: 0.09 };
+/**
+ * Steering: full lock at a crawl; with speed, only as much lock as turns the truck at the
+ * sideways pull it can take (`cornerG`), as a driver steers: a dump truck yanked to full lock
+ * at 30 km/h would slide its tandem and lift its inside wheels. `min` is kept for correcting.
+ */
+const STEER = { max: 36 * DEG, min: 3 * DEG, speed: 32 * DEG, accel: 90 * DEG };
+interface Ground { mu: number; K: number; roll: number }
 const GROUND = {
-  compact: { mu: 0.8, K: 0.025, roll: ROLL.firm },
-  loose: { mu: 0.6, K: 0.04, roll: ROLL.loose },
-  rock: { mu: 0.75, K: 0.01, roll: ROLL.firm },
+  compact: { mu: 0.75, K: 0.025, roll: ROLL.firm },
+  loose: { mu: 0.55, K: 0.045, roll: ROLL.loose },
+  rock: { mu: 0.75, K: 0.01, roll: ROLL.rock },
+  wet: { mu: 0.4, K: 0.05, roll: ROLL.wet },
 };
+/** Pedal up below this speed (m/s), the driver holds the truck on the brake. */
+const HOLD_SPEED = 1.2;
+/** Anti-lock: a braked tyre's longitudinal shear is kept below this (of its saturation, in e-folds). */
+const ABS_SHEAR = 1.4;
 const SHEAR_SAT = 4;
 const LATERAL = 0.9;
 /**
@@ -68,11 +89,15 @@ export interface ChassisSpec {
     /** How firmly the driven wheels are tied together (inter-axle and cross-axle diff locks), N per m/s. */
     lock: number;
     stiffness: number; hold: number; wheelMass: number;
+    /** All the wheels driven (four-wheel drive), not only the rear ones. */
+    allWheel?: boolean;
   };
   /** Underside of the frame rails and axles (machine frame, m). */
   frameBottom: number;
   /** Stretch of the frame (machine z, m) that ploughs loose fill aside rather than riding up on it. */
   plough: [number, number];
+  /** Sideways pull (g) the driver will corner at: what keeps the machine on its wheels and gripping. */
+  cornerG?: number;
 }
 
 /** A wheel as the rig gives it. */
@@ -88,6 +113,8 @@ export interface Wheel {
   w: number; hold: number; jl: number; jt: number;
   prev: THREE.Vector3 | null;
   spin: number; comp: number; n: number;
+  /** Anti-lock: the share of the brake let through to this wheel. */
+  abs: number;
   compPrev: number | null;
   compRate: number;
   obj: THREE.Group;
@@ -103,6 +130,12 @@ export abstract class TruckChassis {
   /** Engine torque the pedal has called up so far (0..1), and the brake pedal (0..1). */
   protected torque = 0;
   protected brakePedal = 0;
+  /** The driver's foot on the brake, holding the truck once it is down to a walk (0..1). */
+  protected holdPedal = 0;
+  /** The direction it was last driven in (+1 forward, -1 reverse). */
+  protected gear = 1;
+  /** Water depth over the ground (m), when the world has water: wet ground is slippery. */
+  static waterAt: ((x: number, z: number) => number) | null = null;
   cutting = false;
   debug: Record<string, number> = {};
   protected v3 = new THREE.Vector3();
@@ -131,7 +164,7 @@ export abstract class TruckChassis {
       this.wheels.push({
         local: w.centre.clone(), front: w.front, left: w.left, tandem: w.tandem, r: w.radius, width: w.width,
         k: k.k, c: k.c,
-        w: 0, hold: 0, jl: 0, jt: 0, prev: null, spin: 0, comp: 0, compPrev: null, compRate: 0, n: 0, obj: w.obj, collider,
+        w: 0, hold: 0, jl: 0, jt: 0, prev: null, spin: 0, comp: 0, abs: 1, compPrev: null, compRate: 0, n: 0, obj: w.obj, collider,
       });
     }
     this.wheelbase = this.wheels.find((w) => w.front)!.local.z; // origin is between the tandem axles (or on the rear axle)
@@ -139,8 +172,8 @@ export abstract class TruckChassis {
 
   /** Steering towards the wheel's lock (A/D), eased off with speed. */
   protected steerStep(dt: number, input: ExcavatorInput) {
-    const v = this.speed;
-    const lock = THREE.MathUtils.lerp(STEER.max, STEER.fast, THREE.MathUtils.smoothstep(v, 3, 15));
+    const v = this.speed, a = (this.spec.cornerG ?? 0.25) * 9.81;
+    const lock = THREE.MathUtils.clamp(Math.atan((this.wheelbase * a) / Math.max(1e-3, v * v)), STEER.min, STEER.max);
     [this.steer, this.steerVel] = actuate(this.steer, this.steerVel, -input.steer * lock, STEER.speed, STEER.accel, dt, -lock, lock);
   }
 
@@ -192,20 +225,34 @@ export abstract class TruckChassis {
     // against the motion is the brake, pressed as hard as the stick; once (nearly) stopped, it
     // selects that direction and drives. With W/S along the motion the engine gives torque in
     // proportion (it spools up over a moment), up to what its power allows at this road speed,
-    // and the governor eases it off at top speed. Pedal up, the truck coasts against engine
-    // braking and rolling resistance, and the brakes hold it once it has stopped.
+    // and the governor eases it off at top speed (and holds it back running downhill past it).
+    // Pedal up, the truck slows against engine braking and rolling resistance, and once it is
+    // down to a walk the driver brakes it to a stop and holds it there, on a slope too.
     const against = thr * vf < 0 && Math.abs(vf) > 0.3;
-    // Parked, the brakes hold it; but pushed by another machine, it rolls (brakes off, in neutral).
+    // Pushed by another machine with no one driving, it rolls (brakes off, in neutral).
     const pushedNow = beingPushed(this.body.handle);
-    const parked = thr === 0 && Math.abs(vf) < 0.4 && !pushedNow;
-    this.brakePedal = against ? Math.abs(thr) : parked ? 1 : 0;
+    if (thr !== 0 && !against) this.gear = Math.sign(thr);
+    // Pedal up: the driver brakes to a stop from a walk, and never lets it roll back against its gear.
+    const rollingBack = Math.sign(vf) !== this.gear && Math.abs(vf) > 0.05;
+    const holding = thr === 0 && !pushedNow && (Math.abs(vf) < (vf < 0 ? 2 * HOLD_SPEED : HOLD_SPEED) || rollingBack);
+    // The foot goes onto the brake over a moment, and comes off as the engine takes up (a hill start).
+    if (holding) this.holdPedal = Math.min(1, this.holdPedal + dt / 0.4);
+    else this.holdPedal = Math.max(0, this.holdPedal - dt / (thr !== 0 ? Math.max(0.2, D.spool * 0.5) : 0.1));
+    this.brakePedal = Math.max(against ? Math.abs(thr) : 0, this.holdPedal);
     const want = against || thr === 0 ? 0 : Math.abs(thr);
     this.torque += (want - this.torque) * Math.min(1, dt / D.spool);
     const dirn = thr !== 0 ? Math.sign(thr) : Math.sign(vf);
     const top = dirn >= 0 ? D.maxSpeed : D.maxReverse;
-    const governor = THREE.MathUtils.clamp((top - Math.abs(vf)) / 1.0, 0, 1);
-    const tract = dirn * this.torque * governor * Math.min(D.force, D.power / Math.max(1, Math.abs(vf)));
-    const engineBrake = thr === 0 && !parked && !pushedNow ? -D.engineBrake * vf : 0;
+    // The engine turns the driven wheels: its power and its governor go by how fast they turn, so
+    // a wheel spinning on a slick patch runs out of power and revs rather than racing away.
+    let spinW = 0, nDriven = 0;
+    for (const w of this.wheels) if (!w.front || D.allWheel) { spinW += Math.abs(w.w); nDriven++; }
+    const vDrive = Math.max(Math.abs(vf), spinW / Math.max(1, nDriven));
+    const governor = THREE.MathUtils.clamp((top - vDrive) / 1.0, 0, 1);
+    const tract = dirn * this.torque * governor * Math.min(D.force, D.power / Math.max(1, vDrive));
+    // Engine braking in gear, pedal up; and the retarder holding it back past its top speed downhill.
+    const over = Math.max(0, Math.abs(vf) - top - 0.3);
+    const engineBrake = pushedNow ? 0 : -Math.sign(vf) * ((thr === 0 ? D.engineBrake * Math.abs(vf) : 0) + D.engineBrake * 4 * over);
     const braking = this.brakePedal > 0;
     const t = this.body.translation(), r = this.body.rotation();
     const pos = new THREE.Vector3(t.x, t.y, t.z), rot = new THREE.Quaternion(r.x, r.y, r.z, r.w);
@@ -249,7 +296,7 @@ export abstract class TruckChassis {
 
     const SUB = 8, h = dt / SUB;
     const brakeMax = this.brakePedal * D.brake / st.length;
-    const driven = st.filter((s) => !s.w.front);
+    const driven = D.allWheel ? st : st.filter((s) => !s.w.front);
     for (let sub = 0; sub < SUB; sub++) {
       // The driven wheels' mean speed, each scaled to where it runs in the turn: the diff locks
       // pull each one towards it, so a wheel off the ground or on a slick patch can't run away
@@ -266,6 +313,8 @@ export abstract class TruckChassis {
           w.jl += slipL * h;
           w.jt += (slipT - (Math.abs(s.vf) * w.jt) / RELAX) * h;
           const ml = w.jl / K, mt = w.jt / TYRE_KT;
+          // Anti-lock: ease this wheel's brake off while its tyre is near sliding, back on as it grips.
+          w.abs = Math.abs(ml) > ABS_SHEAR && Math.abs(s.vf) > 0.5 ? Math.max(0.15, w.abs - 12 * h) : Math.min(1, w.abs + 4 * h);
           let m = Math.hypot(ml, mt);
           if (m > SHEAR_SAT) { const k = SHEAR_SAT / m; w.jl *= k; w.jt *= k; m = SHEAR_SAT; }
           if (m > 1e-9) {
@@ -280,21 +329,25 @@ export abstract class TruckChassis {
           }
         } else { w.jl = 0; w.jt = 0; }
         s.fl += fl / SUB; s.ft += ft / SUB;
-        // Rear wheels: driven (and engine-braked), and braked. Front wheels: free rolling, braked.
+        // Driven wheels (the rear ones, or all four): driven and engine-braked; all are braked.
         let motor = 0;
-        if (!w.front) {
+        if (!w.front || D.allWheel) {
           const nd = driven.length;
-          const lockF = THREE.MathUtils.clamp(D.lock * (mean * ratios[s.i] - w.w), -D.force / nd, D.force / nd);
+          // A limited-slip lock: it lets the wheels run at the slightly different speeds a turn and
+          // the tandem's scrub call for, and only bites when one starts to run away (spinning in mud).
+          const dw = mean * ratios[s.i] - w.w, slack = 0.15 + 0.04 * Math.abs(mean);
+          const lockF = THREE.MathUtils.clamp(D.lock * Math.sign(dw) * Math.max(0, Math.abs(dw) - slack), -D.force / nd, D.force / nd);
           motor = (tract + engineBrake) / nd + lockF;
         }
         if (braking) {
           // The brake holds the wheel still up to its force (stiff, so it doesn't creep).
-          const e = -w.w;
-          w.hold = THREE.MathUtils.clamp(w.hold + e * h, -brakeMax / D.hold, brakeMax / D.hold);
-          motor += THREE.MathUtils.clamp(D.stiffness * e + D.hold * w.hold, -brakeMax, brakeMax);
+          const e = -w.w, bm = brakeMax * w.abs;
+          w.hold = THREE.MathUtils.clamp(w.hold + e * h, -bm / D.hold, bm / D.hold);
+          motor += THREE.MathUtils.clamp(D.stiffness * e + D.hold * w.hold, -bm, bm);
         } else w.hold = 0;
-        const roll = s.soil.roll * s.normal * Math.tanh(w.w / 0.05);
-        w.w += ((motor - roll - fl) / (w.front ? D.wheelMass * 0.5 : D.wheelMass)) * h;
+        // Rolling resistance grows a little with speed (the tyre flexing faster, mud thrown off).
+        const roll = s.soil.roll * (1 + Math.abs(w.w) / 25) * s.normal * Math.tanh(w.w / 0.05);
+        w.w += ((motor - roll - fl) / (w.front && !D.allWheel ? D.wheelMass * 0.5 : D.wheelMass)) * h;
       }
     }
     for (const s of st) {
@@ -332,13 +385,18 @@ export abstract class TruckChassis {
     }
   }
 
-  protected groundAt(p: THREE.Vector3) {
+  protected groundAt(p: THREE.Vector3): Ground {
     const tr = this.terrain;
     if (!tr.inBounds(p.x, p.z, 1)) return GROUND.compact;
+    if ((TruckChassis.waterAt?.(p.x, p.z) ?? 0) > 0.03) return GROUND.wet;
     const i = tr.index(Math.round(tr.toGrid(p.x)), Math.round(tr.toGrid(p.z)));
     const loose = tr.loose[i] ?? 0, soil = tr.soil[i] ?? 0;
     if (loose + soil < 0.03) return GROUND.rock;
-    if (loose > 0.12) return GROUND.loose;
+    if (loose > 0.12) {
+      // The deeper the fill, the further the tyre sinks into it and the harder it rolls.
+      const sink = THREE.MathUtils.clamp((loose - 0.12) / 0.6, 0, 1);
+      return { mu: GROUND.loose.mu, K: GROUND.loose.K, roll: THREE.MathUtils.lerp(ROLL.loose, ROLL.looseDeep, sink) };
+    }
     return GROUND.compact;
   }
 
@@ -352,7 +410,7 @@ export abstract class TruckChassis {
   }
 
   resetContacts() {
-    for (const w of this.wheels) { w.prev = null; w.compPrev = null; w.compRate = 0; w.jl = 0; w.jt = 0; w.w = 0; w.hold = 0; }
-    this.torque = 0; this.brakePedal = 0;
+    for (const w of this.wheels) { w.prev = null; w.compPrev = null; w.compRate = 0; w.jl = 0; w.jt = 0; w.w = 0; w.hold = 0; w.abs = 1; }
+    this.torque = 0; this.brakePedal = 0; this.holdPedal = 0; this.gear = 1;
   }
 }
