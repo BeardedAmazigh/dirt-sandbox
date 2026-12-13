@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Renderer } from './render';
-import { Terrain, HALF } from './terrain';
+import { Terrain, HALF, CELL } from './terrain';
 import { createSky, createLights, createFarTerrain, Grass, Boulders, Bushes, Rocks, River } from './scenery';
 import { Forest } from './trees';
 import { Water } from './water';
+import { Rubble } from './rubble';
 import { loadModelPack, type Vegetation } from './vegetation';
 import { Props } from './props';
 import { Clods } from './dirt';
@@ -66,6 +67,7 @@ async function main() {
   scene.add(terrain.mesh);
   const river = new River(scene);
   const water = new Water(scene, terrain);
+  terrain.submerged = (ix, iz) => water.sim.depthAt(ix * CELL - HALF, iz * CELL - HALF) > 0.08;
   let veg: Vegetation | null = null;
   try {
     veg = await loadModelPack(import.meta.env.VITE_VEGETATION_URL || `${import.meta.env.BASE_URL}models/vegetation.glb`);
@@ -77,6 +79,7 @@ async function main() {
   const bushes = new Bushes(scene, terrain, veg);
   const clods = new Clods(scene, terrain);
   const grains = new GranularSim(scene, terrain, clods);
+  const rubble = new Rubble(scene, terrain);
   let rockPack: Vegetation | null = null;
   try {
     rockPack = await loadModelPack(import.meta.env.VITE_ROCKS_URL || `${import.meta.env.BASE_URL}models/rocks.glb`);
@@ -90,6 +93,7 @@ async function main() {
     grass.onSurfaceChanged(x0, z0, x1, z1);
     bushes.onSurfaceChanged(x0, z0, x1, z1);
     clods.onSurfaceChanged(x0, z0, x1, z1);
+    rubble.onSurfaceChanged(x0, z0, x1, z1);
     forest.onSurfaceChanged(x0, z0, x1, z1);
     water.onSurfaceChanged(x0, z0, x1, z1);
     props.onSurfaceChanged(x0, z0, x1, z1);
@@ -182,7 +186,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, backhoe, grader, truck, crane, walker, machines, terrain, grains, boulders, forest, props, water, ctl, world, cam, renderer,
+    excavator, loader, backhoe, grader, truck, crane, walker, machines, terrain, grains, rubble, boulders, forest, props, water, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -254,6 +258,7 @@ async function main() {
     terrain.setView(cam.target);
     terrain.update(dt);
     grass.update(dt, cam.target);
+    rubble.update(dt, cam.target);
     river.update(dt);
     boulders.sync();
     props.sync();

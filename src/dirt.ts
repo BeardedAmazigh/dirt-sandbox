@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Terrain, CELL, HALF } from './terrain';
 import { rockGeometry } from './scenery';
 
-const DIRT_TINTS = ['#a9592f', '#94492a', '#bb6a3a', '#7d3f22', '#c27a48'].map((c) => new THREE.Color(c));
+const DIRT_TINTS = ['#8a4a2c', '#6e3a22', '#9c5733', '#4e2918', '#b06a3e'].map((c) => new THREE.Color(c));
 
 /** Static decorative clods resting on disturbed ground (ring buffer). */
 export class Clods {

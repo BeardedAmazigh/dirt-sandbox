@@ -53,7 +53,7 @@ const HALF_NB = (() => {
   }
   return new Int8Array(o);
 })();
-const TINTS = ['#9a4f2a', '#8a4426', '#ad5d32', '#7a3c21', '#b56a3e'].map((c) => new THREE.Color(c));
+const TINTS = ['#8a4a2c', '#6e3a22', '#9c5733', '#4e2918', '#b06a3e'].map((c) => new THREE.Color(c));
 
 /** The bucket as a collider for grains: its cross-section measured from the mesh. */
 export class BucketShape {

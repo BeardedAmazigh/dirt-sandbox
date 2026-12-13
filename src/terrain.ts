@@ -30,6 +30,9 @@ const LOD_DIST = [24, 60, 140];
 const TAN_LOOSE = Math.tan((38 * Math.PI) / 180);
 const TAN_LOOSE_STOP = Math.tan((34 * Math.PI) / 180);
 const TAN_COMPACT = Math.tan((72 * Math.PI) / 180);
+// Under water loose soil turns to mud and spreads out flat.
+const TAN_MUD = Math.tan((14 * Math.PI) / 180);
+const TAN_MUD_STOP = Math.tan((11 * Math.PI) / 180);
 
 export { surfaceAt };
 
@@ -44,10 +47,10 @@ const COL_FARMYARD = new THREE.Color('#a18c68');
 const COL_FURROW = new THREE.Color('#6e4e33');
 const COL_FURROW_L = new THREE.Color('#8b6844');
 const COL_STUBBLE = new THREE.Color('#b9a05e');
-const COL_DIRT_A = new THREE.Color('#a85f37');
-const COL_DIRT_B = new THREE.Color('#8a4a2a');
+const COL_DIRT_A = new THREE.Color('#985532');
+const COL_DIRT_B = new THREE.Color('#7c4127');
 const COL_CUT = new THREE.Color('#6a3920');
-const COL_PILE = new THREE.Color('#99522e');
+const COL_PILE = new THREE.Color('#8a4a2c');
 const COL_ROCK = new THREE.Color('#aaa294');
 const COL_ROCK_DARK = new THREE.Color('#7b746a');
 const COL_ROCK_WARM = new THREE.Color('#a8927a');
@@ -360,6 +363,7 @@ export class Terrain {
       for (let iz = z0; iz <= z1; iz++) {
         for (let ix = x0; ix <= x1; ix++) {
           const i = iz * V + ix;
+          const mud = this.loose[i] > 0 && this.submerged !== null && this.submerged(ix, iz);
           for (let n = 0; n < 8; n++) {
             const dx = NX[n], dz = NZ[n];
             const jx = ix + dx, jz = iz + dz;
@@ -368,10 +372,10 @@ export class Terrain {
             const dist = ND[n] * CELL;
             const diff = this.height(i) - this.height(j);
             if (diff <= 0) continue;
-            if (diff - TAN_LOOSE * dist > 0.002 && this.loose[i] > 0) {
+            if (diff - (mud ? TAN_MUD : TAN_LOOSE) * dist > 0.002 && this.loose[i] > 0) {
               // Move enough to bring this pair down to the stopping angle (shared
               // between the up-to-8 neighbours that may also be taking material).
-              const m = Math.min(this.loose[i], (diff - TAN_LOOSE_STOP * dist) * 0.2);
+              const m = Math.min(this.loose[i], (diff - (mud ? TAN_MUD_STOP : TAN_LOOSE_STOP) * dist) * 0.2);
               this.loose[i] -= m; this.loose[j] += m;
               if (this.disturbed[j] < 255) this.disturbed[j] = 255;
               this.markDirty(ix, iz); this.markDirty(jx, jz);
@@ -393,6 +397,9 @@ export class Terrain {
       if (!moved) break;
     }
   }
+
+  /** Whether vertex (ix, iz) is under water (set by the water simulation): loose soil there slumps as mud. */
+  submerged: ((ix: number, iz: number) => boolean) | null = null;
 
   /** Where the camera is: nearby chunks get full detail. */
   setView(p: THREE.Vector3) { this.view.copy(p); }
@@ -452,14 +459,14 @@ export class Terrain {
     const s = LOD_STEPS[lod], n = CH / s, row = n + 1, gv = row * row;
     const total = gv + 4 * row;
     const pos = new Float32Array(total * 3), col = new Float32Array(total * 3), nrm = new Float32Array(total * 3);
-    const rk = new Float32Array(total);
+    const rk = new Float32Array(total * 3);
     this.fillChunk(c, s, pos, col, nrm, rk, 0, n, 0, n);
     const old = this.chunks[c].mesh.geometry;
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
-    geo.setAttribute('rocky', new THREE.BufferAttribute(rk, 1));
+    geo.setAttribute('rocky', new THREE.BufferAttribute(rk, 3));
     geo.setIndex(this.lodIndex[lod]);
     geo.computeBoundingSphere();
     this.chunks[c].mesh.geometry = geo;
@@ -478,7 +485,10 @@ export class Terrain {
         pos[v] = ix * CELL - HALF; pos[v + 1] = this.height(i); pos[v + 2] = iz * CELL - HALF;
         this.colorFor(i, ix, iz, tmp);
         col[v] = tmp.r; col[v + 1] = tmp.g; col[v + 2] = tmp.b;
-        rk[v / 3] = this.rocky;
+        // Rock; looseness (dumped or spilled material is rubbly, native soil firm); bare earth.
+        rk[v] = this.rocky;
+        rk[v + 1] = Math.min(1, this.loose[i] / 0.12);
+        rk[v + 2] = this.bare;
         const hl = this.height(iz * V + Math.max(0, ix - s)), hr = this.height(iz * V + Math.min(N, ix + s));
         const hd = this.height(Math.max(0, iz - s) * V + ix), hu = this.height(Math.min(N, iz + s) * V + ix);
         const nx = hl - hr, ny = 2 * s * CELL, nz = hd - hu, l = Math.hypot(nx, ny, nz);
@@ -492,7 +502,7 @@ export class Terrain {
         const g = skirtGrid(side, t, n) * 3, v = (gv + side * row + t) * 3;
         pos[v] = pos[g]; pos[v + 1] = pos[g + 1] - drop; pos[v + 2] = pos[g + 2];
         col[v] = col[g]; col[v + 1] = col[g + 1]; col[v + 2] = col[g + 2];
-        rk[v / 3] = rk[g / 3];
+        rk[v] = rk[g]; rk[v + 1] = rk[g + 1]; rk[v + 2] = rk[g + 2];
         nrm[v] = nrm[g]; nrm[v + 1] = nrm[g + 1]; nrm[v + 2] = nrm[g + 2];
       }
     }
@@ -535,10 +545,13 @@ export class Terrain {
 
   /** Set by colorFor: whether the vertex is bare rock. */
   private rocky = 0;
+  /** Bare earth (0 turf … 1 dug/dumped) of the vertex colorFor last coloured. */
+  private bare = 0;
   private colorFor(i: number, ix: number, iz: number, out: THREE.Color) {
     const n = hash2(ix * 7, iz * 13);
     const cover = this.soil[i] + this.loose[i];
     const h = this.height(i);
+    this.bare = 0;
     if (cover < 0.06) {
       // Exposed rock: the shader draws the stone itself (in world space, so it stays crisp on
       // steep faces); the vertex colour is what shows between the stones: scrubby moss and grit.
@@ -552,6 +565,7 @@ export class Terrain {
     if (h < wl - 0.02) {
       // River bed: wet earth, greener and darker with depth.
       out.copy(COL_WET).lerp(COL_DEEP, THREE.MathUtils.clamp((wl - h) / 1.4, 0, 1)).multiplyScalar(0.9 + n * 0.15);
+      this.bare = 1;
       return;
     }
     const hx = this.height(Math.min(i + 1, V * V - 1)), hz = this.height(Math.min(i + V, V * V - 1));
@@ -572,6 +586,7 @@ export class Terrain {
     const ao = THREE.MathUtils.clamp(1 + (h - sum / cnt) * 0.55, 0.55, 1.15);
 
     const d = THREE.MathUtils.smoothstep(this.disturbed[i], 40, 230) + (this.loose[i] > 0.03 ? 1 : 0);
+    this.bare = Math.min(1, d);
     if (d >= 1) { out.copy(dirt).multiplyScalar(ao); return; }
 
     // Meadow, with an orange topsoil band where the slope is steep (cut edges, cliff tops).
@@ -659,31 +674,85 @@ export function groundMaterial() {
   const rockU = {
     uRock: { value: COL_ROCK }, uRockDark: { value: COL_ROCK_DARK }, uRockWarm: { value: COL_ROCK_WARM },
     uRockHigh: { value: COL_ROCK_HIGH }, uWet: wetUniform, uMapHalf: { value: HALF },
+    uDirt: { value: COL_DIRT_A }, uTurf: { value: COL_GRASS_A },
   };
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, rockU);
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float rocky; varying float vRocky; varying vec3 vWPos; varying vec3 vWNrm;')
-      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvRocky = rocky; vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz; vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
+      .replace('#include <common>', '#include <common>\nattribute vec3 rocky; varying float vRocky; varying float vLoose; varying float vBare; varying vec3 vWPos; varying vec3 vWNrm;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvRocky = rocky.x; vLoose = rocky.y; vBare = rocky.z; vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz; vWNrm = normalize(mat3(modelMatrix) * objectNormal);');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform vec3 uRock; uniform vec3 uRockDark; uniform vec3 uRockWarm; uniform vec3 uRockHigh;
         uniform sampler2D uWet; uniform float uMapHalf; float gWet;
-        varying float vRocky; varying vec3 vWPos; varying vec3 vWNrm;
+        uniform vec3 uDirt; uniform vec3 uTurf;
+        varying float vRocky; varying float vLoose; varying float vBare; varying vec3 vWPos; varying vec3 vWNrm;
+        vec3 gBump = vec3(0.0); float gDirt = 0.0;
         float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }`)
+          return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
+        // Cells (Worley): x = distance to the nearest centre, y = to the second, z = the cell's id;
+        // o = from this point to the nearest centre.
+        vec3 cells(vec2 p, out vec2 o) {
+          vec2 i = floor(p), f = fract(p);
+          float d1 = 9.0, d2 = 9.0, id = 0.0; o = vec2(0.0);
+          for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            vec2 g = vec2(float(x), float(y));
+            vec2 r = g + 0.15 + vec2(h21(i + g), h21(i + g + 17.3)) * 0.7 - f;
+            float d = dot(r, r);
+            if (d < d1) { d2 = d1; d1 = d; id = h21(i + g + 5.1); o = r; } else if (d < d2) d2 = d;
+          }
+          return vec3(sqrt(d1), sqrt(d2), id);
+        }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         float dn = vn(vWPos.xz * 2.7) * 0.6 + vn(vWPos.xz * 9.0) * 0.4;
-        float isDirt = smoothstep(0.05, 0.2, diffuseColor.r - diffuseColor.g);
-        // Dirt: clumpy light/dark speckle. Grass: soft mottling.
-        diffuseColor.rgb *= mix(0.9 + dn * 0.2, 0.78 + step(0.62, vn(vWPos.xz * 6.0)) * 0.18 + dn * 0.12, isDirt);
         // Rock, drawn in world space so it stays crisp on steep faces and far away: horizontal
         // beds, vertical joints and gullies, cracks, iron stains and lichen. Its edge against the
         // turf is broken up by noise rather than following the vertex grid.
         vec3 n = normalize(vWNrm);
         float steep = 1.0 - smoothstep(0.35, 0.8, n.y);
         vec2 face = vec2(dot(vWPos.xz, normalize(vec2(-n.z, n.x) + 1e-4)), vWPos.y);
+        // Earth: where the turf is gone the ground is crumbly — rounded clods of dark, mid and
+        // light earth with dark gaps between them (bigger and rougher on dumped loose material,
+        // finer on firm cut soil), lit as lumps. The edge against the turf is broken and torn,
+        // with a dark rim.
+        float rawDirt = vBare;
+        float brk = (vn(vWPos.xz * 1.7) - 0.5) * 0.5 + (vn(vWPos.xz * 6.5) - 0.5) * 0.25;
+        gDirt = smoothstep(0.47, 0.53, rawDirt + brk * min(1.0, rawDirt * 4.0) * min(1.0, (1.0 - rawDirt) * 4.0)) * (1.0 - smoothstep(0.5, 0.9, vRocky));
+        // Snap the blended colours either side of the edge to earth or turf.
+        diffuseColor.rgb = mix(diffuseColor.rgb, uTurf * (0.85 + dn * 0.3), rawDirt * (1.0 - gDirt) * 0.85);
+        diffuseColor.rgb = mix(diffuseColor.rgb, uDirt * (0.85 + dn * 0.3), (1.0 - rawDirt) * gDirt);
+        if (gDirt > 0.0) {
+          float wall = step(0.55, steep);
+          vec2 q = mix(vWPos.xz, face, wall);
+          q += vec2(vn(q * 0.9 + 4.0), vn(q * 0.9 - 7.0)) * 0.7; // warp: no two clods alike
+          vec2 tW = normalize(vec2(-n.z, n.x) + 1e-4);
+          float lo = vLoose;
+          vec2 o1; vec3 c1 = cells(q * mix(3.0, 2.4, lo), o1);
+          vec2 o2; vec3 c2 = cells(q * 7.5 + 3.7, o2);
+          float gap1 = (1.0 - smoothstep(0.0, mix(0.07, 0.12, lo), c1.y - c1.x)) * (0.4 + 0.6 * vn(q * 3.1));
+          float gap2 = (1.0 - smoothstep(0.0, 0.08, c2.y - c2.x)) * vn(q * 5.3 + 2.0);
+          // Tone per clod: a few dark, most mid, some light and warmer; and dark blotches of damp earth.
+          float t1 = c1.z;
+          vec3 tone = t1 < 0.25 ? vec3(0.66, 0.62, 0.6) : t1 > 0.78 ? vec3(1.22, 1.12, 1.0) : vec3(1.0);
+          tone = mix(vec3(1.0), tone, mix(0.6, 1.0, lo));
+          float crumb = c2.z < 0.22 ? 0.78 : c2.z > 0.85 ? 1.15 : 1.0;
+          float blot = smoothstep(0.55, 0.66, vn(q * 1.3 + 11.0) * 0.7 + vn(q * 4.0) * 0.3);
+          vec3 ec = diffuseColor.rgb * tone * crumb;
+          ec = mix(ec, ec * vec3(0.5, 0.45, 0.42), blot * 0.75);
+          ec *= 1.0 - gap1 * mix(0.3, 0.42, lo) - gap2 * 0.18;
+          // Torn turf: a dark band of roots and shadow just inside the edge.
+          float e = rawDirt + brk;
+          float rim = smoothstep(0.52, 0.58, e) * (1.0 - smoothstep(0.6, 0.72, e)) * (1.0 - wall);
+          ec = mix(ec, vec3(0.07, 0.045, 0.03), rim * 0.5);
+          diffuseColor.rgb = mix(diffuseColor.rgb, ec, gDirt);
+          // Lumps: the normal leans away from each clod's centre (o points to it).
+          vec2 b2 = -(o1 * mix(0.4, 0.7, lo) + o2 * 0.3) * gDirt;
+          gBump = wall > 0.5 ? vec3(tW.x * b2.x, b2.y, tW.y * b2.x) : vec3(b2.x, 0.0, b2.y);
+        } else {
+          // Turf: soft mottling.
+          diffuseColor.rgb *= 0.9 + dn * 0.2;
+        }
         float edgeN = (vn(vec2(face.x * 0.18, face.y * 0.25) + vWPos.xz * 0.05) - 0.5) * 0.7 + (vn(vWPos.xz * 1.3 + face.y) - 0.5) * 0.25;
         float rk = smoothstep(0.42, 0.58, vRocky + edgeN * (0.6 + steep * 0.4));
         float beds = vn(vec2(face.x * 0.05, face.y * 0.55)) * 0.6 + vn(vec2(face.x * 0.2, face.y * 1.6)) * 0.4;
@@ -704,7 +773,9 @@ export function groundMaterial() {
         gWet = smoothstep(0.05, 0.6, gWet + (dn - 0.5) * 0.25);
         diffuseColor.rgb *= 1.0 - gWet * 0.38;`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, 0.42, gWet * 0.8);`);
+        roughnessFactor = mix(roughnessFactor, 0.42, gWet * 0.8);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        if (gDirt > 0.0) normal = normalize((viewMatrix * vec4(normalize(normalize(vWNrm) + gBump), 0.0)).xyz);`);
   };
   return mat;
 }
