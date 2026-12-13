@@ -39,6 +39,8 @@ type JointName = keyof typeof JOINT;
 /** Track contacts: suspension per bottom contact per kg of machine (the frame is near-rigid, the soil gives). */
 const SUSP_K_PER_KG = 12, SUSP_C_PER_KG = 1.5;
 const RAY_LEN = 0.95;
+/** A shoe's footprint as felt under the bottom run: points (along, across) and weights. */
+const FOOT: [number, number, number][] = [[0, 0, 0.36], [1, 0, 0.16], [-1, 0, 0.16], [0, 1, 0.16], [0, -1, 0.16]];
 const ARC_CONTACTS = [35, 60, 82];
 const ARC_STIFF = 3, ARC_LATERAL = 0.15;
 const SHEAR_SAT = 4;
@@ -113,6 +115,14 @@ export class Dozer {
   /** Blade control: the edge's height above the machine's origin it holds while the lift key is off (null: not set). */
   private holdRef: number | null = null;
   private spillDebt = 0;
+  /**
+   * What the track rollers stand on: the ground and anything heavy (boulders, logs). Stones and
+   * small things are pressed into the soil under 20-odd tonnes of machine rather than lifting it.
+   */
+  private rayFilter = (c: RAPIER.Collider) => {
+    const b = c.parent();
+    return !b || !b.isDynamic() || b.mass() > this.totalMass * 0.1;
+  };
   private r = rng(4242);
   private v3 = new THREE.Vector3(); private v3b = new THREE.Vector3(); private q = new THREE.Quaternion();
 
@@ -136,9 +146,9 @@ export class Dozer {
     this.body = world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z)
         .setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw))
-        .setLinearDamping(0.05).setAngularDamping(0.6).setCanSleep(false),
+        .setLinearDamping(0.05).setAngularDamping(1.5).setCanSleep(false),
     );
-    const vg = GROUPS.vehicle;
+    const vg = GROUPS.crawler;
     // The tracks touch the ground through the contacts in tracks(); these solids only stop the
     // machine sinking into the ground or what it drives onto. Track frames: long, nearly
     // frictionless capsules just clear of the ground, so on a crest they slide and ride up.
@@ -304,8 +314,13 @@ export class Dozer {
       const dir = ct.dir.clone().applyQuaternion(rot), tan = ct.tan.clone().applyQuaternion(rot);
       const pv = ct.prev ? origin.clone().sub(ct.prev).divideScalar(dt) : new THREE.Vector3();
       ct.prev = origin.clone();
-      const hit = this.world.castRay(new RAPIER.Ray(origin, dir), RAY_LEN, true, undefined, GROUPS.groundQuery, undefined, this.body);
-      const dist = hit ? hit.timeOfImpact : RAY_LEN;
+      // The ground straight from the height grid (always current: the physics collider only
+      // catches up with digging a few times a second, and the tracks would feel every catch-up as
+      // a jolt); anything heavy standing on it through a ray.
+      const hitProp = this.world.castRay(new RAPIER.Ray(origin, dir), RAY_LEN, true, undefined, GROUPS.propQuery, undefined, this.body, this.rayFilter);
+      const dGround = this.groundRay(origin, dir, fwd, right, ct.bottom);
+      const dist = Math.min(hitProp ? hitProp.timeOfImpact : RAY_LEN, dGround);
+      const hit = dist < RAY_LEN;
       const point = origin.clone().addScaledVector(dir, dist);
       const compression = this.D.ride - dist;
       const k = ct.bottom ? 1 : ARC_STIFF;
@@ -371,6 +386,93 @@ export class Dozer {
     }
     for (let si = 0; si < 2; si++) this.slip[si] = slipN[si] ? Math.min(1, slipSum[si] / slipN[si]) : 0;
     this.belly(pos, rot, fwd, right, up);
+    this.clearTrackPaths(pos, rot, fwd, right, up, dt);
+    this.steady(up);
+  }
+
+  /**
+   * Loose earth slumping into the tracks' way (off the heap's ends, round the blade's corners) is
+   * shoved out sideways by the track's front as it rolls on, into the windrow beside the machine,
+   * so the machine keeps running level on the ground it is cutting instead of climbing its own
+   * spill. Fill much thicker than that (a ramp or a pile driven onto on purpose) is climbed.
+   */
+  private clearTrackPaths(pos: THREE.Vector3, rot: THREE.Quaternion, fwd: THREE.Vector3, right: THREE.Vector3, up: THREE.Vector3, dt: number) {
+    const tr = this.terrain, D = this.D;
+    if (up.y < 0.7) return;
+    const v = this.body.linvel(), vf = v.x * fwd.x + v.z * fwd.z;
+    if (Math.abs(vf) < 0.05) return;
+    const dir = Math.sign(vf);
+    // The ground the tracks stand on: their bottom run's height.
+    const bottomY = pos.y - D.ride * up.y;
+    const p = this.v3b;
+    const z0 = dir > 0 ? D.idler.z - 0.3 : D.sprocket.z + 0.3;
+    const reach = dir > 0 ? Math.max(1.2, D.trunnion.z + D.pin.z - D.idler.z) : 1.2;
+    const maxVol = (0.4 + 1.2 * Math.abs(vf)) * dt;
+    for (const side of [-1, 1]) {
+      for (let a = 0; a <= reach; a += 0.35) {
+        p.set(side * D.halfSpan, 0, z0 + dir * a).applyQuaternion(rot).add(pos);
+        if (!tr.inBounds(p.x, p.z, 3)) continue;
+        const i = tr.index(Math.round(tr.toGrid(p.x)), Math.round(tr.toGrid(p.z)));
+        const loose = tr.loose[i] ?? 0;
+        if (loose < 0.05) continue;
+        const native = tr.rock[i] + tr.soil[i];
+        const top = native + loose;
+        // Only fill a track would ride up onto: above the run it is on, and not a deliberate ramp.
+        if (top < bottomY + 0.04 || top > bottomY + 1.1) continue;
+        const floor = Math.max(native + 0.02, bottomY);
+        const got = tr.cut(p.x, p.z, fwd.x, fwd.z, D.shoeW / 2 + 0.12, 0.2, floor, maxVol);
+        if (got <= 0) continue;
+        const off = D.shoeW / 2 + 0.6 + this.r() * 0.6;
+        tr.depositAt(p.x - right.x * off * side + fwd.x * dir * 0.2, p.z - right.z * off * side + fwd.z * dir * 0.2, got);
+      }
+    }
+  }
+
+  /**
+   * A dozer's weight and stiff undercarriage: it does not hop or bounce. Bumps under the tracks
+   * and the ground's collider catching up with fresh spill cannot throw it about.
+   */
+  private steady(up: THREE.Vector3) {
+    const v = this.body.linvel(), w = this.body.angvel();
+    let changed = false;
+    if (v.y > 1.2) { v.y = 1.2; changed = true; }
+    if (changed) this.body.setLinvel(v, true);
+    // Pitch and roll rates (about horizontal axes), not turning.
+    const wy = w.x * up.x + w.y * up.y + w.z * up.z;
+    const hx = w.x - up.x * wy, hy = w.y - up.y * wy, hz = w.z - up.z * wy;
+    const hm = Math.hypot(hx, hy, hz), lim = 0.9;
+    if (hm > lim) {
+      const k = lim / hm;
+      this.body.setAngvel({ x: up.x * wy + hx * k, y: up.y * wy + hy * k, z: up.z * wy + hz * k }, true);
+    }
+  }
+
+  /**
+   * Distance along a roller's ray (from `o` along `d`, at most RAY_LEN) to the ground, from the
+   * height grid. A shoe is a stiff steel plate: under the bottom run the ground is felt as the
+   * average over the shoe's footprint, so the machine rides over clods and ruts rather than
+   * dropping into every one.
+   */
+  private groundRay(o: THREE.Vector3, d: THREE.Vector3, fwd: THREE.Vector3, right: THREE.Vector3, bottom: boolean): number {
+    const T = this.terrain;
+    if (!T.inBounds(o.x, o.z, 2)) return RAY_LEN;
+    if (bottom && d.y < -0.5) {
+      const a = this.segLen * 0.35, w = this.D.shoeW * 0.35;
+      // Where the ray meets the ground, near enough (the machine is never tipped far on its tracks).
+      const cx = o.x + d.x * this.D.ride, cz = o.z + d.z * this.D.ride;
+      let h = 0;
+      for (const [u, v, k] of FOOT) h += k * T.heightAt(cx + fwd.x * u * a + right.x * v * w, cz + fwd.z * u * a + right.z * v * w);
+      const t = (o.y - h) / -d.y;
+      return t < 0 ? 0 : Math.min(t, RAY_LEN);
+    }
+    // Round the idler and sprocket: march down the ray, then close in on the crossing.
+    const above = (t: number) => o.y + d.y * t - T.heightAt(o.x + d.x * t, o.z + d.z * t);
+    if (above(0) <= 0) return 0;
+    let t0 = 0, t1 = -1;
+    for (let t = 0.06; t <= RAY_LEN + 1e-6; t += 0.06) { if (above(t) <= 0) { t1 = t; break; } t0 = t; }
+    if (t1 < 0) return RAY_LEN;
+    for (let k = 0; k < 6; k++) { const m = (t0 + t1) / 2; if (above(m) > 0) t0 = m; else t1 = m; }
+    return (t0 + t1) / 2;
   }
 
   /** The belly between the tracks ploughs loose fill aside rather than being held up by it. */

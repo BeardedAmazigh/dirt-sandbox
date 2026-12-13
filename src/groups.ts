@@ -11,6 +11,10 @@ export const GROUPS = {
   tyre: g(VEHICLE, PROP | VEHICLE),
   /** Queries for the machines (their hulls, tyres, bodies), as a tool meets them. */
   machineQuery: g(VEHICLE, VEHICLE),
+  /** A crawler dozer's hull and track frames: heavy steel that crushes through dirt clods rather than riding on them. */
+  crawler: g(VEHICLE, TERRAIN | PROP | VEHICLE),
+  /** Ray queries for what stands on the ground (boulders, logs), the ground itself read from the height grid. */
+  propQuery: g(VEHICLE, PROP),
   /** Ray queries for track/tyre contact: hit ground and props, not dirt particles. */
   groundQuery: g(VEHICLE, TERRAIN | PROP),
 };

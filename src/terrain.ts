@@ -356,7 +356,7 @@ export class Terrain {
    * loose first, then native soil down to the rock, and goes down again just ahead of the face
    * (or behind the blade when it backs up), spread over the next metre or so: the heap the blade
    * shoves along, which then slumps at its angle of repose and spills off the blade's ends.
-   * A heap standing higher than the blade's top (topY) spills over it, behind the blade.
+   * A heap standing as high as the blade's top (topY) spills off its ends, beside the machine.
    *
    * It also reports what the machine feels: the cross-section (m²) of native soil and of loose
    * fill the edge is cutting through just ahead of it, and the loose heap in front of the blade
@@ -419,9 +419,11 @@ export class Terrain {
         let a = dir >= 0 ? 0.3 + j * 0.9 : -back - 0.3 - j * 0.6;
         let px = cx + fx * a + sx * s, pz = cz + fz * a + sz * s;
         if (dir >= 0 && this.heightAt(px, pz) > topY) {
-          // Heaped over the top: it rolls back over the blade.
-          a = -back - 0.25 - j * 0.5;
-          px = cx + fx * a + sx * s; pz = cz + fz * a + sz * s;
+          // Heaped as high as the blade: it rolls off the blade's ends into the windrows beside
+          // the machine, clear of the tracks, never back over the top under the machine.
+          const out = (side >= 0 ? 1 : -1) * (halfW + 0.35 + j * 0.7);
+          a = 0.1 - j * 0.8;
+          px = cx + fx * a + sx * out; pz = cz + fz * a + sz * out;
         }
         this.depositAt(px, pz, took);
       }
