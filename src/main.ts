@@ -9,7 +9,8 @@ import { Rubble } from './rubble';
 import { loadModelPack, type Vegetation } from './vegetation';
 import { Props } from './props';
 import { Clods } from './dirt';
-import { GranularSim } from './granular';
+import { GranularSim, configureGrains } from './granular';
+import { initGpu } from './gpu/device';
 import { Excavator, ExcavatorInput } from './excavator';
 import { Input, type Action } from './input';
 import { Hud } from './hud';
@@ -84,7 +85,7 @@ async function main() {
   const terrain = new Terrain(world);
   scene.add(terrain.mesh);
   const river = new River(scene);
-  const water = new Water(scene, terrain);
+  const water = new Water(scene, terrain, new URLSearchParams(location.search).get('sim') === 'cpu' ? undefined : renderer.gl);
   terrain.submerged = (ix, iz) => water.sim.depthAt(ix * CELL - HALF, iz * CELL - HALF) > 0.08;
   TruckChassis.waterAt = (x, z) => water.sim.depthAt(x, z);
   let veg: Vegetation | null = null;
@@ -97,7 +98,13 @@ async function main() {
   const grass = new Grass(scene, terrain, veg);
   const bushes = new Bushes(scene, terrain, veg);
   const clods = new Clods(scene, terrain);
-  const grains = new GranularSim(scene, terrain, clods);
+  // The soil grains are solved on the GPU (WebGPU compute) when the browser offers it.
+  // (?sim=cpu: the old CPU solvers, for comparison while developing.)
+  const cpuOnly = new URLSearchParams(location.search).get('sim') === 'cpu';
+  const gpuDevice = cpuOnly ? null : await initGpu();
+  configureGrains(!!gpuDevice);
+  const grains = new GranularSim(scene, terrain, clods, gpuDevice);
+  const simLabel = `soil ${gpuDevice ? 'GPU' : 'CPU'} · water ${water.sim.gpu ? 'GPU' : 'CPU'}`;
   const rubble = new Rubble(scene, terrain);
   let rockPack: Vegetation | null = null;
   try {
@@ -285,6 +292,8 @@ async function main() {
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
     stepFixed: (n: number) => { for (let i = 0; i < n; i++) physicsStep(); },
+    /** As stepFixed, letting the GPU finish (and read back) every step: for tests. */
+    stepFixedAsync: async (n: number) => { for (let i = 0; i < n; i++) { physicsStep(); await grains.gpuIdle(); } },
     materialDrift: () => terrain.totalMaterial() + grains.volume - totalAtStart,
   };
   const game = (window as unknown as { __game: { overrideInput: null | Partial<ExcavatorInput> } }).__game;
@@ -367,6 +376,8 @@ async function main() {
   }
 
   function frame(now: number) {
+    // Tests can hold the game still (nothing simulated or drawn) while they step it themselves.
+    if ((game as unknown as { paused?: boolean }).paused) { last = now; requestAnimationFrame(frame); return; }
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     fpsSmooth += (1 / Math.max(dt, 1e-3) - fpsSmooth) * 0.05;
@@ -421,7 +432,7 @@ async function main() {
     });
     if (input.consume('mute')) audio.toggleMute();
     if (input.consume('help')) hud.toggleHelp();
-    { const g = gearOf(active); hud.update(active, grains.count, fpsSmooth, audio.muted, { gear: g.gear, of: GEAR_SHARE.length, top: active.topSpeed * GEAR_SHARE[g.gear - 1], cruise: g.cruise }); }
+    { const g = gearOf(active); hud.update(active, grains.count, fpsSmooth, audio.muted, { gear: g.gear, of: GEAR_SHARE.length, top: active.topSpeed * GEAR_SHARE[g.gear - 1], cruise: g.cruise }, simLabel); }
 
     renderer.render(scene, camera);
     requestAnimationFrame(frame);

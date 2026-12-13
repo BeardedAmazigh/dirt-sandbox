@@ -3,6 +3,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { Terrain, N, CELL, HALF, wetUniform } from './terrain';
 import { riverAt } from './mapgen';
 import { waterShader } from './watershade';
+import { WaterGpu, GpuWaterSurface } from './gpu/waterGpu';
 
 /**
  * Free water: a shallow-water simulation on a 0.5 m grid over the whole map ("virtual pipes":
@@ -72,6 +73,12 @@ export class WaterSim {
   private pushes: number[] = [];
   /** Steps taken so far. */
   steps = 0;
+  /** The GPU simulation, when running there: these arrays are then its read-back summary at this grid. */
+  gpu: WaterGpu | null = null;
+  readonly gvx = new Float32Array(S * S);
+  readonly gvz = new Float32Array(S * S);
+  /** Water falling into or pouring out of each cell (GPU only; see WaterView's foam). */
+  readonly gfall = new Float32Array(S * S);
 
   constructor(private terrain: Terrain) {
     for (let b = 0; b < S; b++) for (let a = 0; a < S; a++) this.bed[b * S + a] = this.bedOf(a, b);
@@ -133,6 +140,14 @@ export class WaterSim {
     wetUniform.value = this.wetTex;
   }
 
+  /** Run on the GPU from now on (WebGL2 float render targets), starting from the water as it is. */
+  attachGpu(gl: THREE.WebGLRenderer) {
+    this.gpu = new WaterGpu(gl, this.terrain, this);
+    wetUniform.value = this.gpu.wet.texture;
+    // Tiles holding water at the start (the read-back takes a moment to cover the map).
+    for (let i = 0; i < S * S; i++) if (this.depth[i] > MIN_DEPTH) this.tileWater[Math.floor(((i / S) | 0) / TS) * NT + Math.floor((i % S) / TS)] = 1;
+  }
+
   /** Bed height of a cell: the terrain under it, weighted towards its centre. */
   private bedOf(a: number, b: number) {
     const T = this.terrain, cx = 2 * a + 1, cz = 2 * b + 1;
@@ -152,6 +167,7 @@ export class WaterSim {
 
   /** Terrain changed in the vertex rect: new bed heights there, and the water there wakes up. */
   onSurfaceChanged(x0: number, z0: number, x1: number, z1: number) {
+    this.gpu?.onSurfaceChanged(x0, z0, x1, z1);
     const a0 = Math.max(0, Math.floor((x0 - 1) / 2)), a1 = Math.min(S - 1, Math.ceil(x1 / 2));
     const b0 = Math.max(0, Math.floor((z0 - 1) / 2)), b1 = Math.min(S - 1, Math.ceil(z1 / 2));
     for (let b = b0; b <= b1; b++) for (let a = a0; a <= a1; a++) {
@@ -179,6 +195,7 @@ export class WaterSim {
   }
   /** Flow velocity at a cell (m/s). */
   velocity(i: number, out: { x: number; z: number }) {
+    if (this.gpu) { out.x = this.gvx[i]; out.z = this.gvz[i]; return out; }
     const d = Math.max(this.depth[i], 0.02) * WC;
     const a = i % S, b = (i / S) | 0;
     const inL = a > 0 ? this.fxp[i - 1] - this.fxn[i] : 0, inR = a < S - 1 ? this.fxp[i] - this.fxn[i + 1] : 0;
@@ -195,12 +212,14 @@ export class WaterSim {
   push(x: number, z: number, vx: number, vz: number, strength: number) {
     const i = this.cellOf(x, z);
     if (i < 0 || this.depth[i] < 0.03 || this.river[i] > NONE) return;
+    if (this.gpu) { this.gpu.push(x, z, vx, vz, strength); return; }
     this.pushes.push(i, vx, vz, strength);
     this.wake(i % S, (i / S) | 0);
   }
 
   /** Advance by dt (fixed 30 Hz steps, at most `maxSteps` per call). */
   update(dt: number, maxSteps = 2) {
+    if (this.gpu) { this.updateGpu(dt, maxSteps); return; }
     this.acc = Math.min(this.acc + dt, DT * maxSteps);
     while (this.acc >= DT) { this.step(); this.acc -= DT; }
     this.wetTimer += dt;
@@ -208,6 +227,27 @@ export class WaterSim {
     // The wet-ground texture (S² bytes) goes up at most four times a second.
     this.wetUpload -= dt;
     if (this.wetDirty && this.wetUpload <= 0) { this.wetTex.needsUpdate = true; this.wetDirty = false; this.wetUpload = 0.25; }
+  }
+
+  /** GPU: the 30 Hz ticks, then whatever summary rows have come back into this grid's arrays. */
+  private updateGpu(dt: number, maxSteps: number) {
+    const gpu = this.gpu!;
+    this.acc = Math.min(this.acc + dt, DT * maxSteps);
+    while (this.acc >= DT) { gpu.tick(); this.steps++; this.acc -= DT; }
+    gpu.updateWet(dt);
+    for (const r of gpu.takeRows()) {
+      const D = r.data;
+      for (let k = 0; k < r.n * S; k++) {
+        const i = r.b0 * S + k;
+        this.depth[i] = D[k * 4]; this.gvx[i] = D[k * 4 + 1]; this.gvz[i] = D[k * 4 + 2]; this.gfall[i] = D[k * 4 + 3];
+      }
+      // Which tiles in these rows hold water.
+      for (let tb = Math.floor(r.b0 / TS); tb <= Math.floor((r.b0 + r.n - 1) / TS); tb++) for (let ta = 0; ta < NT; ta++) {
+        let any = 0;
+        for (let b = tb * TS; b < tb * TS + TS && !any; b++) for (let a = ta * TS; a < ta * TS + TS; a++) if (this.depth[b * S + a] > MIN_DEPTH) { any = 1; break; }
+        this.tileWater[tb * NT + ta] = any;
+      }
+    }
   }
 
   private step() {
@@ -339,7 +379,7 @@ export class WaterSim {
     for (let i = 0; i < S * S; i++) if (this.river[i] === NONE) v += this.depth[i];
     return v * AREA;
   }
-  isAwake(t: number) { return this.awake[t] === 1; }
+  isAwake(t: number) { return this.gpu ? this.tileWater[t] === 1 : this.awake[t] === 1; }
   get tilesPerSide() { return NT; }
   get tileSize() { return TS; }
 }
@@ -662,8 +702,62 @@ export class WaterView {
     return d;
   }
 
+  private surface: GpuWaterSurface | null = null;
+  private drawList: number[] = [];
+
+  /** GPU water: the surface is drawn from its textures; splashes and foam come from the read-back summary. */
+  private updateGpu(dt: number, focus: THREE.Vector3) {
+    const sim = this.sim, NTs = sim.tilesPerSide;
+    if (!this.surface) this.surface = new GpuWaterSurface(this.scene, sim.gpu!);
+    // Tiles with water, and their neighbours (water spreading in shows before the summary says so).
+    const L = this.drawList;
+    L.length = 0;
+    for (let t = 0; t < NTs * NTs; t++) {
+      const ta = t % NTs, tb = (t / NTs) | 0;
+      if (sim.tileWater[t] || (ta > 0 && sim.tileWater[t - 1]) || (ta < NTs - 1 && sim.tileWater[t + 1]) ||
+        (tb > 0 && sim.tileWater[t - NTs]) || (tb < NTs - 1 && sim.tileWater[t + NTs])) L.push(t);
+    }
+    this.surface.update(L);
+    this.emitAcc += dt;
+    if (this.emitAcc > 0.05) {
+      this.emitAcc = 0;
+      const { bed, depth } = sim, R = 45, tsz = TS * WC;
+      for (let t = 0; t < NTs * NTs; t++) {
+        if (!sim.tileWater[t]) continue;
+        const ta = t % NTs, tb = (t / NTs) | 0;
+        const cx = (ta + 0.5) * tsz - HALF, cz = (tb + 0.5) * tsz - HALF;
+        if (Math.abs(cx - focus.x) > R || Math.abs(cz - focus.z) > R) continue;
+        for (let b = tb * TS; b < tb * TS + TS; b++) for (let a = ta * TS; a < ta * TS + TS; a++) {
+          const i = b * S + a, d = depth[i];
+          if (d <= MIN_DEPTH) continue;
+          const fall = sim.gfall[i], hs = bed[i] + d;
+          const x = (a + 0.5) * WC - HALF, z = (b + 0.5) * WC - HALF;
+          const vx = sim.gvx[i], vz = sim.gvz[i], sp = Math.min(3, Math.hypot(vx, vz));
+          if (fall > 0.003 && Math.random() < Math.min(0.9, fall * 60)) {
+            const up = 1.4 + Math.min(2.5, fall * 70);
+            this.splash.emit(x, hs + 0.05, z, vx * 0.35, up, vz * 0.35, 3 + Math.floor(Math.min(4, fall * 80)), 1.0, 0.06);
+            if (Math.random() < 0.03) this.splash.ring(x, hs, z, 0.3 + Math.min(0.4, fall * 8));
+          }
+          if (sp > 2.5 && Math.random() < 0.04) this.splash.emit(x, hs + 0.03, z, vx * 0.5, 0.8, vz * 0.5, 1, 0.5, 0.035);
+          if (d > 0.03 && fall > 0.002 && Math.random() < Math.min(0.6, fall * 40)) this.flecks.add(x, z, true);
+        }
+      }
+    }
+    // Still water: now and then a faint ring.
+    this.calmAcc += dt;
+    if (this.calmAcc > 0.15 && L.length) {
+      this.calmAcc = 0;
+      const t = L[Math.floor(Math.random() * L.length)];
+      const a = (t % NTs) * TS + Math.floor(Math.random() * TS), b = Math.floor(t / NTs) * TS + Math.floor(Math.random() * TS), i = b * S + a;
+      if (sim.depth[i] > 0.08 && Math.hypot(sim.gvx[i], sim.gvz[i]) < 0.1) {
+        this.splash.ring((a + 0.5) * WC - HALF, sim.bed[i] + sim.depth[i] + 0.01, (b + 0.5) * WC - HALF, 0.25 + Math.random() * 0.35, 0.35);
+      }
+    }
+  }
+
   private lastSteps = -1;
   update(dt: number, focus: THREE.Vector3) {
+    if (this.sim.gpu) { this.updateGpu(dt, focus); return; }
     const sim = this.sim, NTs = sim.tilesPerSide;
     const stepped = sim.steps !== this.lastSteps;
     this.lastSteps = sim.steps;
@@ -776,8 +870,10 @@ export class Water {
   private vel = new THREE.Vector3();
   private sprayAcc = 0;
   private bq = new THREE.Quaternion();
-  constructor(scene: THREE.Scene, private terrain: Terrain) {
+  constructor(scene: THREE.Scene, private terrain: Terrain, gl?: THREE.WebGLRenderer) {
     this.sim = new WaterSim(terrain);
+    // On the GPU when it can render into float textures (WebGL2 with EXT_color_buffer_float).
+    if (gl && gl.extensions.has('EXT_color_buffer_float')) this.sim.attachGpu(gl);
     this.splash = new Splashes(scene, (x, z) => terrain.inBounds(x, z, 0) ? terrain.heightAt(x, z) : -1e9);
     this.flecks = new Dashes(scene, this.sim);
     this.view = new WaterView(scene, this.sim, this.splash, this.flecks);

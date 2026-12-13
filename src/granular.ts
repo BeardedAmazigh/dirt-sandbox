@@ -3,6 +3,7 @@ import { Terrain } from './terrain';
 import { Clods } from './dirt';
 import { rockGeometry } from './scenery';
 import { rng } from './noise';
+import { GpuGrains, REC, OP, OP_ADD, OP_MOVE, OP_SETV, Snapshot } from './gpu/grainsGpu';
 
 /**
  * Soil as grains: a position-based dynamics (PBD) granular simulation for all moving earth.
@@ -17,16 +18,16 @@ import { rng } from './noise';
  * the volume of the grains it made.
  */
 
-export const GRAIN_R = 0.08; // grain radius (m)
+export let GRAIN_R = 0.08; // grain radius (m)
 /** Bulk soil volume one grain stands for: its share of a packed bed. */
-export const GRAIN_VOL = (2 * GRAIN_R) ** 3;
+export let GRAIN_VOL = (2 * GRAIN_R) ** 3;
 
-const MAX = 3400;
+let MAX = 3400;
 const MU_S = 0.85; // static friction, soil on soil / steel (~40°)
 const MU_K = 0.55; // kinetic friction
 const MU_GROUND = 0.9;
-const SUBSTEPS = 2;
-const ITERS = 4;
+let SUBSTEPS = 2;
+let ITERS = 4;
 const V_MAX = 6;
 const V_FRESH = 2;
 /**
@@ -39,12 +40,35 @@ const DV_MAX = 0.5;
 const SPILL_SLIDE = 0.5; // newly made grains may not be launched by overlap corrections
 const PLATE = 0.06; // side plate thickness (m)
 const GY = -9.81;
-const HASH = 1 << 14;
+const HASH = 1 << 16;
 /** Contact pairs are gathered once per substep out to this much beyond touching, then solved every iteration. */
 const PAIR_MARGIN = 0.03;
 /** Spatial hash cell: one cell's neighbours hold every grain within the pair search distance. */
-const CELL_S = 2 * GRAIN_R + PAIR_MARGIN;
-const MAX_PAIRS = MAX * 10;
+let CELL_S = 2 * GRAIN_R + PAIR_MARGIN;
+let MAX_PAIRS = MAX * 10;
+
+/**
+ * On the GPU: ten times the grains, so a big bucket's whole load stays loose earth. Same grain size
+ * and solver passes as on the CPU: finer grains (0.06 m tried) spilled far more out of a digging
+ * bucket and cost twice the passes.
+ */
+const GPU_GRAIN_R = 0.08, GPU_MAX = 32768, GPU_SUBSTEPS = 2, GPU_ITERS = 4;
+/** Over-relaxation of the GPU's averaged (Jacobi) grain contacts. */
+let GPU_OMEGA = 1.5;
+
+/** Choose the soil's grain size and budget for the solver in use. Call before any grains or buckets exist. */
+export function configureGrains(gpu: boolean) {
+  GRAIN_R = gpu ? GPU_GRAIN_R : 0.08;
+  GRAIN_VOL = (2 * GRAIN_R) ** 3;
+  MAX = gpu ? GPU_MAX : 3400;
+  SUBSTEPS = gpu ? GPU_SUBSTEPS : 2;
+  ITERS = gpu ? GPU_ITERS : 4;
+  // Debug: ?grain=radius,substeps,iterations[,omega] overrides the GPU solver's settings.
+  const o = gpu ? new URLSearchParams(location.search).get('grain')?.split(',').map(Number) : undefined;
+  if (o && o.length >= 3 && o.every((v) => v > 0)) { GRAIN_R = o[0]; GRAIN_VOL = (2 * GRAIN_R) ** 3; SUBSTEPS = o[1] | 0; ITERS = o[2] | 0; if (o[3]) GPU_OMEGA = o[3]; }
+  CELL_S = 2 * GRAIN_R + PAIR_MARGIN;
+  MAX_PAIRS = MAX * 10;
+}
 /** The own cell, then the 13 neighbour cells whose offset is lexicographically positive. */
 const HALF_NB = (() => {
   const o = [0, 0, 0];
@@ -699,7 +723,23 @@ export class GranularSim {
    */
   onNativeCut: ((x: number, y: number, z: number, vol: number, spread: number) => void) | null = null;
 
-  constructor(scene: THREE.Scene, private terrain: Terrain, private clods: Clods) {
+  /** The GPU solver, when there is one (see gpu/grainsGpu.ts); null runs the solver below on the CPU. */
+  private gpu: GpuGrains | null = null;
+  /** Edits to the grain list not yet sent to the GPU (OP floats each), and those sent but not yet seen in a read-back. */
+  private ops: number[] = [];
+  private sent: { seq: number; ops: Float32Array }[] = [];
+  private shapesDirty = true;
+  private stepData = new Float32Array(1 << 14);
+  /** Did the last step bring fresh positions from the GPU (so resting grains can be judged)? */
+  private fresh = true;
+
+  constructor(scene: THREE.Scene, private terrain: Terrain, private clods: Clods, device: GPUDevice | null = null) {
+    if (device) {
+      this.gpu = new GpuGrains(device, terrain, {
+        max: MAX, R: GRAIN_R, cellS: CELL_S, gy: GY, muS: MU_S, muK: MU_K, muG: MU_GROUND, omega: GPU_OMEGA,
+        vMax: V_MAX, vFresh: V_FRESH, dvMax: DV_MAX, damp: 0.998, plate: PLATE, underFloor: UNDER_FLOOR, iters: ITERS,
+      });
+    }
     this.mesh = new THREE.InstancedMesh(rockGeometry(41, 1, 0),
       new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1, flatShading: true }), MAX);
     this.mesh.count = 0;
@@ -710,6 +750,14 @@ export class GranularSim {
   }
 
   get count() { return this.n; }
+  /** Where the grains are solved. */
+  get backend() { return this.gpu ? 'gpu' : 'cpu'; }
+  /** Grain budget. */
+  get capacity() { return MAX; }
+  /** Most grains in play at once (at most the budget; tests on a software GPU lower it). */
+  limit = MAX;
+  /** Tests: wait until the GPU has caught up and its read-backs are in. */
+  async gpuIdle() { if (this.gpu) await this.gpu.idle(); }
   /** Grain positions and velocities (xyz per grain, the first `count` live): read only, for effects. */
   get positions(): Readonly<Float32Array> { return this.x; }
   get velocities(): Readonly<Float32Array> { return this.v; }
@@ -720,6 +768,7 @@ export class GranularSim {
   attachBucket(obj: THREE.Object3D, opts: { open?: boolean } = {}): Bucket {
     const b = new Bucket(obj, this.buckets.length + 1, this, !!opts.open);
     this.buckets.push(b);
+    this.shapesDirty = true;
     return b;
   }
 
@@ -729,7 +778,7 @@ export class GranularSim {
    * adding nothing, when the grains are near their budget (diggers need them more).
    */
   spill(x: number, y: number, z: number, vx: number, vy: number, vz: number): boolean {
-    if (this.n >= MAX - 400) return false;
+    if (this.n >= this.limit - 400) return false;
     this.add(x, y, z, vx, vy, vz);
     return true;
   }
@@ -753,6 +802,7 @@ export class GranularSim {
     this.rot[i * 4] = qq.x; this.rot[i * 4 + 1] = qq.y; this.rot[i * 4 + 2] = qq.z; this.rot[i * 4 + 3] = qq.w;
     this.size[i] = GRAIN_R * (1.2 + this.r() * 0.5);
     this.tint[i] = Math.floor(this.r() * TINTS.length);
+    if (this.gpu) this.ops.push(OP_ADD, i, 0, 0, x, y, z, 0, vx, vy, vz, 0);
     return i;
   }
 
@@ -829,10 +879,10 @@ export class GranularSim {
           continue;
         }
         const need = Math.ceil((this.carry + depth * cellA) / GRAIN_VOL) + 1;
-        if (this.n + need > MAX && !full) {
+        if (this.n + need > this.limit && !full) {
           // A good batch at once: picking them means sorting every grain.
           this.bakeOldest(need + 150); this.buildGrid();
-          full = this.n + need > MAX;
+          full = this.n + need > this.limit;
         }
         if (full) {
           // No grains to spare: the earth heaves aside as ground, just clear of the bucket.
@@ -992,7 +1042,7 @@ export class GranularSim {
       if (taken.some((t) => Math.abs(t.x - c.y) < sp && Math.abs(t.y - c.z) < sp)) continue;
       taken.push(new THREE.Vector2(c.y, c.z));
       for (let x = S.cx - S.halfW + GRAIN_R; x <= S.cx + S.halfW - GRAIN_R + 1e-6; x += sp) {
-        if (this.n >= MAX || added + GRAIN_VOL > volume + 1e-9) return;
+        if (this.n >= this.limit || added + GRAIN_VOL > volume + 1e-9) return;
         const p = this.t1.set(x, c.y, c.z).applyMatrix4(B.matrixWorld);
         const i = this.add(p.x, p.y, p.z, 0, 0, 0);
         this.inB[i] = bk.id;
@@ -1009,7 +1059,16 @@ export class GranularSim {
       bk.m1.decompose(bk.pos1, bk.q1, this.t1);
     }
     const movers = [...this.buckets, ...this.beds];
-    if (this.n > 0) {
+    if (this.gpu?.lost) {
+      // The GPU went away: carry on from the last positions read back, solved here (fewer grains in play).
+      console.warn('GPU lost: soil grains now solved on the CPU');
+      this.gpu = null; this.ops.length = 0; this.sent.length = 0; this.fresh = true;
+      this.limit = Math.min(this.limit, 6000);
+    }
+    if (this.gpu) {
+      this.gpuStep(dt);
+      if (this.n > 0) this.settle(dt); else for (const bk of this.buckets) bk.load = 0;
+    } else if (this.n > 0) {
       const h = dt / SUBSTEPS;
       for (const bk of movers) bk.mkPrev.copy(bk.m0);
       for (let s = 1; s <= SUBSTEPS; s++) {
@@ -1030,12 +1089,117 @@ export class GranularSim {
     for (const bk of movers) { bk.m0.copy(bk.m1); bk.pos0.copy(bk.pos1); bk.q0.copy(bk.q1); }
   }
 
+  // ---------------------------------------------------------------- GPU
+
+  /** Pack the buckets' shapes for the GPU: per bucket its distance field, masks and outline. */
+  private packShapes() {
+    const parts: number[] = [];
+    this.shapeOff = this.buckets.map((bk) => {
+      const S = bk.shape;
+      if (!S.ok) return [0, 0];
+      const fieldOff = parts.length;
+      for (let c = 0; c < S.dist.length; c++) parts.push(S.dist[c]);
+      for (let c = 0; c < S.dist.length; c++) parts.push((S.cavity[c] ? 1 : 0) + (S.hullMask[c] ? 2 : 0));
+      const hullOff = parts.length;
+      for (const h of S.hull) parts.push(h.x, h.y);
+      return [fieldOff, hullOff];
+    });
+    this.gpu!.setShapes(new Float32Array(parts));
+    this.shapesDirty = false;
+  }
+  private shapeOff: number[][] = [];
+
+  /** Write a pose record (mk, mkPrev, inv, centre and radius) at o. */
+  private writePose(D: Float32Array, o: number, mk: THREE.Matrix4, mkPrev: THREE.Matrix4, inv: THREE.Matrix4, centre: THREE.Vector3, radius: number) {
+    D.set(mk.elements, o); D.set(mkPrev.elements, o + 16); D.set(inv.elements, o + 32);
+    D[o + 48] = centre.x; D[o + 49] = centre.y; D[o + 50] = centre.z; D[o + 51] = radius;
+  }
+
+  /** Send this step to the GPU: the edits, the solids' poses per substep, the bed heaps; take in any read-back. */
+  private gpuStep(dt: number) {
+    const gpu = this.gpu!;
+    const snap = gpu.takeSnapshot();
+    this.fresh = !!snap;
+    if (snap) this.applySnapshot(snap);
+    if (this.shapesDirty) this.packShapes();
+    const bks = this.buckets.filter((b) => b.ok), beds = this.beds, SUB = SUBSTEPS;
+    const nB = bks.length, nBed = beds.length;
+    const bkOff = 0, bedOff = SUB * nB * REC, bedHOff = bedOff + SUB * nBed * REC;
+    let heapLen = 0;
+    for (const bed of beds) heapLen += bed.h.length;
+    const opsOff = bedHOff + heapLen, nOps = this.ops.length / OP, len = opsOff + this.ops.length;
+    if (this.stepData.length < len) this.stepData = new Float32Array(len * 2);
+    const D = this.stepData;
+    const movers: (Bucket | Bed)[] = [...bks, ...beds];
+    for (const m of movers) m.mkPrev.copy(m.m0);
+    for (let s = 1; s <= SUB; s++) {
+      const f = s / SUB;
+      movers.forEach((m, k) => {
+        this.pk.lerpVectors(m.pos0, m.pos1, f);
+        this.qk.slerpQuaternions(m.q0, m.q1, f);
+        m.mk.compose(this.pk, this.qk, this.one);
+        m.inv.copy(m.mk).invert();
+        m.centre.copy(m.localCentre).applyMatrix4(m.mk);
+        const isBed = k >= nB;
+        const o = isBed ? bedOff + ((s - 1) * nBed + (k - nB)) * REC : bkOff + ((s - 1) * nB + k) * REC;
+        this.writePose(D, o, m.mk, m.mkPrev, m.inv, m.centre, m.radius);
+        if (!isBed) {
+          const S = (m as Bucket).shape, off = this.shapeOff[(m as Bucket).id - 1];
+          D[o + 52] = S.cx; D[o + 53] = S.halfW; D[o + 54] = S.gy0; D[o + 55] = S.gz0;
+          D[o + 56] = S.res; D[o + 57] = S.gw; D[o + 58] = S.gh; D[o + 59] = S.open ? 1 : 0;
+          D[o + 60] = S.y0; D[o + 61] = S.y1; D[o + 62] = S.z0; D[o + 63] = S.z1;
+          D[o + 64] = off[0]; D[o + 65] = off[1]; D[o + 66] = S.hull.length; D[o + 67] = S.mouthEdge;
+        } else {
+          const b = m as Bed, sp = b.spec;
+          D[o + 52] = sp.halfW; D[o + 53] = sp.zTail; D[o + 54] = sp.zRamp; D[o + 55] = sp.zFront;
+          D[o + 56] = sp.floorY; D[o + 57] = sp.lipY; D[o + 58] = sp.bottomY; D[o + 59] = sp.wallTop;
+          D[o + 60] = sp.frontTop; D[o + 61] = sp.wall; D[o + 62] = b.cx; D[o + 63] = b.cz;
+          D[o + 64] = 0; D[o + 65] = b.nx; D[o + 66] = b.nz; D[o + 67] = 0;
+        }
+        m.mkPrev.copy(m.mk);
+      });
+    }
+    let ho = 0;
+    beds.forEach((bed, k) => {
+      D.set(bed.h, bedHOff + ho);
+      for (let s = 0; s < SUB; s++) D[bedOff + (s * nBed + k) * REC + 64] = ho;
+      ho += bed.h.length;
+    });
+    for (let k = 0; k < this.ops.length; k++) D[opsOff + k] = this.ops[k];
+    const seq = gpu.step({ n: this.n, h: dt / SUB, substeps: SUB, nB, nBed, nOps, data: D, len, bkOff, bedOff, bedHOff, opsOff });
+    if (seq >= 0) {
+      if (this.ops.length) this.sent.push({ seq, ops: new Float32Array(this.ops) });
+      this.ops.length = 0;
+    }
+  }
+
+  /** Positions and velocities from the GPU, then the edits made since that step, replayed on them. */
+  private applySnapshot(s: Snapshot) {
+    const { x, v } = this;
+    for (let i = 0; i < s.n; i++) {
+      const I = i * 3, J = i * 4;
+      x[I] = s.x[J]; x[I + 1] = s.x[J + 1]; x[I + 2] = s.x[J + 2];
+      v[I] = s.v[J]; v[I + 1] = s.v[J + 1]; v[I + 2] = s.v[J + 2];
+    }
+    while (this.sent.length && this.sent[0].seq <= s.seq) this.sent.shift();
+    const replay = (o: ArrayLike<number>) => {
+      for (let k = 0; k < o.length; k += OP) {
+        const t = o[k], i = o[k + 1] * 3, j = o[k + 2] * 3;
+        if (t === OP_ADD) { x[i] = o[k + 4]; x[i + 1] = o[k + 5]; x[i + 2] = o[k + 6]; v[i] = o[k + 8]; v[i + 1] = o[k + 9]; v[i + 2] = o[k + 10]; }
+        else if (t === OP_MOVE) { for (let c = 0; c < 3; c++) { x[i + c] = x[j + c]; v[i + c] = v[j + c]; } }
+        else if (t === OP_SETV) { v[i] = o[k + 8]; v[i + 1] = o[k + 9]; v[i + 2] = o[k + 10]; }
+      }
+    };
+    for (const b of this.sent) replay(b.ops);
+    replay(this.ops);
+  }
+
   /** Earth over a bed's lip or walls leaves it as grains, moving with the body plus a slide outwards. */
   private pourBed(bed: Bed, dt: number) {
     const pos = this.t1, dir = this.t2, prev = this.t3;
     let budget = 24; // grains per step at most
     for (let k = 0; k < bed.pour.length && budget > 0; k++) {
-      while (bed.pour[k] >= GRAIN_VOL && budget > 0 && this.n < MAX) {
+      while (bed.pour[k] >= GRAIN_VOL && budget > 0 && this.n < this.limit) {
         bed.outlet(k, this.r(), pos, dir);
         pos.y += this.r() * 0.08;
         prev.copy(pos).applyMatrix4(bed.m0);
@@ -1340,6 +1504,9 @@ export class GranularSim {
         if (ax < S.halfW + PLATE + 0.3 && loc.y > S.y0 - 0.3 && loc.y < S.y1 + 0.3 && loc.z > S.z0 - 0.3 && loc.z < S.z1 + 0.3) near = true;
       }
       if (was && !this.inB[i]) this.leaveBucket(i, this.buckets[was - 1]);
+      // Positions not refreshed by the GPU this step, or a grain the GPU has not moved yet (its
+      // spawn point, maybe in the ground beside a bucket): nothing can be judged at rest.
+      if (!this.fresh || (this.gpu && this.age[i] < 0.1)) continue;
       if (!this.inB[i] && this.beds.length && this.intoBed(i, dt)) continue;
       const vx = this.v[I], vy = this.v[I + 1], vz = this.v[I + 2];
       const speed = Math.hypot(vx, vy, vz);
@@ -1369,6 +1536,7 @@ export class GranularSim {
     const h = Math.hypot(this.v[I], this.v[I + 2]);
     if (h > SPILL_SLIDE) { this.v[I] *= SPILL_SLIDE / h; this.v[I + 2] *= SPILL_SLIDE / h; }
     if (this.v[I + 1] > 0) this.v[I + 1] = 0;
+    if (this.gpu) this.ops.push(OP_SETV, i, 0, 0, 0, 0, 0, 0, this.v[I], this.v[I + 1], this.v[I + 2], 0);
   }
 
   /** A grain at rest on a bed's heap (moving with the body) joins the heap. Returns true if it did. */
@@ -1409,6 +1577,7 @@ export class GranularSim {
   private removeAt(i: number) {
     const last = --this.n;
     if (i === last) return;
+    if (this.gpu) this.ops.push(OP_MOVE, i, last, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     for (let c = 0; c < 3; c++) {
       this.x[i * 3 + c] = this.x[last * 3 + c]; this.p[i * 3 + c] = this.p[last * 3 + c]; this.v[i * 3 + c] = this.v[last * 3 + c];
       this.cell[i * 3 + c] = this.cell[last * 3 + c];
@@ -1418,28 +1587,37 @@ export class GranularSim {
     this.size[i] = this.size[last]; this.tint[i] = this.tint[last];
   }
 
+  private sq = new THREE.Quaternion(); private sdq = new THREE.Quaternion(); private sax = new THREE.Vector3();
   /** Draw the grains: lumps of soil that tumble as they move. */
   sync(dt: number) {
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), dq = new THREE.Quaternion();
-    const pos = new THREE.Vector3(), sc = new THREE.Vector3(), ax = new THREE.Vector3();
+    const q = this.sq, dq = this.sdq, ax = this.sax;
+    const te = this.mesh.instanceMatrix.array as Float32Array, R = this.rot;
     let colours = false;
     for (let i = 0; i < this.n; i++) {
-      const I = i * 3;
-      q.set(this.rot[i * 4], this.rot[i * 4 + 1], this.rot[i * 4 + 2], this.rot[i * 4 + 3]);
+      const I = i * 3, Q = i * 4;
       const vx = this.v[I], vz = this.v[I + 2];
       const sp = Math.hypot(vx, vz);
       if (sp > 0.05 && !this.inB[i]) {
+        q.set(R[Q], R[Q + 1], R[Q + 2], R[Q + 3]);
         ax.set(vz, 0, -vx).divideScalar(sp);
         dq.setFromAxisAngle(ax, (sp * dt) / GRAIN_R * 0.6);
         q.premultiply(dq).normalize();
-        this.rot[i * 4] = q.x; this.rot[i * 4 + 1] = q.y; this.rot[i * 4 + 2] = q.z; this.rot[i * 4 + 3] = q.w;
+        R[Q] = q.x; R[Q + 1] = q.y; R[Q + 2] = q.z; R[Q + 3] = q.w;
       }
-      pos.set(this.x[I], this.x[I + 1], this.x[I + 2]);
-      const s = this.size[i];
-      this.mesh.setMatrixAt(i, m.compose(pos, q, sc.set(s, s * 0.8, s)));
+      // The instance matrix: rotation, a flattened lump's scale, position (as Matrix4.compose).
+      const x = R[Q], y = R[Q + 1], z = R[Q + 2], w = R[Q + 3];
+      const x2 = x + x, y2 = y + y, z2 = z + z;
+      const xx = x * x2, xy = x * y2, xz = x * z2, yy = y * y2, yz = y * z2, zz = z * z2, wx = w * x2, wy = w * y2, wz = w * z2;
+      const s = this.size[i], sy = s * 0.8, o = i * 16;
+      te[o] = (1 - (yy + zz)) * s; te[o + 1] = (xy + wz) * s; te[o + 2] = (xz - wy) * s; te[o + 3] = 0;
+      te[o + 4] = (xy - wz) * sy; te[o + 5] = (1 - (xx + zz)) * sy; te[o + 6] = (yz + wx) * sy; te[o + 7] = 0;
+      te[o + 8] = (xz + wy) * s; te[o + 9] = (yz - wx) * s; te[o + 10] = (1 - (xx + yy)) * s; te[o + 11] = 0;
+      te[o + 12] = this.x[I]; te[o + 13] = this.x[I + 1]; te[o + 14] = this.x[I + 2]; te[o + 15] = 1;
       if (this.shownTint[i] !== this.tint[i]) { this.mesh.setColorAt(i, TINTS[this.tint[i]]); this.shownTint[i] = this.tint[i]; colours = true; }
     }
     this.mesh.count = this.n;
+    this.mesh.instanceMatrix.clearUpdateRanges();
+    this.mesh.instanceMatrix.addUpdateRange(0, Math.max(16, this.n * 16));
     this.mesh.instanceMatrix.needsUpdate = true;
     for (const bed of this.beds) bed.sync();
     if (colours && this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;

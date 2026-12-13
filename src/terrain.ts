@@ -113,6 +113,8 @@ export class Terrain {
   /** Called after the visual surface changes (grass/clods reseat). */
   onSurfaceChanged: ((x0: number, z0: number, x1: number, z1: number) => void) | null = null;
   private sx0 = V; private sz0 = V; private sx1 = -1; private sz1 = -1;
+  /** Vertices changed since the GPU's copy of the heights was last refreshed (see takeGpuRect). */
+  private gx0 = V; private gz0 = V; private gx1 = -1; private gz1 = -1;
 
   constructor(private world: RAPIER.World) {
     // The smooth large-scale land is sampled every metre and interpolated; the fine detail,
@@ -214,6 +216,17 @@ export class Terrain {
     return took * CELL * CELL;
   }
 
+  /**
+   * The vertex rectangle [x0, z0, x1, z1] changed since the last call, or null: for simulations on
+   * the GPU that keep their own copy of the heights. Clears it.
+   */
+  takeGpuRect(): [number, number, number, number] | null {
+    if (this.gx1 < 0) return null;
+    const r: [number, number, number, number] = [this.gx0, this.gz0, this.gx1, this.gz1];
+    this.gx0 = V; this.gz0 = V; this.gx1 = -1; this.gz1 = -1;
+    return r;
+  }
+
   /** Bilinear surface height at world (x, z). */
   heightAt(x: number, z: number): number {
     const gx = THREE.MathUtils.clamp(this.toGrid(x), 0, N - 1e-4);
@@ -241,6 +254,8 @@ export class Terrain {
     if (iz < this.rz0) this.rz0 = iz; if (iz > this.rz1) this.rz1 = iz;
     if (ix < this.sx0) this.sx0 = ix; if (ix > this.sx1) this.sx1 = ix;
     if (iz < this.sz0) this.sz0 = iz; if (iz > this.sz1) this.sz1 = iz;
+    if (ix < this.gx0) this.gx0 = ix; if (ix > this.gx1) this.gx1 = ix;
+    if (iz < this.gz0) this.gz0 = iz; if (iz > this.gz1) this.gz1 = iz;
     this.meshDirty = true;
     this.colliderDirty = true;
     // The render chunk's own edit rectangle, so a dig redraws only the rows it changed.

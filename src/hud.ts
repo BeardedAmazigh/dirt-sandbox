@@ -142,7 +142,7 @@ export class Hud {
 
   toggleHelp() { this.help.classList.toggle('hidden'); }
 
-  update(ex: HudMachine, particles: number, fps: number, muted: boolean, gear?: { gear: number; of: number; top: number; cruise: boolean }) {
+  update(ex: HudMachine, particles: number, fps: number, muted: boolean, gear?: { gear: number; of: number; top: number; cruise: boolean }, sim = '') {
     if (this.shown !== ex.name + ex.travelLabel + (ex.loadLabel ?? '')) {
       this.shown = ex.name + ex.travelLabel + (ex.loadLabel ?? '');
       this.title.innerHTML = `${ex.name} <span class="model">${ex.model}</span>${ex.special ? ' <span class="special">SPECIAL</span>' : ''}`;
@@ -165,6 +165,6 @@ export class Hud {
       this.gear.textContent = `${gear.gear}`;
       this.gearText.innerHTML = `/ ${gear.of} · up to ${(gear.top * 3.6).toFixed(gear.top * 3.6 < 10 ? 1 : 0)} km/h${gear.cruise ? ' · <span class="cruise">CRUISE</span>' : ''}`;
     }
-    this.stats.textContent = `${fps.toFixed(0)} fps · ${particles} soil grains${muted ? ' · muted' : ''}`;
+    this.stats.textContent = `${fps.toFixed(0)} fps · ${particles} soil grains${sim ? ` · ${sim}` : ''}${muted ? ' · muted' : ''}`;
   }
 }
