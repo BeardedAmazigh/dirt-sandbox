@@ -3,7 +3,16 @@ import { Terrain } from './terrain';
 import { Clods } from './dirt';
 import { rockGeometry } from './scenery';
 import { rng } from './noise';
-import { GpuGrains, REC, OP, OP_ADD, OP_MOVE, OP_SETV, OP_SPILL, MAX_SUB, Snapshot } from './gpu/grainsGpu';
+import { GpuGrains } from './gpu/grainsGpu';
+import { REC, OP, OP_ADD, OP_MOVE, OP_SETV, OP_SPILL, MAX_SUB, Snapshot, GrainBackend } from './sim/grainLayout';
+import { WorkerGrains, workersAvailable, grainThreads } from './sim/grainsWorker';
+
+/**
+ * Where the grains are solved: 'cpu' on worker threads (every core the game's own thread and the
+ * browser can spare), 'gpu' with WebGPU compute, 'main' on the game's own thread (the fallback
+ * when neither is there, with fewer grains).
+ */
+export type GrainSolver = 'cpu' | 'gpu' | 'main';
 
 /**
  * Soil as grains: a position-based dynamics (PBD) granular simulation for all moving earth.
@@ -25,6 +34,8 @@ export let GRAIN_VOL = (2 * GRAIN_R) ** 3;
 /** Grain arrays (the GPU's budget); the CPU solver keeps to CPU_LIMIT of them. */
 const MAX = 32768;
 const CPU_LIMIT = 3400;
+/** Grains each worker thread takes on (the budget on threads; at most MAX). */
+const PER_THREAD = 3000;
 const MU_S = 0.85; // static friction, soil on soil / steel (~40°)
 const MU_K = 0.55; // kinetic friction
 const MU_GROUND = 0.9;
@@ -747,8 +758,12 @@ export class GranularSim {
    */
   onNativeCut: ((x: number, y: number, z: number, vol: number, spread: number) => void) | null = null;
 
-  /** The GPU solver, when there is one (see gpu/grainsGpu.ts); null runs the solver below on the CPU. */
-  private gpu: GpuGrains | null = null;
+  /**
+   * The solver when it runs apart from the game's thread (worker threads, sim/grainsWorker.ts, or
+   * the GPU, gpu/grainsGpu.ts); null runs the solver below on the game's own thread.
+   */
+  private gpu: GrainBackend | null = null;
+  private solver: GrainSolver = 'main';
   /** Edits to the grain list not yet sent to the GPU (OP floats each), and those sent but not yet seen in a read-back. */
   private ops: number[] = [];
   private sent: { seq: number; ops: Float32Array }[] = [];
@@ -766,10 +781,10 @@ export class GranularSim {
   /** GPU: steps sent since the step the positions in hand come from. */
   private lag = 0;
 
-  constructor(scene: THREE.Scene, private terrain: Terrain, private clods: Clods, device: GPUDevice | null = null, useGpu = true) {
+  constructor(scene: THREE.Scene, private terrain: Terrain, private clods: Clods, device: GPUDevice | null = null, solver: GrainSolver = 'cpu') {
     this.device = device;
-    if (device && useGpu) this.gpu = this.makeGpu(device);
-    this.limit = this.gpu ? MAX : CPU_LIMIT;
+    this.start(this.pick(solver));
+    this.limit = this.capacity;
     this.mesh = new THREE.InstancedMesh(rockGeometry(41, 1, 0),
       new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1, flatShading: true }), MAX);
     this.mesh.count = 0;
@@ -781,27 +796,52 @@ export class GranularSim {
 
   get count() { return this.n; }
   /** Where the grains are solved. */
-  get backend() { return this.gpu ? 'gpu' : 'cpu'; }
+  get backend(): GrainSolver { return this.solver; }
   /** Can the solver run on the GPU (WebGPU)? */
   get gpuAvailable() { return !!this.device; }
+  /** Can it run on worker threads, and on how many? */
+  get threadsAvailable() { return workersAvailable() ? grainThreads() : 0; }
+  /** Threads the last step was shared among (worker threads only). */
+  get threadsUsed() { return this.gpu instanceof WorkerGrains ? this.gpu.threadsUsed : 0; }
+  /** Worker threads' timing of their last step (ms), for tests and the profiler. */
+  get threadStats() { return this.gpu instanceof WorkerGrains ? this.gpu.stats : null; }
   /** Grain budget of the solver in use. */
-  get capacity() { return this.gpu ? MAX : CPU_LIMIT; }
+  get capacity() {
+    if (this.solver === 'gpu') return MAX;
+    if (this.solver === 'cpu' && this.gpu instanceof WorkerGrains) return Math.min(MAX, Math.max(CPU_LIMIT, PER_THREAD * this.gpu.threads));
+    return CPU_LIMIT;
+  }
   /** Most grains in play at once (at most the budget; tests on a software GPU lower it). */
   limit = MAX;
 
-  private makeGpu(device: GPUDevice) {
-    return new GpuGrains(device, this.terrain, {
+  private solverParams() {
+    return {
       max: MAX, R: GRAIN_R, cellS: CELL_S, gy: GY, muS: MU_S, muK: MU_K, muG: MU_GROUND, omega: GPU_OMEGA,
       vMax: V_MAX, vFresh: V_FRESH, dvMax: DV_MAX, damp: 0.998, plate: PLATE, underFloor: UNDER_FLOOR, iters: ITERS,
-    });
+    };
+  }
+  /** The solver asked for if this browser has it, else the next best. */
+  private pick(want: GrainSolver): GrainSolver {
+    if (want === 'gpu' && this.device) return 'gpu';
+    if (want !== 'main' && workersAvailable()) return 'cpu';
+    if (want !== 'main' && this.device) return 'gpu';
+    return 'main';
+  }
+  private start(s: GrainSolver) {
+    this.solver = s;
+    if (s === 'gpu') this.gpu = new GpuGrains(this.device!, this.terrain, this.solverParams());
+    else if (s === 'cpu') this.gpu = new WorkerGrains(this.terrain, this.solverParams());
+    else this.gpu = null;
   }
 
   /**
-   * Solve on the GPU or the CPU from now on, carrying on from the grains as they are. Going to the
-   * CPU, which takes fewer grains, the longest-resting ones outside the buckets merge into the ground.
+   * Solve on worker threads, the GPU or the game's thread from now on, carrying on from the grains as
+   * they are. Going to a solver that takes fewer grains, the longest-resting ones outside the
+   * buckets merge into the ground.
    */
-  setBackend(gpu: boolean) {
-    if (gpu === !!this.gpu || (gpu && !this.device)) return;
+  setBackend(want: GrainSolver) {
+    const to = this.pick(want);
+    if (to === this.solver) return;
     if (this.gpu) {
       const snap = this.gpu.takeSnapshot();
       if (snap) this.applySnapshot(snap);
@@ -809,14 +849,14 @@ export class GranularSim {
       this.gpu = null;
       this.ops.length = 0; this.sent.length = 0; this.poses.length = 0; this.owed = 0; this.lag = 0;
       this.fresh = true;
-      this.limit = CPU_LIMIT;
-      if (this.n > this.limit) { this.bakeOldest(this.n - this.limit); this.buildGrid(); }
       for (const bk of this.buckets) bk.catchUp.identity();
-    } else {
-      this.gpu = this.makeGpu(this.device!);
+    }
+    this.start(to);
+    this.limit = this.capacity;
+    if (this.n > this.limit) { this.bakeOldest(this.n - this.limit); this.buildGrid(); }
+    if (this.gpu) {
       this.shapesDirty = true;
-      this.limit = MAX;
-      // Every grain goes up as it is.
+      // Every grain goes over as it is.
       const { x, v } = this;
       for (let i = 0; i < this.n; i++) {
         const I = i * 3;
@@ -1136,9 +1176,11 @@ export class GranularSim {
     }
     const movers = [...this.buckets, ...this.beds];
     if (this.gpu?.lost) {
-      // The GPU went away: carry on from the last positions read back, solved here.
-      console.warn('GPU lost: soil grains now solved on the CPU');
-      this.gpu = null; this.device = null; this.ops.length = 0; this.sent.length = 0; this.poses.length = 0; this.owed = 0; this.lag = 0; this.fresh = true;
+      // The GPU or the threads went away: carry on from the last positions read back, solved here.
+      console.warn(`${this.solver} solver lost: soil grains now solved on the game's thread`);
+      if (this.solver === 'gpu') this.device = null;
+      this.gpu.destroy();
+      this.gpu = null; this.solver = 'main'; this.ops.length = 0; this.sent.length = 0; this.poses.length = 0; this.owed = 0; this.lag = 0; this.fresh = true;
       this.limit = CPU_LIMIT;
       if (this.n > this.limit) { this.bakeOldest(this.n - this.limit); this.buildGrid(); }
       for (const bk of this.buckets) bk.catchUp.identity();

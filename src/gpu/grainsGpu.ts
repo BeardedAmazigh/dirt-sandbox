@@ -15,30 +15,12 @@ import { Terrain, N } from '../terrain';
  * The CPU replays its edits since the step the copy shows, so both sides agree on every index.
  */
 
-/** Per-bucket and per-bed record in the step data (floats): mk, mkPrev, inv, centre, a, b, c, d. */
-export const REC = 68;
-/** Edit ops: 12 floats each (type, i, j, 0 | x, y, z, 0 | vx, vy, vz, 0). */
-export const OP = 12;
-export const OP_ADD = 1, OP_MOVE = 2, OP_SETV = 3;
-/** A grain spilling over a lip: its current velocity (on the GPU, not a stale copy) is held to
- * at most (vx) across the ground and no upward speed. */
-export const OP_SPILL = 4;
+import { REC, OP, OP_ADD, OP_MOVE, OP_SETV, OP_SPILL, MAX_SUB, MAX_BEHIND, GpuParams, Snapshot, StepInput, GrainBackend } from '../sim/grainLayout';
+export { REC, OP, OP_ADD, OP_MOVE, OP_SETV, OP_SPILL, MAX_SUB };
+export type { GpuParams, Snapshot };
 
 const HASH = 1 << 16;
-/** Most substeps in one step (a step can carry the time of steps the GPU was too busy to take). */
-export const MAX_SUB = 8;
 const STAGING = 6;
-/** Steps queued on the GPU before the game holds back (the next step then carries their time). */
-const MAX_BEHIND = 4;
-
-export interface GpuParams {
-  max: number; R: number; cellS: number; gy: number;
-  muS: number; muK: number; muG: number; omega: number;
-  vMax: number; vFresh: number; dvMax: number; damp: number;
-  plate: number; underFloor: number; iters: number;
-}
-
-export interface Snapshot { seq: number; n: number; x: Float32Array; v: Float32Array }
 
 function shader(c: GpuParams) {
   const MAX = c.max;
@@ -427,7 +409,7 @@ fn rub(x: ptr<function, vec3f>, p: ptr<function, vec3f>, wNow: vec3f, wPrev: vec
 `;
 }
 
-export class GpuGrains {
+export class GpuGrains implements GrainBackend {
   readonly max: number;
   private S: GPUBuffer; private I: GPUBuffer; private C: GPUBuffer;
   private F: GPUBuffer; private D: GPUBuffer; private H: GPUBuffer;
@@ -527,8 +509,7 @@ export class GpuGrains {
    * sequence number of the step (its read-back carries it), or -1 if the GPU was too far behind
    * (nothing was done).
    */
-  step(o: { n: number; h: number; substeps: number; nB: number; nBed: number; nOps: number;
-    data: Float32Array; len: number; bkOff: number; bedOff: number; bedHOff: number; opsOff: number }): number {
+  step(o: StepInput): number {
     if (this.busy) { this.dropped++; return -1; }
     const d = this.device, c = this.cfg;
     this.syncGround();

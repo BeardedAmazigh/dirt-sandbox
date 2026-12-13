@@ -12,10 +12,8 @@ import { GROUPS_EXTRA } from './groups';
  *   loose – disturbed / dumped material: slumps at its angle of repose (~36°)
  */
 
-export const N = 1536; // cells per side
-export const CELL = 0.25; // metres per cell: fine enough to show each bucket bite
-export const SIZE = N * CELL; // 384 m: the whole map is diggable
-export const HALF = SIZE / 2;
+import { N, CELL, SIZE, HALF } from './sim/grid';
+export { N, CELL, SIZE, HALF };
 /** How far below the old rock bed the diggable ground goes (m): deeper than any machine reaches. */
 const DIGGABLE_DEPTH = 120;
 const V = N + 1; // vertices per side

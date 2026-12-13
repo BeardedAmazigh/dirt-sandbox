@@ -1,0 +1,132 @@
+import { Terrain, N } from '../terrain';
+import { GpuParams, GrainBackend, MAX_BEHIND, Snapshot, StepInput } from './grainLayout';
+import type { SlabParams } from './grainSlab';
+
+/**
+ * The soil grains solved on the CPU's other cores: a pool of worker threads (grainWorker.ts) that
+ * run the same solver as the GPU, each on a slab of the grains. To the game it looks just like the
+ * GPU solver: each step goes off with the edits and the solids' poses, and the positions and
+ * velocities come back a step or so later (never waited for), so the game's own thread only packs
+ * steps and judges where the grains are.
+ */
+
+/** Threads for the grains: every core but the one the game runs on and one for the browser (and water). */
+export function grainThreads() {
+  const hc = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4;
+  return Math.max(1, Math.min(16, hc - 2));
+}
+
+/** Can this browser run the solver on worker threads? */
+export function workersAvailable() {
+  return typeof Worker !== 'undefined' && typeof MessageChannel !== 'undefined';
+}
+
+export class WorkerGrains implements GrainBackend {
+  readonly max: number;
+  readonly threads: number;
+  private workers: Worker[] = [];
+  private behind = 0;
+  private seq = 0;
+  private snap: Snapshot | null = null;
+  private newest = 0;
+  private heights: Float32Array;
+  private readonly V = N + 1;
+  dropped = 0;
+  lost = false;
+  /** Threads the last step was shared among (fewer grains, fewer threads). */
+  threadsUsed = 0;
+  private waiters: (() => void)[] = [];
+
+  constructor(private terrain: Terrain, cfg: GpuParams, threads = grainThreads()) {
+    this.max = cfg.max;
+    this.threads = threads;
+    const prm: SlabParams = {
+      R: cfg.R, cellS: cfg.cellS, gy: cfg.gy, muS: cfg.muS, muK: cfg.muK, muG: cfg.muG, omega: cfg.omega,
+      vMax: cfg.vMax, vFresh: cfg.vFresh, dvMax: cfg.dvMax, damp: cfg.damp, plate: cfg.plate, underFloor: cfg.underFloor, iters: cfg.iters,
+      tN: N, tV: this.V, tCell: terrain.cellSize, tHalf: terrain.half,
+    };
+    this.heights = new Float32Array(this.V * this.V);
+    for (let i = 0; i < this.heights.length; i++) this.heights[i] = terrain.height(i);
+    terrain.takeGpuRect(); // the threads start from the ground as it is now
+    for (let k = 0; k < threads; k++) {
+      const w = new Worker(new URL('./grainWorker.ts', import.meta.url), { type: 'module', name: `grains-${k}` });
+      w.onerror = (e) => { console.error('grain thread failed', e.message); this.lost = true; };
+      w.onmessage = (e) => this.onMessage(e.data);
+      this.workers.push(w);
+    }
+    // A channel between every pair of threads: halos go straight from slab to slab.
+    const ports: [number, MessagePort][][] = this.workers.map(() => []);
+    for (let a = 0; a < threads; a++) {
+      for (let b = a + 1; b < threads; b++) {
+        const ch = new MessageChannel();
+        ports[a].push([b, ch.port1]); ports[b].push([a, ch.port2]);
+      }
+    }
+    this.workers.forEach((w, k) => {
+      w.postMessage({ t: 'init', id: k, K: threads, prm, H: this.heights, ports: ports[k] }, ports[k].map((p) => p[1]));
+    });
+  }
+
+  /** Thread 0's timing of the last step (ms): all of it, cutting into slabs, solving its slab, waiting on halos. */
+  stats = { total: 0, split: 0, solve: 0, wait: 0, nb: 0, m: 0, g: 0 };
+  private onMessage(m: { t: string; seq: number; n: number; x: Float32Array; v: Float32Array; threads?: number; message?: string; stats?: WorkerGrains['stats'] }) {
+    if (m.t === 'error') { console.error('grain thread error:', m.message); this.lost = true; return; }
+    if (m.t !== 'snap') return;
+    this.behind--;
+    if (m.seq > this.newest) {
+      this.newest = m.seq;
+      this.snap = { seq: m.seq, n: m.n, x: m.x, v: m.v };
+      if (m.threads) this.threadsUsed = m.threads;
+      if (m.stats) this.stats = m.stats;
+    }
+    if (this.behind <= 0) { const w = this.waiters; this.waiters = []; for (const f of w) f(); }
+  }
+
+  get busy() { return this.behind >= MAX_BEHIND; }
+  get lastSeq() { return this.seq; }
+
+  setShapes(data: Float32Array) {
+    this.workers[0]?.postMessage({ t: 'shapes', F: data });
+  }
+
+  /** Ground that changed since the last step: whole rows of the rectangle, to every thread. */
+  private groundRows() {
+    const r = this.terrain.takeGpuRect();
+    if (!r) return [];
+    const V = this.V, T = this.terrain;
+    const z0 = Math.max(0, r[1]), z1 = Math.min(V - 1, r[3]);
+    const x0 = Math.max(0, r[0]), x1 = Math.min(V - 1, r[2]);
+    const h = this.heights;
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) { const i = z * V + x; h[i] = T.height(i); }
+    return [{ z0, rows: h.slice(z0 * V, (z1 + 1) * V) }];
+  }
+
+  step(o: StepInput): number {
+    if (this.busy || this.lost) { this.dropped++; return -1; }
+    const seq = ++this.seq;
+    const D = o.data.slice(0, o.len);
+    this.workers[0].postMessage({
+      t: 'step', seq, n: o.n, h: o.h, sub: o.substeps, nB: o.nB, nBed: o.nBed, nOps: o.nOps,
+      bkOff: o.bkOff, bedOff: o.bedOff, bedHOff: o.bedHOff, opsOff: o.opsOff, D, ground: this.groundRows(),
+    }, [D.buffer]);
+    this.behind++;
+    return seq;
+  }
+
+  takeSnapshot(): Snapshot | null {
+    const s = this.snap;
+    this.snap = null;
+    return s;
+  }
+
+  idle(): Promise<void> {
+    if (this.behind <= 0 || this.lost) return Promise.resolve();
+    return new Promise((r) => this.waiters.push(r));
+  }
+
+  destroy() {
+    for (const w of this.workers) w.terminate();
+    this.workers = [];
+    const w = this.waiters; this.waiters = []; for (const f of w) f();
+  }
+}

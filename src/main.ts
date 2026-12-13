@@ -9,7 +9,7 @@ import { Rubble } from './rubble';
 import { loadModelPack, type Vegetation } from './vegetation';
 import { Props } from './props';
 import { Clods } from './dirt';
-import { GranularSim, configureGrains } from './granular';
+import { GranularSim, GrainSolver, configureGrains } from './granular';
 import { initGpu } from './gpu/device';
 import { Excavator, ExcavatorInput } from './excavator';
 import { Input, type Action } from './input';
@@ -85,12 +85,13 @@ async function main() {
   const terrain = new Terrain(world);
   scene.add(terrain.mesh);
   const river = new River(scene);
-  // Where the soil and water are simulated: the GPU unless the player chose the CPU (the switch in
-  // the corner, remembered), or ?sim=cpu / ?sim=gpu in the address.
-  const SIM_KEY = 'dirt-sandbox.sim';
+  // Where the soil and water are simulated: on the processor's cores (worker threads) unless the
+  // player chose the GPU (the switch in the corner, remembered), or ?sim=cpu / gpu / main in the
+  // address ('main': all on the game's own thread, for comparison).
+  const SIM_KEY = 'dirt-sandbox.solver';
   const simPref = new URLSearchParams(location.search).get('sim') ?? (() => { try { return localStorage.getItem(SIM_KEY); } catch { return null; } })();
-  const useGpu = simPref !== 'cpu';
-  const water = new Water(scene, terrain, renderer.gl, useGpu);
+  const solver: GrainSolver = simPref === 'gpu' || simPref === 'main' ? simPref : 'cpu';
+  const water = new Water(scene, terrain, renderer.gl, solver);
   terrain.submerged = (ix, iz) => water.sim.depthAt(ix * CELL - HALF, iz * CELL - HALF) > 0.08;
   TruckChassis.waterAt = (x, z) => water.sim.depthAt(x, z);
   let veg: Vegetation | null = null;
@@ -103,18 +104,23 @@ async function main() {
   const grass = new Grass(scene, terrain, veg);
   const bushes = new Bushes(scene, terrain, veg);
   const clods = new Clods(scene, terrain);
-  // The soil grains are solved on the GPU (WebGPU compute) when the browser offers it. The device is
-  // set up even when starting on the CPU, so the player can switch over while playing.
+  // The soil grains are solved on worker threads (sim/grainsWorker.ts), or on the GPU (WebGPU
+  // compute) if the player chose it. The device is set up either way, so they can switch over.
   const gpuDevice = await initGpu();
   configureGrains();
-  const grains = new GranularSim(scene, terrain, clods, gpuDevice, useGpu);
-  const simLabel = () => `soil ${grains.backend === 'gpu' ? 'GPU' : 'CPU'} · water ${water.sim.gpu ? 'GPU' : 'CPU'}`;
+  const grains = new GranularSim(scene, terrain, clods, gpuDevice, solver);
+  const simLabel = () => {
+    const b = grains.backend;
+    const soil = b === 'gpu' ? 'GPU' : b === 'cpu' ? `CPU ${grains.threadsUsed || 1}/${grains.threadsAvailable} threads` : 'CPU main thread';
+    const wb = water.backend;
+    return `soil ${soil} · water ${wb === 'gpu' ? 'GPU' : wb === 'cpu' ? 'CPU thread' : 'CPU main thread'}`;
+  };
   const simOnGpu = () => grains.backend === 'gpu' || !!water.sim.gpu;
   const toggleSim = () => {
     if (!grains.gpuAvailable && !water.gpuAvailable) return;
     const gpu = !simOnGpu();
-    grains.setBackend(gpu);
-    water.setBackend(gpu);
+    grains.setBackend(gpu ? 'gpu' : 'cpu');
+    water.setBackend(gpu ? 'gpu' : 'cpu');
     try { localStorage.setItem(SIM_KEY, gpu ? 'gpu' : 'cpu'); } catch { /* private mode: not remembered */ }
   };
   const rubble = new Rubble(scene, terrain);

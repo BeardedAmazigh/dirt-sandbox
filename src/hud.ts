@@ -155,7 +155,9 @@ export class Hud {
     this.simShown = k;
     this.simsw.innerHTML = `SIMULATION <b class="${gpu ? 'on' : ''}">GPU</b><b class="${gpu ? '' : 'on'}">CPU</b>`;
     this.simsw.disabled = !available;
-    if (!available) this.simsw.title = 'This browser offers no GPU simulation (WebGPU / float textures): soil and water run on the CPU.';
+    this.simsw.title = available
+      ? 'CPU: soil and water are solved on worker threads across the processor\'s cores; the GPU only draws. GPU: they are solved on the graphics card instead. (P)'
+      : 'This browser offers no GPU simulation (WebGPU / float textures): soil and water run on CPU worker threads.';
   }
 
   toggleHelp() { this.help.classList.toggle('hidden'); }
