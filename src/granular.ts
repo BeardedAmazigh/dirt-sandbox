@@ -3,7 +3,7 @@ import { Terrain } from './terrain';
 import { Clods } from './dirt';
 import { rockGeometry } from './scenery';
 import { rng } from './noise';
-import { GpuGrains, REC, OP, OP_ADD, OP_MOVE, OP_SETV, Snapshot } from './gpu/grainsGpu';
+import { GpuGrains, REC, OP, OP_ADD, OP_MOVE, OP_SETV, OP_SPILL, MAX_SUB, Snapshot } from './gpu/grainsGpu';
 
 /**
  * Soil as grains: a position-based dynamics (PBD) granular simulation for all moving earth.
@@ -22,7 +22,9 @@ export let GRAIN_R = 0.08; // grain radius (m)
 /** Bulk soil volume one grain stands for: its share of a packed bed. */
 export let GRAIN_VOL = (2 * GRAIN_R) ** 3;
 
-let MAX = 3400;
+/** Grain arrays (the GPU's budget); the CPU solver keeps to CPU_LIMIT of them. */
+const MAX = 32768;
+const CPU_LIMIT = 3400;
 const MU_S = 0.85; // static friction, soil on soil / steel (~40°)
 const MU_K = 0.55; // kinetic friction
 const MU_GROUND = 0.9;
@@ -45,29 +47,22 @@ const HASH = 1 << 16;
 const PAIR_MARGIN = 0.03;
 /** Spatial hash cell: one cell's neighbours hold every grain within the pair search distance. */
 let CELL_S = 2 * GRAIN_R + PAIR_MARGIN;
-let MAX_PAIRS = MAX * 10;
+const MAX_PAIRS = MAX * 10;
 
 /**
- * On the GPU: ten times the grains, so a big bucket's whole load stays loose earth. Same grain size
- * and solver passes as on the CPU: finer grains (0.06 m tried) spilled far more out of a digging
- * bucket and cost twice the passes.
+ * The GPU solver takes the same grains and solver passes as the CPU's, only ten times as many of
+ * them, so a big bucket's whole load stays loose earth (finer grains, 0.06 m, were tried: they
+ * spilled far more out of a digging bucket and cost twice the passes). Being the same, the game
+ * can switch between the two while it runs.
  */
-const GPU_GRAIN_R = 0.08, GPU_MAX = 32768, GPU_SUBSTEPS = 2, GPU_ITERS = 4;
 /** Over-relaxation of the GPU's averaged (Jacobi) grain contacts. */
 let GPU_OMEGA = 1.5;
 
-/** Choose the soil's grain size and budget for the solver in use. Call before any grains or buckets exist. */
-export function configureGrains(gpu: boolean) {
-  GRAIN_R = gpu ? GPU_GRAIN_R : 0.08;
-  GRAIN_VOL = (2 * GRAIN_R) ** 3;
-  MAX = gpu ? GPU_MAX : 3400;
-  SUBSTEPS = gpu ? GPU_SUBSTEPS : 2;
-  ITERS = gpu ? GPU_ITERS : 4;
-  // Debug: ?grain=radius,substeps,iterations[,omega] overrides the GPU solver's settings.
-  const o = gpu ? new URLSearchParams(location.search).get('grain')?.split(',').map(Number) : undefined;
+/** Debug: ?grain=radius,substeps,iterations[,omega] overrides the solver's settings. Call before any grains exist. */
+export function configureGrains() {
+  const o = new URLSearchParams(location.search).get('grain')?.split(',').map(Number);
   if (o && o.length >= 3 && o.every((v) => v > 0)) { GRAIN_R = o[0]; GRAIN_VOL = (2 * GRAIN_R) ** 3; SUBSTEPS = o[1] | 0; ITERS = o[2] | 0; if (o[3]) GPU_OMEGA = o[3]; }
   CELL_S = 2 * GRAIN_R + PAIR_MARGIN;
-  MAX_PAIRS = MAX * 10;
 }
 /** The own cell, then the 13 neighbour cells whose offset is lexicographically positive. */
 const HALF_NB = (() => {
@@ -385,6 +380,12 @@ export class Bucket {
   pos0 = new THREE.Vector3(); pos1 = new THREE.Vector3();
   q0 = new THREE.Quaternion(); q1 = new THREE.Quaternion();
   mk = new THREE.Matrix4(); mkPrev = new THREE.Matrix4(); inv = new THREE.Matrix4();
+  /** GPU: the pose at the step the grain positions in hand come from (they arrive a few steps late). */
+  ms = new THREE.Matrix4();
+  /** The pose now (inverse) and bounding-sphere centre: for grains made since the read-back's step. */
+  invNow = new THREE.Matrix4(); centreNow = new THREE.Vector3();
+  /** GPU: how the bucket has moved since then (now · ms⁻¹), to draw the grains in it where it is now. */
+  catchUp = new THREE.Matrix4();
   /** World-space bounding sphere this substep (centre, radius) for a cheap reject. */
   centre = new THREE.Vector3(); radius = 0;
   /** Per terrain vertex: the bucket's span over it last step (world y, lo/hi at 2i, 2i+1). */
@@ -487,6 +488,8 @@ export class Bed {
   private geo: THREE.BufferGeometry;
   private dirty = true;
   m0 = new THREE.Matrix4(); m1 = new THREE.Matrix4(); mk = new THREE.Matrix4(); mkPrev = new THREE.Matrix4(); inv = new THREE.Matrix4();
+  /** GPU: the pose at the step the grain positions in hand come from (see Bucket.ms). */
+  ms = new THREE.Matrix4();
   pos0 = new THREE.Vector3(); pos1 = new THREE.Vector3(); q0 = new THREE.Quaternion(); q1 = new THREE.Quaternion();
   centre = new THREE.Vector3(); readonly radius: number; readonly localCentre: THREE.Vector3;
 
@@ -733,13 +736,19 @@ export class GranularSim {
   /** Did the last step bring fresh positions from the GPU (so resting grains can be judged)? */
   private fresh = true;
 
-  constructor(scene: THREE.Scene, private terrain: Terrain, private clods: Clods, device: GPUDevice | null = null) {
-    if (device) {
-      this.gpu = new GpuGrains(device, terrain, {
-        max: MAX, R: GRAIN_R, cellS: CELL_S, gy: GY, muS: MU_S, muK: MU_K, muG: MU_GROUND, omega: GPU_OMEGA,
-        vMax: V_MAX, vFresh: V_FRESH, dvMax: DV_MAX, damp: 0.998, plate: PLATE, underFloor: UNDER_FLOOR, iters: ITERS,
-      });
-    }
+  /** The WebGPU device, if the browser has one (kept while the CPU solves, for switching back). */
+  private device: GPUDevice | null;
+  /** GPU: time of the steps not taken because the GPU was busy, carried into the next one. */
+  private owed = 0;
+  /** GPU: each bucket's and bed's pose (end of step) by step number, for the read-backs. */
+  private poses: { seq: number; m: Float32Array }[] = [];
+  /** GPU: steps sent since the step the positions in hand come from. */
+  private lag = 0;
+
+  constructor(scene: THREE.Scene, private terrain: Terrain, private clods: Clods, device: GPUDevice | null = null, useGpu = true) {
+    this.device = device;
+    if (device && useGpu) this.gpu = this.makeGpu(device);
+    this.limit = this.gpu ? MAX : CPU_LIMIT;
     this.mesh = new THREE.InstancedMesh(rockGeometry(41, 1, 0),
       new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1, flatShading: true }), MAX);
     this.mesh.count = 0;
@@ -752,10 +761,49 @@ export class GranularSim {
   get count() { return this.n; }
   /** Where the grains are solved. */
   get backend() { return this.gpu ? 'gpu' : 'cpu'; }
-  /** Grain budget. */
-  get capacity() { return MAX; }
+  /** Can the solver run on the GPU (WebGPU)? */
+  get gpuAvailable() { return !!this.device; }
+  /** Grain budget of the solver in use. */
+  get capacity() { return this.gpu ? MAX : CPU_LIMIT; }
   /** Most grains in play at once (at most the budget; tests on a software GPU lower it). */
   limit = MAX;
+
+  private makeGpu(device: GPUDevice) {
+    return new GpuGrains(device, this.terrain, {
+      max: MAX, R: GRAIN_R, cellS: CELL_S, gy: GY, muS: MU_S, muK: MU_K, muG: MU_GROUND, omega: GPU_OMEGA,
+      vMax: V_MAX, vFresh: V_FRESH, dvMax: DV_MAX, damp: 0.998, plate: PLATE, underFloor: UNDER_FLOOR, iters: ITERS,
+    });
+  }
+
+  /**
+   * Solve on the GPU or the CPU from now on, carrying on from the grains as they are. Going to the
+   * CPU, which takes fewer grains, the longest-resting ones outside the buckets merge into the ground.
+   */
+  setBackend(gpu: boolean) {
+    if (gpu === !!this.gpu || (gpu && !this.device)) return;
+    if (this.gpu) {
+      const snap = this.gpu.takeSnapshot();
+      if (snap) this.applySnapshot(snap);
+      this.gpu.destroy();
+      this.gpu = null;
+      this.ops.length = 0; this.sent.length = 0; this.poses.length = 0; this.owed = 0; this.lag = 0;
+      this.fresh = true;
+      this.limit = CPU_LIMIT;
+      if (this.n > this.limit) { this.bakeOldest(this.n - this.limit); this.buildGrid(); }
+      for (const bk of this.buckets) bk.catchUp.identity();
+    } else {
+      this.gpu = this.makeGpu(this.device!);
+      this.shapesDirty = true;
+      this.limit = MAX;
+      // Every grain goes up as it is.
+      const { x, v } = this;
+      for (let i = 0; i < this.n; i++) {
+        const I = i * 3;
+        this.ops.push(OP_ADD, i, 0, 0, x[I], x[I + 1], x[I + 2], 0, v[I], v[I + 1], v[I + 2], 0);
+      }
+      this.lag = 0;
+    }
+  }
   /** Tests: wait until the GPU has caught up and its read-backs are in. */
   async gpuIdle() { if (this.gpu) await this.gpu.idle(); }
   /** Grain positions and velocities (xyz per grain, the first `count` live): read only, for effects. */
@@ -1053,6 +1101,7 @@ export class GranularSim {
 
   /** Advance one physics step. Every machine has already moved its bucket to its new pose. */
   step(dt: number) {
+    this.stepDt = dt;
     for (const bk of [...this.buckets, ...this.beds]) {
       bk.obj.updateWorldMatrix(true, false);
       bk.m1.copy(bk.obj.matrixWorld);
@@ -1060,13 +1109,25 @@ export class GranularSim {
     }
     const movers = [...this.buckets, ...this.beds];
     if (this.gpu?.lost) {
-      // The GPU went away: carry on from the last positions read back, solved here (fewer grains in play).
+      // The GPU went away: carry on from the last positions read back, solved here.
       console.warn('GPU lost: soil grains now solved on the CPU');
-      this.gpu = null; this.ops.length = 0; this.sent.length = 0; this.fresh = true;
-      this.limit = Math.min(this.limit, 6000);
+      this.gpu = null; this.device = null; this.ops.length = 0; this.sent.length = 0; this.poses.length = 0; this.owed = 0; this.lag = 0; this.fresh = true;
+      this.limit = CPU_LIMIT;
+      if (this.n > this.limit) { this.bakeOldest(this.n - this.limit); this.buildGrid(); }
+      for (const bk of this.buckets) bk.catchUp.identity();
+      this.onBackendChange?.();
     }
+    let held = false;
     if (this.gpu) {
-      this.gpuStep(dt);
+      // The GPU still busy with earlier steps: this one is not sent, and the buckets keep the pose it
+      // last saw, so the next step takes the grains through the whole motion (with more substeps) and
+      // no bucket jumps past its load.
+      if (this.gpu.busy && this.owed < dt * (MAX_SUB / SUBSTEPS - 1)) { held = true; this.owed += dt; this.fresh = false; }
+      else {
+        // A step carrying the time of held ones takes as many more substeps.
+        this.gpuStep(dt + this.owed, Math.min(MAX_SUB, SUBSTEPS * Math.round(1 + this.owed / dt)));
+        this.owed = 0;
+      }
       if (this.n > 0) this.settle(dt); else for (const bk of this.buckets) bk.load = 0;
     } else if (this.n > 0) {
       const h = dt / SUBSTEPS;
@@ -1086,8 +1147,12 @@ export class GranularSim {
       this.settle(dt);
     } else for (const bk of this.buckets) bk.load = 0;
     for (const bed of this.beds) { bed.relax(2); this.pourBed(bed, dt); }
-    for (const bk of movers) { bk.m0.copy(bk.m1); bk.pos0.copy(bk.pos1); bk.q0.copy(bk.q1); }
+    if (!held) for (const bk of movers) { bk.m0.copy(bk.m1); bk.pos0.copy(bk.pos1); bk.q0.copy(bk.q1); }
   }
+
+  private stepDt = 1 / 60;
+  /** Called when the solver moves to the CPU by itself (the GPU was lost). */
+  onBackendChange: (() => void) | null = null;
 
   // ---------------------------------------------------------------- GPU
 
@@ -1116,13 +1181,13 @@ export class GranularSim {
   }
 
   /** Send this step to the GPU: the edits, the solids' poses per substep, the bed heaps; take in any read-back. */
-  private gpuStep(dt: number) {
+  private gpuStep(dt: number, SUB: number) {
     const gpu = this.gpu!;
     const snap = gpu.takeSnapshot();
     this.fresh = !!snap;
     if (snap) this.applySnapshot(snap);
     if (this.shapesDirty) this.packShapes();
-    const bks = this.buckets.filter((b) => b.ok), beds = this.beds, SUB = SUBSTEPS;
+    const bks = this.buckets.filter((b) => b.ok), beds = this.beds;
     const nB = bks.length, nBed = beds.length;
     const bkOff = 0, bedOff = SUB * nB * REC, bedHOff = bedOff + SUB * nBed * REC;
     let heapLen = 0;
@@ -1170,8 +1235,29 @@ export class GranularSim {
     if (seq >= 0) {
       if (this.ops.length) this.sent.push({ seq, ops: new Float32Array(this.ops) });
       this.ops.length = 0;
+      // Where every bucket and bed ends this step: the read-back of this step is judged against it.
+      const all: (Bucket | Bed)[] = [...this.buckets, ...this.beds];
+      const m = new Float32Array(all.length * 16);
+      all.forEach((b, k) => m.set(b.m1.elements, k * 16));
+      this.poses.push({ seq, m });
+      if (this.poses.length > 24) this.poses.shift();
+      this.lag = seq - this.snapSeq;
     }
   }
+  /** Step number of the positions in hand. */
+  private snapSeq = 0;
+
+  /** GPU: set each bucket's and bed's ms (pose at the read-back's step) and catchUp (its motion since). */
+  private snapPoses() {
+    const all: (Bucket | Bed)[] = [...this.buckets, ...this.beds];
+    const rec = this.poses.find((p) => p.seq === this.snapSeq);
+    all.forEach((b, k) => {
+      if (rec && rec.m.length >= (k + 1) * 16) b.ms.fromArray(rec.m, k * 16); else b.ms.copy(b.m1);
+      if (b instanceof Bucket) b.catchUp.copy(b.m1).multiply(this.t6.copy(b.ms).invert());
+    });
+    while (this.poses.length && this.poses[0].seq < this.snapSeq) this.poses.shift();
+  }
+  private t6 = new THREE.Matrix4();
 
   /** Positions and velocities from the GPU, then the edits made since that step, replayed on them. */
   private applySnapshot(s: Snapshot) {
@@ -1182,12 +1268,18 @@ export class GranularSim {
       v[I] = s.v[J]; v[I + 1] = s.v[J + 1]; v[I + 2] = s.v[J + 2];
     }
     while (this.sent.length && this.sent[0].seq <= s.seq) this.sent.shift();
+    this.snapSeq = s.seq;
     const replay = (o: ArrayLike<number>) => {
       for (let k = 0; k < o.length; k += OP) {
         const t = o[k], i = o[k + 1] * 3, j = o[k + 2] * 3;
         if (t === OP_ADD) { x[i] = o[k + 4]; x[i + 1] = o[k + 5]; x[i + 2] = o[k + 6]; v[i] = o[k + 8]; v[i + 1] = o[k + 9]; v[i + 2] = o[k + 10]; }
         else if (t === OP_MOVE) { for (let c = 0; c < 3; c++) { x[i + c] = x[j + c]; v[i + c] = v[j + c]; } }
         else if (t === OP_SETV) { v[i] = o[k + 8]; v[i + 1] = o[k + 9]; v[i + 2] = o[k + 10]; }
+        else if (t === OP_SPILL) {
+          const h = Math.hypot(v[i], v[i + 2]);
+          if (h > o[k + 8]) { v[i] *= o[k + 8] / h; v[i + 2] *= o[k + 8] / h; }
+          if (v[i + 1] > 0) v[i + 1] = 0;
+        }
       }
     };
     for (const b of this.sent) replay(b.ops);
@@ -1479,23 +1571,35 @@ export class GranularSim {
   /** Which grains are in which bucket; grains at rest on the ground merge back into it. */
   private settle(dt: number) {
     const T = this.terrain;
-    for (const bk of this.buckets) { bk.inv.copy(bk.m1).invert(); bk.steelFrame(); bk.load = 0; bk.dragged = 0; bk.centre.copy(bk.localCentre).applyMatrix4(bk.m1); }
-    for (const bed of this.beds) { bed.inv.copy(bed.m1).invert(); bed.centre.copy(bed.localCentre).applyMatrix4(bed.m1); }
+    // On the GPU the positions in hand are a few steps old: they are judged against where each
+    // bucket and body was then, not where it is now (a fast-moving bucket would seem to have left
+    // its load behind).
+    if (this.gpu) this.snapPoses();
+    const at = (b: Bucket | Bed) => (this.gpu ? b.ms : b.m1);
+    for (const bk of this.buckets) {
+      bk.inv.copy(at(bk)).invert(); bk.steelFrame(); bk.load = 0; bk.dragged = 0; bk.centre.copy(bk.localCentre).applyMatrix4(at(bk));
+      bk.invNow.copy(bk.m1).invert(); bk.centreNow.copy(bk.localCentre).applyMatrix4(bk.m1);
+    }
+    for (const bed of this.beds) { bed.inv.copy(at(bed)).invert(); bed.centre.copy(bed.localCentre).applyMatrix4(at(bed)); }
+    // Grains made since the read-back's step are where they were made, not yet moved by the GPU.
+    const young = this.gpu ? (this.lag + 1.5) * dt : 0;
     for (let i = this.n - 1; i >= 0; i--) {
       const I = i * 3;
       this.age[i] += dt;
+      // Judged against where the buckets are now (their spawn points were); and not merged or rested yet.
+      const now = this.age[i] < young;
       let near = false;
       const was = this.inB[i];
       this.inB[i] = 0;
       for (const bk of this.buckets) {
         const S = bk.shape;
         if (!S.ok) continue;
-        const c = bk.centre;
+        const c = now ? bk.centreNow : bk.centre;
         const d2 = (this.x[I] - c.x) ** 2 + (this.x[I + 1] - c.y) ** 2 + (this.x[I + 2] - c.z) ** 2;
         // Earth on the move round a bucket or blade is being shoved by it.
         if (d2 < (bk.radius + 0.8) ** 2 && this.v[I] ** 2 + this.v[I + 2] ** 2 > 0.09) bk.dragged += GRAIN_VOL;
         if (d2 > bk.radius * bk.radius) continue;
-        const loc = this.t1.set(this.x[I], this.x[I + 1], this.x[I + 2]).applyMatrix4(bk.inv);
+        const loc = this.t1.set(this.x[I], this.x[I + 1], this.x[I + 2]).applyMatrix4(now ? bk.invNow : bk.inv);
         const ax = Math.abs(loc.x - S.cx);
         if (!this.inB[i] && ax < S.halfW + 0.05) {
           const bey = S.beyond(loc.y, loc.z);
@@ -1503,6 +1607,7 @@ export class GranularSim {
         }
         if (ax < S.halfW + PLATE + 0.3 && loc.y > S.y0 - 0.3 && loc.y < S.y1 + 0.3 && loc.z > S.z0 - 0.3 && loc.z < S.z1 + 0.3) near = true;
       }
+      if (now) continue;
       if (was && !this.inB[i]) this.leaveBucket(i, this.buckets[was - 1]);
       // Positions not refreshed by the GPU this step, or a grain the GPU has not moved yet (its
       // spawn point, maybe in the ground beside a bucket): nothing can be judged at rest.
@@ -1536,7 +1641,8 @@ export class GranularSim {
     const h = Math.hypot(this.v[I], this.v[I + 2]);
     if (h > SPILL_SLIDE) { this.v[I] *= SPILL_SLIDE / h; this.v[I + 2] *= SPILL_SLIDE / h; }
     if (this.v[I + 1] > 0) this.v[I + 1] = 0;
-    if (this.gpu) this.ops.push(OP_SETV, i, 0, 0, 0, 0, 0, 0, this.v[I], this.v[I + 1], this.v[I + 2], 0);
+    // On the GPU the copy here is a few steps old: the clamp is applied to its velocity there and then.
+    if (this.gpu) this.ops.push(OP_SPILL, i, 0, 0, 0, 0, 0, 0, SPILL_SLIDE, 0, 0, 0);
   }
 
   /** A grain at rest on a bed's heap (moving with the body) joins the heap. Returns true if it did. */
@@ -1593,6 +1699,9 @@ export class GranularSim {
     const q = this.sq, dq = this.sdq, ax = this.sax;
     const te = this.mesh.instanceMatrix.array as Float32Array, R = this.rot;
     let colours = false;
+    // GPU: the positions are a few steps old. Grains in a bucket are drawn carried along with it to
+    // where it is now; grains in flight, carried on along their paths (not into the ground).
+    const lagT = this.gpu ? Math.min(0.1, this.lag * this.stepDt) : 0, young = lagT + 1.5 * this.stepDt, T = this.terrain;
     for (let i = 0; i < this.n; i++) {
       const I = i * 3, Q = i * 4;
       const vx = this.v[I], vz = this.v[I + 2];
@@ -1612,7 +1721,19 @@ export class GranularSim {
       te[o] = (1 - (yy + zz)) * s; te[o + 1] = (xy + wz) * s; te[o + 2] = (xz - wy) * s; te[o + 3] = 0;
       te[o + 4] = (xy - wz) * sy; te[o + 5] = (1 - (xx + zz)) * sy; te[o + 6] = (yz + wx) * sy; te[o + 7] = 0;
       te[o + 8] = (xz + wy) * s; te[o + 9] = (yz - wx) * s; te[o + 10] = (1 - (xx + yy)) * s; te[o + 11] = 0;
-      te[o + 12] = this.x[I]; te[o + 13] = this.x[I + 1]; te[o + 14] = this.x[I + 2]; te[o + 15] = 1;
+      let px = this.x[I], py = this.x[I + 1], pz = this.x[I + 2];
+      if (lagT > 0 && this.age[i] >= young) {
+        const b = this.inB[i];
+        if (b) {
+          const e = this.buckets[b - 1].catchUp.elements;
+          const qx = e[0] * px + e[4] * py + e[8] * pz + e[12], qy = e[1] * px + e[5] * py + e[9] * pz + e[13];
+          pz = e[2] * px + e[6] * py + e[10] * pz + e[14]; px = qx; py = qy;
+        } else if (sp > 0.3 || Math.abs(this.v[I + 1]) > 0.3) {
+          px += vx * lagT; pz += vz * lagT;
+          py = Math.max(py + this.v[I + 1] * lagT, Math.min(py, T.heightAt(px, pz) + GRAIN_R));
+        }
+      }
+      te[o + 12] = px; te[o + 13] = py; te[o + 14] = pz; te[o + 15] = 1;
       if (this.shownTint[i] !== this.tint[i]) { this.mesh.setColorAt(i, TINTS[this.tint[i]]); this.shownTint[i] = this.tint[i]; colours = true; }
     }
     this.mesh.count = this.n;

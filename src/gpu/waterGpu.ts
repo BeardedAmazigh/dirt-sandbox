@@ -268,9 +268,27 @@ export class WaterGpu {
   onSurfaceChanged(x0: number, z0: number, x1: number, z1: number) {
     const a0 = Math.max(0, x0 - 1), a1 = Math.min(FS - 1, x1), b0 = Math.max(0, z0 - 1), b1 = Math.min(FS - 1, z1);
     this.refreshBed(a0, b0, a1, b1);
-    // Only rows that changed go up, once the whole texture has (three uploads just the ranges if any are set).
-    if (this.ticked) this.bedTex.addUpdateRange(b0 * FS, (b1 - b0 + 1) * FS);
-    this.bedTex.needsUpdate = true;
+    // Before the first step the whole texture goes up; after it, just the changed rectangle (gathered
+    // over the frame, sent at the next tick). (three's texture update ranges take single RGBA rows only.)
+    if (!this.ticked) { this.bedTex.needsUpdate = true; return; }
+    const d = this.bedDirty;
+    if (d[2] < 0) { d[0] = a0; d[1] = b0; d[2] = a1; d[3] = b1; }
+    else { d[0] = Math.min(d[0], a0); d[1] = Math.min(d[1], b0); d[2] = Math.max(d[2], a1); d[3] = Math.max(d[3], b1); }
+  }
+  /** Fine-cell rectangle of bed changed since the last upload (a0, b0, a1, b1; a1 < 0 for none). */
+  private bedDirty = [0, 0, -1, -1];
+  /** The bed heights as a texture never drawn with, as the source of the rectangle uploads. */
+  private bedSrc: THREE.DataTexture | null = null;
+  private box = new THREE.Box2();
+  private at = new THREE.Vector2();
+
+  private flushBed() {
+    const d = this.bedDirty;
+    if (d[2] < 0) return;
+    if (!this.bedSrc) this.bedSrc = new THREE.DataTexture(this.bedData, FS, FS, THREE.RedFormat, THREE.FloatType);
+    this.box.min.set(d[0], d[1]); this.box.max.set(d[2] + 1, d[3] + 1);
+    this.gl.copyTextureToTexture(this.bedSrc, this.bedTex, this.box, this.at.set(d[0], d[1]));
+    d[2] = -1;
   }
 
   /** A machine part dragging the water at (x, z) (see WaterSim.push). */
@@ -283,6 +301,7 @@ export class WaterGpu {
 
   /** One 30 Hz tick: two steps of the pipes, the summary for the CPU, and a band of it read back. */
   tick() {
+    this.flushBed();
     const P = this.fluxMat.uniforms, pv = P.uPush.value as THREE.Vector4[], ps = P.uPushS.value as number[];
     const np = Math.min(MAX_PUSH, this.pushes.length / 5);
     for (let k = 0; k < np; k++) { pv[k].set(this.pushes[k * 5], this.pushes[k * 5 + 1], this.pushes[k * 5 + 2], this.pushes[k * 5 + 3]); ps[k] = this.pushes[k * 5 + 4]; }
@@ -319,6 +338,7 @@ export class WaterGpu {
     const b0 = this.band;
     this.band = (this.band + BAND) % CS;
     this.gl.readRenderTargetPixelsAsync(this.summary, 0, b0, CS, BAND, this.readBuf).then(() => {
+      if (this.disposed) return;
       this.rows.push({ b0, n: BAND, data: this.readBuf.slice() });
       this.reading = false;
     }).catch(() => { this.reading = false; });
@@ -326,6 +346,17 @@ export class WaterGpu {
 
   /** Summary rows read back since the last call. */
   takeRows() { const r = this.rows; this.rows = []; return r; }
+
+  /** Free the textures and shaders (the water moves to the CPU). */
+  dispose() {
+    this.disposed = true;
+    for (const t of [...this.state, ...this.flux, this.summary, this.wet]) t.dispose();
+    this.bedTex.dispose(); this.staticTex.dispose();
+    for (const m of [this.fluxMat, this.depthMat, this.sumMat, this.wetMat]) m.dispose();
+    this.quad.geometry.dispose();
+    this.rows = [];
+  }
+  private disposed = false;
 }
 
 // ---------------------------------------------------------------- drawing
@@ -337,7 +368,7 @@ export class GpuWaterSurface {
   private origin: THREE.InstancedBufferAttribute;
   private uniforms: Record<string, THREE.IUniform>;
 
-  constructor(scene: THREE.Scene, private gpu: WaterGpu) {
+  constructor(scene: THREE.Scene, readonly gpu: WaterGpu) {
     const VS = FT + 1;
     const pos = new Float32Array(VS * VS * 3), idx: number[] = [];
     for (let z = 0; z < VS; z++) for (let x = 0; x < VS; x++) { const k = z * VS + x; pos[k * 3] = x; pos[k * 3 + 2] = z; }
@@ -431,6 +462,12 @@ export class GpuWaterSurface {
     this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;
     scene.add(this.mesh);
+  }
+
+  dispose() {
+    this.mesh.removeFromParent();
+    this.geo.dispose();
+    (this.mesh.material as THREE.Material).dispose();
   }
 
   /** Draw the tiles flagged as holding water (fine tile indices), with the current textures. */

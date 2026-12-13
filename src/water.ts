@@ -148,6 +148,32 @@ export class WaterSim {
     for (let i = 0; i < S * S; i++) if (this.depth[i] > MIN_DEPTH) this.tileWater[Math.floor(((i / S) | 0) / TS) * NT + Math.floor((i % S) / TS)] = 1;
   }
 
+  /**
+   * Run on the CPU from now on, starting from the GPU's last read-back (depths and currents at this
+   * grid): the flows between cells are set from the currents, and all the water wakes up.
+   */
+  detachGpu() {
+    const gpu = this.gpu;
+    if (!gpu) return;
+    for (const r of gpu.takeRows()) {
+      const D = r.data;
+      for (let k = 0; k < r.n * S; k++) { const i = r.b0 * S + k; this.depth[i] = D[k * 4]; this.gvx[i] = D[k * 4 + 1]; this.gvz[i] = D[k * 4 + 2]; }
+    }
+    gpu.dispose();
+    this.gpu = null;
+    for (let b = 0; b < S; b++) for (let a = 0; a < S; a++) {
+      const i = b * S + a, d = this.depth[i];
+      if (d <= MIN_DEPTH) { this.fxp[i] = this.fxn[i] = this.fzp[i] = this.fzn[i] = 0; continue; }
+      const q = d * WC, vx = this.gvx[i], vz = this.gvz[i];
+      this.fxp[i] = Math.max(0, vx) * q; this.fxn[i] = Math.max(0, -vx) * q;
+      this.fzp[i] = Math.max(0, vz) * q; this.fzn[i] = Math.max(0, -vz) * q;
+      this.wake(a, b);
+    }
+    this.drawDirty.fill(1);
+    wetUniform.value = this.wetTex;
+    this.wetDirty = true;
+  }
+
   /** Bed height of a cell: the terrain under it, weighted towards its centre. */
   private bedOf(a: number, b: number) {
     const T = this.terrain, cx = 2 * a + 1, cz = 2 * b + 1;
@@ -757,7 +783,14 @@ export class WaterView {
 
   private lastSteps = -1;
   update(dt: number, focus: THREE.Vector3) {
-    if (this.sim.gpu) { this.updateGpu(dt, focus); return; }
+    if (this.sim.gpu) {
+      // Just moved to the GPU: the CPU's tiles give way to the textures' surface.
+      if (this.surface && this.surface.gpu !== this.sim.gpu) { this.surface.dispose(); this.surface = null; }
+      if (!this.surface) for (const d of this.tiles.values()) d.mesh.visible = false;
+      this.updateGpu(dt, focus);
+      return;
+    }
+    if (this.surface) { this.surface.dispose(); this.surface = null; }
     const sim = this.sim, NTs = sim.tilesPerSide;
     const stepped = sim.steps !== this.lastSteps;
     this.lastSteps = sim.steps;
@@ -870,16 +903,24 @@ export class Water {
   private vel = new THREE.Vector3();
   private sprayAcc = 0;
   private bq = new THREE.Quaternion();
-  constructor(scene: THREE.Scene, private terrain: Terrain, gl?: THREE.WebGLRenderer) {
+  constructor(scene: THREE.Scene, private terrain: Terrain, private gl?: THREE.WebGLRenderer, useGpu = true) {
     this.sim = new WaterSim(terrain);
     // On the GPU when it can render into float textures (WebGL2 with EXT_color_buffer_float).
-    if (gl && gl.extensions.has('EXT_color_buffer_float')) this.sim.attachGpu(gl);
+    if (useGpu && this.gpuAvailable) this.sim.attachGpu(gl!);
     this.splash = new Splashes(scene, (x, z) => terrain.inBounds(x, z, 0) ? terrain.heightAt(x, z) : -1e9);
     this.flecks = new Dashes(scene, this.sim);
     this.view = new WaterView(scene, this.sim, this.splash, this.flecks);
   }
 
   onSurfaceChanged(x0: number, z0: number, x1: number, z1: number) { this.sim.onSurfaceChanged(x0, z0, x1, z1); }
+
+  /** Can the water run on the GPU here (WebGL2 rendering into float textures)? */
+  get gpuAvailable() { return !!this.gl?.extensions.has('EXT_color_buffer_float'); }
+  /** Simulate on the GPU or the CPU from now on, carrying on from the water as it is. */
+  setBackend(gpu: boolean) {
+    if (gpu === !!this.sim.gpu) return;
+    if (gpu) { if (this.gpuAvailable) this.sim.attachGpu(this.gl!); } else this.sim.detachGpu();
+  }
 
   /** Water surface at (x, z) including the river, or -Infinity where dry. */
   surfaceAt(x: number, z: number) {

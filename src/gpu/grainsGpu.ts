@@ -20,12 +20,16 @@ export const REC = 68;
 /** Edit ops: 12 floats each (type, i, j, 0 | x, y, z, 0 | vx, vy, vz, 0). */
 export const OP = 12;
 export const OP_ADD = 1, OP_MOVE = 2, OP_SETV = 3;
+/** A grain spilling over a lip: its current velocity (on the GPU, not a stale copy) is held to
+ * at most (vx) across the ground and no upward speed. */
+export const OP_SPILL = 4;
 
 const HASH = 1 << 16;
-const MAX_SUB = 8;
-const STAGING = 4;
-/** Steps the GPU may fall behind before the game waits for it (drops a step). */
-const MAX_BEHIND = 3;
+/** Most substeps in one step (a step can carry the time of steps the GPU was too busy to take). */
+export const MAX_SUB = 8;
+const STAGING = 6;
+/** Steps queued on the GPU before the game holds back (the next step then carries their time). */
+const MAX_BEHIND = 4;
 
 export interface GpuParams {
   max: number; R: number; cellS: number; gy: number;
@@ -86,6 +90,12 @@ fn cellOf(i: u32) -> vec3i { return vec3i(bitcast<i32>(I[4u * i]), bitcast<i32>(
       S[i] = S[j]; S[MAX + i] = S[MAX + j]; S[2u * MAX + i] = S[2u * MAX + j];
     } else if (t == ${OP_SETV}u) {
       S[2u * MAX + i] = vec4f(D[o + 8u], D[o + 9u], D[o + 10u], 0.0);
+    } else if (t == ${OP_SPILL}u) {
+      var v = S[2u * MAX + i].xyz;
+      let hs = length(v.xz);
+      if (hs > D[o + 8u]) { v = vec3f(v.x * D[o + 8u] / hs, v.y, v.z * D[o + 8u] / hs); }
+      v.y = min(v.y, 0.0);
+      S[2u * MAX + i] = vec4f(v, 0.0);
     }
   }
 }
@@ -445,7 +455,7 @@ export class GpuGrains {
 
   constructor(readonly device: GPUDevice, private terrain: Terrain, readonly cfg: GpuParams) {
     const d = device, MAX = cfg.max;
-    device.lost.then(() => { this.lost = true; });
+    device.lost.then(() => { if (!this.retired) this.lost = true; });
     this.max = MAX;
     const st = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     this.S = d.createBuffer({ size: 4 * MAX * 16, usage: st });
@@ -581,6 +591,16 @@ export class GpuGrains {
     }
     return seq;
   }
+
+  /** Free the GPU memory (the solver moves to the CPU). The device itself stays for a switch back. */
+  destroy() {
+    this.retired = true;
+    for (const b of [this.S, this.I, this.C, this.F, this.D, this.H, ...this.params, ...this.staging.map((s) => s.buf)]) b.destroy();
+  }
+  private retired = false;
+
+  /** Sequence number of the last step sent. */
+  get lastSeq() { return this.seq; }
 
   /** The newest read-back since the last call, or null. */
   takeSnapshot(): Snapshot | null {

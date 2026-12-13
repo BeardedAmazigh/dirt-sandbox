@@ -102,6 +102,10 @@ export class Hud {
   private gear: HTMLElement;
   private gearText: HTMLElement;
   private shown = '';
+  private simsw: HTMLButtonElement;
+  private simShown = '';
+  /** Clicked the simulation switch. */
+  onSimToggle: (() => void) | null = null;
 
   constructor() {
     this.el = document.createElement('div');
@@ -117,6 +121,7 @@ export class Hud {
         <div class="hint"><kbd>H</kbd> controls</div>
       </div>
       <div class="stats" data-k="stats"></div>
+      <button class="simsw" data-k="simsw" title="Run the soil and water simulation on the graphics card (GPU) or the processor (CPU). Key: P"></button>
       <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck”, haul truck from “Magirus 290 dump truck”, truck crane from “Kraz 250 KS-4562” and mobile crane from “KS-5363 mobile crane”, all by Randonavt, CC BY 4.0 · site car from “1989 Chevrolet Suburban” by Randomness, CC BY 4.0 (markings removed) · crew wagon from “1970 Truck” by Raphael Escamilla, CC BY 4.0 · walking excavator from “Interplanetary Excavator” by Nordban, CC BY-NC 4.0 · backhoe loader from “JCB Backhoe loader” by sarvesh12, CC BY 4.0 (markings removed) · bulldozer from “Bulldozer” by semyon.kan, CC BY 4.0 · crawler dozer from “DT 75” by Stanz, CC BY 4.0 · trees and plants from “Low Poly Forest” by mikeW, CC BY 4.0 (recoloured) · rocks from “Free Pack - Rocks Stylized” by PolyOne Studio, CC BY 4.0 (recoloured) · sounds from CC0 field recordings on Freesound by Ryding, cpark12, C-V, kyles, eZZin, MillennialGhost and others (full list in sounds/CREDITS.txt)</div>
       <div class="panel help" data-k="help">
         <div class="title">CONTROLS</div>
@@ -127,6 +132,7 @@ export class Hud {
           <kbd>V</kbd><span></span><span>switch machine</span>
           <kbd>R</kbd><span></span><span>reset machine</span>
           <kbd>M</kbd><span></span><span>mute</span>
+          <kbd>P</kbd><span></span><span>simulation on GPU / CPU</span>
           <span class="mouse">drag</span><span></span><span>orbit camera · wheel zoom</span>
         </div>
         <div class="foot">Gamepad: ISO layout · RT/LT drive · RB/LB turn · X/B gear down / up · A cruise · View: switch machine</div>
@@ -138,6 +144,18 @@ export class Hud {
     this.title = q('title'); this.travel = q('travel'); this.keys = q('keys'); this.loadLabel = q('loadLabel');
     this.gear = q('gear'); this.gearText = q('gearText');
     this.movedUnit = q('movedUnit'); this.loadRow = q('loadRow'); this.movedLabel = q('movedLabel');
+    this.simsw = q('simsw') as HTMLButtonElement;
+    this.simsw.addEventListener('click', () => { this.onSimToggle?.(); this.simsw.blur(); });
+  }
+
+  /** The simulation switch: where it runs now, and whether the GPU can be chosen at all. */
+  setSim(gpu: boolean, available: boolean) {
+    const k = `${gpu}${available}`;
+    if (k === this.simShown) return;
+    this.simShown = k;
+    this.simsw.innerHTML = `SIMULATION <b class="${gpu ? 'on' : ''}">GPU</b><b class="${gpu ? '' : 'on'}">CPU</b>`;
+    this.simsw.disabled = !available;
+    if (!available) this.simsw.title = 'This browser offers no GPU simulation (WebGPU / float textures): soil and water run on the CPU.';
   }
 
   toggleHelp() { this.help.classList.toggle('hidden'); }

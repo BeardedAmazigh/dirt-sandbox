@@ -85,7 +85,12 @@ async function main() {
   const terrain = new Terrain(world);
   scene.add(terrain.mesh);
   const river = new River(scene);
-  const water = new Water(scene, terrain, new URLSearchParams(location.search).get('sim') === 'cpu' ? undefined : renderer.gl);
+  // Where the soil and water are simulated: the GPU unless the player chose the CPU (the switch in
+  // the corner, remembered), or ?sim=cpu / ?sim=gpu in the address.
+  const SIM_KEY = 'dirt-sandbox.sim';
+  const simPref = new URLSearchParams(location.search).get('sim') ?? (() => { try { return localStorage.getItem(SIM_KEY); } catch { return null; } })();
+  const useGpu = simPref !== 'cpu';
+  const water = new Water(scene, terrain, renderer.gl, useGpu);
   terrain.submerged = (ix, iz) => water.sim.depthAt(ix * CELL - HALF, iz * CELL - HALF) > 0.08;
   TruckChassis.waterAt = (x, z) => water.sim.depthAt(x, z);
   let veg: Vegetation | null = null;
@@ -98,13 +103,20 @@ async function main() {
   const grass = new Grass(scene, terrain, veg);
   const bushes = new Bushes(scene, terrain, veg);
   const clods = new Clods(scene, terrain);
-  // The soil grains are solved on the GPU (WebGPU compute) when the browser offers it.
-  // (?sim=cpu: the old CPU solvers, for comparison while developing.)
-  const cpuOnly = new URLSearchParams(location.search).get('sim') === 'cpu';
-  const gpuDevice = cpuOnly ? null : await initGpu();
-  configureGrains(!!gpuDevice);
-  const grains = new GranularSim(scene, terrain, clods, gpuDevice);
-  const simLabel = `soil ${gpuDevice ? 'GPU' : 'CPU'} · water ${water.sim.gpu ? 'GPU' : 'CPU'}`;
+  // The soil grains are solved on the GPU (WebGPU compute) when the browser offers it. The device is
+  // set up even when starting on the CPU, so the player can switch over while playing.
+  const gpuDevice = await initGpu();
+  configureGrains();
+  const grains = new GranularSim(scene, terrain, clods, gpuDevice, useGpu);
+  const simLabel = () => `soil ${grains.backend === 'gpu' ? 'GPU' : 'CPU'} · water ${water.sim.gpu ? 'GPU' : 'CPU'}`;
+  const simOnGpu = () => grains.backend === 'gpu' || !!water.sim.gpu;
+  const toggleSim = () => {
+    if (!grains.gpuAvailable && !water.gpuAvailable) return;
+    const gpu = !simOnGpu();
+    grains.setBackend(gpu);
+    water.setBackend(gpu);
+    try { localStorage.setItem(SIM_KEY, gpu ? 'gpu' : 'cpu'); } catch { /* private mode: not remembered */ }
+  };
   const rubble = new Rubble(scene, terrain);
   let rockPack: Vegetation | null = null;
   try {
@@ -234,6 +246,7 @@ async function main() {
 
   const input = new Input(renderer.gl.domElement);
   const hud = new Hud();
+  hud.onSimToggle = () => toggleSim();
   // Each machine's voice: which idle recording and how fast its engine fires (bigger engines fire slower).
   const voiceOf = (m: Machine): Voice =>
     m === walker ? { idle: 'idle', base: 36, legs: true, level: 1.15 }
@@ -432,7 +445,9 @@ async function main() {
     });
     if (input.consume('mute')) audio.toggleMute();
     if (input.consume('help')) hud.toggleHelp();
-    { const g = gearOf(active); hud.update(active, grains.count, fpsSmooth, audio.muted, { gear: g.gear, of: GEAR_SHARE.length, top: active.topSpeed * GEAR_SHARE[g.gear - 1], cruise: g.cruise }, simLabel); }
+    if (input.consume('sim')) toggleSim();
+    hud.setSim(simOnGpu(), grains.gpuAvailable || water.gpuAvailable);
+    { const g = gearOf(active); hud.update(active, grains.count, fpsSmooth, audio.muted, { gear: g.gear, of: GEAR_SHARE.length, top: active.topSpeed * GEAR_SHARE[g.gear - 1], cruise: g.cruise }, simLabel()); }
 
     renderer.render(scene, camera);
     requestAnimationFrame(frame);
