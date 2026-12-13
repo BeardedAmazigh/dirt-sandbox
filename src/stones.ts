@@ -29,7 +29,8 @@ export class Stones {
     if (vol <= 0) return 0;
     const T = this.terrain;
     if (!T.inBounds(x, z, 1)) return 0;
-    const soil = T.soil[T.index(Math.round(T.toGrid(x)), Math.round(T.toGrid(z)))] ?? ROCKY_DEPTH;
+    // Topsoil over the old rock bed: stonier near it, stoniest dug down into the weathered rock below.
+    const soil = T.topsoil(T.index(Math.round(T.toGrid(x)), Math.round(T.toGrid(z)))) ?? ROCKY_DEPTH;
     const rocky = Math.min(1, Math.max(0, 1 - soil / ROCKY_DEPTH));
     this.debt += vol * (RATE_DEEP + (RATE_ROCKY - RATE_DEEP) * rocky);
     const n = Math.floor(this.debt);

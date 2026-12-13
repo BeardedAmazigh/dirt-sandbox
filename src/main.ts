@@ -11,7 +11,7 @@ import { Props } from './props';
 import { Clods } from './dirt';
 import { GranularSim } from './granular';
 import { Excavator, ExcavatorInput } from './excavator';
-import { Input } from './input';
+import { Input, type Action } from './input';
 import { Hud } from './hud';
 import { SoundSystem, type Voice } from './audio';
 import { loadExcavatorRig, ExcavatorRig } from './excavatorModel';
@@ -43,6 +43,8 @@ const MOBILE_CRANE_AT = { x: -8, z: 24, yaw: Math.PI * 0.5 }; // its boom reache
 const CAR_AT = { x: -3, z: -1, yaw: -Math.PI * 0.3 };
 const WAGON_AT = { x: -16, z: -12, yaw: -Math.PI * 0.75 }; // in the open beside the grader
 const HAULER_AT = { x: 19, z: -11, yaw: Math.PI * 0.62 };
+/** Gears: each one's share of the machine's top speed. */
+const GEAR_SHARE = [0.25, 0.5, 0.75, 1];
 const DOZER_AT = { x: 30, z: -1.5, yaw: Math.PI * 0.25 }; // open meadow ahead of it to push in
 const CRAWLER_AT = { x: 33, z: -6, yaw: Math.PI * 0.25 }; // beside the bulldozer, its own strip of meadow ahead
 const WALKER_AT = { x: -4, z: -14, yaw: Math.PI * 0.15 };
@@ -278,7 +280,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
+    excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, gearOf: (m: Machine) => gearOf(m), terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -304,10 +306,39 @@ async function main() {
     });
   }
 
+  /**
+   * Gears: each machine keeps its own (1–4, top by default), a share of its top speed. Machines
+   * driven by a speed command (tracks, hydrostatic loaders, the grader, the walker's legs) take the
+   * stick as a share of the gear's speed, so in a low gear full stick is a steady crawl; trucks keep
+   * their pedal and the governor holds them to the gear's speed. Cruise control drives on at the
+   * gear's speed with no key held, until S (or F again).
+   */
+  const gears = new Map<Machine, { gear: number; cruise: boolean }>();
+  const gearOf = (m: Machine) => {
+    let g = gears.get(m);
+    if (!g) gears.set(m, (g = { gear: GEAR_SHARE.length, cruise: false }));
+    return g;
+  };
+  function applyGear(m: Machine, c: ExcavatorInput) {
+    const g = gearOf(m);
+    for (let k = 1; k <= GEAR_SHARE.length; k++) if (input.consume(`gear${k}` as Action)) g.gear = k;
+    if (input.consume('gearUp')) g.gear = Math.min(GEAR_SHARE.length, g.gear + 1);
+    if (input.consume('gearDown')) g.gear = Math.max(1, g.gear - 1);
+    if (input.consume('cruise')) g.cruise = !g.cruise;
+    if (g.cruise) {
+      if (c.throttle < -0.05) g.cruise = false;
+      else c.throttle = 1;
+    }
+    const share = GEAR_SHARE[g.gear - 1];
+    if (m instanceof TruckChassis) m.speedLimit = share;
+    else c.throttle *= share;
+  }
+
   const stepEvents = new RAPIER.EventQueue(true);
   function physicsStep() {
     input.read(ctl);
     if (game.overrideInput) Object.assign(ctl, game.overrideInput);
+    applyGear(active, ctl);
     if (input.consume('reset')) resetMachine();
     if (input.consume('switch') && machines.length > 1) active = machines[(machines.indexOf(active) + 1) % machines.length];
     if (input.consume('seat') && 'toggleSeat' in active) active.toggleSeat();
@@ -390,7 +421,7 @@ async function main() {
     });
     if (input.consume('mute')) audio.toggleMute();
     if (input.consume('help')) hud.toggleHelp();
-    hud.update(active, grains.count, fpsSmooth, audio.muted);
+    { const g = gearOf(active); hud.update(active, grains.count, fpsSmooth, audio.muted, { gear: g.gear, of: GEAR_SHARE.length, top: active.topSpeed * GEAR_SHARE[g.gear - 1], cruise: g.cruise }); }
 
     renderer.render(scene, camera);
     requestAnimationFrame(frame);

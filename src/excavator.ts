@@ -1003,6 +1003,9 @@ export class Excavator {
   }
   /** Trees: how fast the house is swinging. */
   get swingSpeed() { return this.swing.vel; }
+  /** Fastest it travels (m/s), in its top gear: on its tracks, or walking. */
+  get topSpeed() { return this.legs ? this.legs.topSpeed : TRAVEL.maxSpeed; }
+
   get speed() {
     const v = this.body.linvel();
     return Math.hypot(v.x, v.z);

@@ -201,6 +201,8 @@ export class MotorGrader {
   get load() { return this.blades.reduce((s, b) => s + b.bucket.load + b.bucket.dragged, 0); }
   readonly bucketCapacity = 3;
   get speed() { const v = this.body.linvel(); return Math.hypot(v.x, v.z); }
+  /** Fastest it travels (m/s), in its top gear. */
+  get topSpeed() { return DRIVE.maxSpeed; }
   readonly beltSpeeds = [0, 0];
   readonly shoePitch = 1;
   get swingSpeed() { return this.jv.circle; }

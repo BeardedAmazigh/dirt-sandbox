@@ -209,6 +209,8 @@ export class Dozer {
   get tools() { return [this.bladeH]; }
   get beltSpeeds() { return this.belt; }
   get speed() { const v = this.body.linvel(); return Math.hypot(v.x, v.z); }
+  /** Fastest it travels (m/s), in its top gear. */
+  get topSpeed() { return this.TRAVEL.maxSpeed; }
 
   step(dt: number, input: ExcavatorInput) {
     const saved = { ...this.j };

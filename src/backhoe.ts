@@ -278,6 +278,8 @@ export class BackhoeLoader {
   get bucketCapacity() { return this.toolInUse.h.volume || (this.seat === 'loader' ? 1 : 0.25); }
   get tools() { return [this.loader.h, this.hoe.h]; }
   get speed() { const v = this.body.linvel(); return Math.hypot(v.x, v.z); }
+  /** Fastest it travels (m/s), in its top gear. */
+  get topSpeed() { return DRIVE.maxSpeed; }
   get swingSpeed() { return Math.max(Math.abs(this.swingVel) * 2.5, Math.abs(this.steerVel)); }
   get cutting() { return this.loader.cutting || this.hoe.cutting; }
 

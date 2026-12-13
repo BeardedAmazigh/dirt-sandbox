@@ -99,6 +99,8 @@ export class Hud {
   private movedUnit: HTMLElement;
   private loadRow: HTMLElement;
   private movedLabel: HTMLElement;
+  private gear: HTMLElement;
+  private gearText: HTMLElement;
   private shown = '';
 
   constructor() {
@@ -110,6 +112,7 @@ export class Hud {
         <div class="row"><span class="label" data-k="travel">TRACKS</span><span class="big" data-k="speed">0.0</span><span class="unit">km/h</span></div>
         <div class="row" data-k="loadRow"><span class="label" data-k="loadLabel">BUCKET</span>
           <span class="bar"><span data-k="loadBar"></span></span><span class="unit" data-k="loadText">0.00 m³</span></div>
+        <div class="row"><span class="label">GEAR</span><span data-k="gear">4</span><span class="unit" data-k="gearText"></span></div>
         <div class="row"><span class="label" data-k="movedLabel">MOVED</span><span data-k="moved">0.0</span><span class="unit" data-k="movedUnit">m³</span></div>
         <div class="hint"><kbd>H</kbd> controls</div>
       </div>
@@ -118,25 +121,28 @@ export class Hud {
       <div class="panel help" data-k="help">
         <div class="title">CONTROLS</div>
         <div class="grid" data-k="keys"></div>
-        <div class="grid">
+        <div class="grid" style="margin-top: 6px">
+          <kbd>1</kbd><kbd>4</kbd><span>gear 1–4 (slow … full speed)</span>
+          <kbd>F</kbd><span></span><span>cruise control on / off (S stops)</span>
           <kbd>V</kbd><span></span><span>switch machine</span>
           <kbd>R</kbd><span></span><span>reset machine</span>
           <kbd>M</kbd><span></span><span>mute</span>
           <span class="mouse">drag</span><span></span><span>orbit camera · wheel zoom</span>
         </div>
-        <div class="foot">Gamepad: ISO layout · RT/LT drive · RB/LB turn · View: switch machine</div>
+        <div class="foot">Gamepad: ISO layout · RT/LT drive · RB/LB turn · X/B gear down / up · A cruise · View: switch machine</div>
       </div>`;
     document.body.appendChild(this.el);
     const q = (k: string) => this.el.querySelector(`[data-k="${k}"]`) as HTMLElement;
     this.speed = q('speed'); this.loadBar = q('loadBar'); this.loadText = q('loadText');
     this.moved = q('moved'); this.stats = q('stats'); this.help = q('help');
     this.title = q('title'); this.travel = q('travel'); this.keys = q('keys'); this.loadLabel = q('loadLabel');
+    this.gear = q('gear'); this.gearText = q('gearText');
     this.movedUnit = q('movedUnit'); this.loadRow = q('loadRow'); this.movedLabel = q('movedLabel');
   }
 
   toggleHelp() { this.help.classList.toggle('hidden'); }
 
-  update(ex: HudMachine, particles: number, fps: number, muted: boolean) {
+  update(ex: HudMachine, particles: number, fps: number, muted: boolean, gear?: { gear: number; of: number; top: number; cruise: boolean }) {
     if (this.shown !== ex.name + ex.travelLabel + (ex.loadLabel ?? '')) {
       this.shown = ex.name + ex.travelLabel + (ex.loadLabel ?? '');
       this.title.innerHTML = `${ex.name} <span class="model">${ex.model}</span>${ex.special ? ' <span class="special">SPECIAL</span>' : ''}`;
@@ -155,6 +161,10 @@ export class Hud {
       ? `${ex.load.toFixed(1)} / ${ex.bucketCapacity.toFixed(1)} t`
       : `${ex.load.toFixed(2)} ${ex.loadUnit ?? 'm³'}`;
     this.moved.textContent = ex.moved.toFixed(1);
+    if (gear) {
+      this.gear.textContent = `${gear.gear}`;
+      this.gearText.innerHTML = `/ ${gear.of} · up to ${(gear.top * 3.6).toFixed(gear.top * 3.6 < 10 ? 1 : 0)} km/h${gear.cruise ? ' · <span class="cruise">CRUISE</span>' : ''}`;
+    }
     this.stats.textContent = `${fps.toFixed(0)} fps · ${particles} soil grains${muted ? ' · muted' : ''}`;
   }
 }

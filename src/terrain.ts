@@ -16,6 +16,8 @@ export const N = 1536; // cells per side
 export const CELL = 0.25; // metres per cell: fine enough to show each bucket bite
 export const SIZE = N * CELL; // 384 m: the whole map is diggable
 export const HALF = SIZE / 2;
+/** How far below the old rock bed the diggable ground goes (m): deeper than any machine reaches. */
+const DIGGABLE_DEPTH = 120;
 const V = N + 1; // vertices per side
 const TILE = 64; // collider tile, in cells
 const TILES = N / TILE;
@@ -69,6 +71,12 @@ const COL_ROCK_HIGH = new THREE.Color('#cbc7bd');
 
 export class Terrain {
   rock = new Float32Array(V * V);
+  /**
+   * Where the solid rock under the topsoil was when the map was made. Under soil the ground goes
+   * on down as far as anyone digs (weathered rock, harder and stonier, see Stones): `rock` there
+   * is far below; only bare rock (crags, the quarry face) stays rock to the surface.
+   */
+  bed = new Float32Array(V * V);
   soil = new Float32Array(V * V);
   loose = new Float32Array(V * V);
   /** 0 = pristine meadow … 255 = fully disturbed (grass gone). */
@@ -145,8 +153,10 @@ export class Terrain {
       const xl = Math.max(0, ix - 4), xr = Math.min(N, ix + 4), zd = Math.max(0, iz - 4), zu = Math.min(N, iz + 4);
       const slope = Math.hypot(surf[iz * V + xr] - surf[iz * V + xl], surf[zu * V + ix] - surf[zd * V + ix]) / (8 * CELL);
       const d = soilDepthAt(ix * CELL - HALF, iz * CELL - HALF, surf[i], slope, lerpC(outc, ix, iz), lerpC(noise, ix, iz));
-      this.rock[i] = surf[i] - d;
-      this.soil[i] = d;
+      this.bed[i] = surf[i] - d;
+      const deep = d >= 0.05 ? DIGGABLE_DEPTH : 0;
+      this.rock[i] = surf[i] - d - deep;
+      this.soil[i] = d + deep;
     }
     this.loose.fill(0);
 
@@ -169,6 +179,9 @@ export class Terrain {
   }
 
   index(ix: number, iz: number) { return iz * V + ix; }
+  /** Topsoil left over the old rock bed at vertex i (m): 0 once dug down into the weathered rock below. */
+  topsoil(i: number) { return Math.max(0, this.rock[i] + this.soil[i] - this.bed[i]); }
+
   height(i: number) { return this.rock[i] + this.soil[i] + this.loose[i]; }
 
   toGrid(x: number) { return (x + HALF) / CELL; }

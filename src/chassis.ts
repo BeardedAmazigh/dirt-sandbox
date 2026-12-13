@@ -150,6 +150,13 @@ export abstract class TruckChassis {
   }
 
   get speed() { const v = this.body.linvel(); return Math.hypot(v.x, v.z); }
+  /** Fastest it travels (m/s), in its top gear. */
+  get topSpeed() { return this.spec.drive.maxSpeed; }
+  /**
+   * The selected gear's share of top speed (0..1): the governor holds the truck to it, and engine
+   * braking brings it back down to it after a change down.
+   */
+  speedLimit = 1;
   readonly beltSpeeds = [0, 0];
   readonly shoePitch = 1;
 
@@ -242,7 +249,7 @@ export abstract class TruckChassis {
     const want = against || thr === 0 ? 0 : Math.abs(thr);
     this.torque += (want - this.torque) * Math.min(1, dt / D.spool);
     const dirn = thr !== 0 ? Math.sign(thr) : Math.sign(vf);
-    const top = dirn >= 0 ? D.maxSpeed : D.maxReverse;
+    const top = (dirn >= 0 ? D.maxSpeed : D.maxReverse) * this.speedLimit;
     // The engine turns the driven wheels: its power and its governor go by how fast they turn, so
     // a wheel spinning on a slick patch runs out of power and revs rather than racing away.
     let spinW = 0, nDriven = 0;

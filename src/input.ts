@@ -1,6 +1,6 @@
 import type { ExcavatorInput } from './excavator';
 
-type Action = 'reset' | 'help' | 'mute' | 'switch' | 'seat';
+export type Action = 'reset' | 'help' | 'mute' | 'switch' | 'seat' | 'gear1' | 'gear2' | 'gear3' | 'gear4' | 'gearUp' | 'gearDown' | 'cruise';
 
 /** Keyboard + mouse + gamepad. Gamepad uses the common ISO excavator layout. */
 export class Input {
@@ -8,6 +8,7 @@ export class Input {
   private pressed = new Set<Action>();
   private padSwitch = false;
   private padSeat = false;
+  private padBtn: boolean[] = [];
   private drag = { active: false, x: 0, y: 0, dx: 0, dy: 0, wheel: 0 };
 
   constructor(el: HTMLElement) {
@@ -17,6 +18,11 @@ export class Input {
       if (e.code === 'KeyH') this.pressed.add('help');
       if (e.code === 'KeyM') this.pressed.add('mute');
       if (e.code === 'KeyC') this.pressed.add('seat');
+      if (!e.repeat) {
+        const g = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code);
+        if (g >= 0) this.pressed.add(`gear${g + 1}` as Action);
+        if (e.code === 'KeyF') this.pressed.add('cruise');
+      }
       if (e.code === 'KeyV' || e.code === 'Tab') { this.pressed.add('switch'); e.preventDefault(); }
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -76,6 +82,12 @@ export class Input {
       const seat = !!pad.buttons[9]?.pressed;
       if (seat && !this.padSeat) this.pressed.add('seat');
       this.padSeat = seat;
+      // A: cruise control on / off; B / X: gear up / down (on press).
+      for (const [b, a] of [[0, 'cruise'], [1, 'gearUp'], [2, 'gearDown']] as [number, Action][]) {
+        const down = !!pad.buttons[b]?.pressed;
+        if (down && !this.padBtn[b]) this.pressed.add(a);
+        this.padBtn[b] = down;
+      }
     }
   }
 

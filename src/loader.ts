@@ -172,6 +172,8 @@ export class WheelLoader {
   get tools() { return [this.bucketH]; }
   get bucketCapacity() { return this.bucketH.volume || 3; }
   get speed() { const v = this.body.linvel(); return Math.hypot(v.x, v.z); }
+  /** Fastest it travels (m/s), in its top gear. */
+  get topSpeed() { return DRIVE.maxSpeed; }
   /** For the shared audio: no track clank. */
   readonly beltSpeeds = [0, 0];
   readonly shoePitch = 1;

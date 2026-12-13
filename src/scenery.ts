@@ -279,7 +279,7 @@ export class Grass {
         const x = (gx + h2 - 0.5) * sp, z = (gz + h1 * 1.6 - 0.5) * sp;
         if (!T.inBounds(x, z, 1)) continue;
         const ix = Math.round(T.toGrid(x)), iz = Math.round(T.toGrid(z)), i = iz * V + ix;
-        if (T.soil[i] < 0.2 || T.disturbed[i] > 100) continue;
+        if (T.topsoil(i) < 0.2 || T.disturbed[i] > 100) continue;
         if (T.paved[i] && T.pavedK[i] > 40) continue;
         const y = T.heightAt(x, z);
         if (y < T.water[i] + 0.5) continue;
@@ -371,7 +371,7 @@ export class Bushes {
       const sl = Math.hypot(T.heightAt(x + 1, z) - T.heightAt(x - 1, z), T.heightAt(x, z + 1) - T.heightAt(x, z - 1)) / 2;
       if (!fertile(x, z, y, sl)) continue;
       const i = Math.round(T.toGrid(z)) * V + Math.round(T.toGrid(x));
-      if (T.soil[i] < 0.3) continue;
+      if (T.topsoil(i) < 0.3) continue;
       const s = 0.7 + r() * 0.8;
       q.setFromAxisAngle(up, r() * 6.28);
       spots.push(new THREE.Matrix4().compose(new THREE.Vector3(x, y - 0.1, z), q, new THREE.Vector3(s, s * (0.8 + r() * 0.4), s)));

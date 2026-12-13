@@ -143,6 +143,9 @@ export class Legs {
    *   z, m): walking, the body stands off from its feet by as much as that is off their centre,
    *   so that its weight stays over them.
    */
+  /** Walking speed at full stick (m/s). */
+  get topSpeed() { return WALK.speed; }
+
   step(dt: number, throttle: number, steer: number, machineCom = new THREE.Vector3()) {
     const { p: pos, q: rot } = this.pose();
     const qInv = rot.clone().invert();
