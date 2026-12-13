@@ -34,12 +34,21 @@ export let GRAIN_VOL = (2 * GRAIN_R) ** 3;
 /** Grain arrays (the GPU's budget); the CPU solver keeps to CPU_LIMIT of them. */
 const MAX = 32768;
 const CPU_LIMIT = 3400;
-/** Grains each worker thread takes on (the budget on threads; at most MAX). */
+/** Grains each worker thread takes on at most (the budget on threads; at most MAX). */
 const PER_THREAD = 3000;
+/**
+ * On threads, the grains in play are kept to as many as the threads solve in this share of a physics
+ * step (measured as they run): more and they fall behind, and the earth trails the buckets.
+ */
+const THREAD_BUDGET = 0.7;
+/** Fewest grains the threads are held to, however slow they run. */
+const THREAD_FLOOR = 2500;
 const MU_S = 0.85; // static friction, soil on soil / steel (~40°)
 const MU_K = 0.55; // kinetic friction
 const MU_GROUND = 0.9;
 let SUBSTEPS = 2;
+/** Most simulated time one solver step may carry, in physics steps (held steps add up to it). */
+const MAX_STEP_T = 6;
 let ITERS = 4;
 const V_MAX = 6;
 const V_FRESH = 2;
@@ -777,14 +786,17 @@ export class GranularSim {
   /** GPU: time of the steps not taken because the GPU was busy, carried into the next one. */
   private owed = 0;
   /** GPU: each bucket's and bed's pose (end of step) by step number, for the read-backs. */
-  private poses: { seq: number; m: Float32Array }[] = [];
-  /** GPU: steps sent since the step the positions in hand come from. */
-  private lag = 0;
+  private poses: { seq: number; m: Float32Array; clock: number }[] = [];
+  /** GPU / threads: time since the step the positions in hand come from (s), and that in steps. */
+  private lagT = 0;
+  get lag() { return Math.round(this.lagT / this.stepDt); }
+  /** Simulated time so far (s): each sent step's poses are stamped with it. */
+  private clock = 0;
 
   constructor(scene: THREE.Scene, private terrain: Terrain, private clods: Clods, device: GPUDevice | null = null, solver: GrainSolver = 'cpu') {
     this.device = device;
     this.start(this.pick(solver));
-    this.limit = this.capacity;
+    this.limit = this.startLimit;
     this.mesh = new THREE.InstancedMesh(rockGeometry(41, 1, 0),
       new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1, flatShading: true }), MAX);
     this.mesh.count = 0;
@@ -813,6 +825,31 @@ export class GranularSim {
   }
   /** Most grains in play at once (at most the budget; tests on a software GPU lower it). */
   limit = MAX;
+  /** The limit a solver starts with: on threads a modest one, fitted to their speed as they run. */
+  private get startLimit() { return this.gpu instanceof WorkerGrains ? Math.min(this.capacity, 6000) : this.capacity; }
+  /** On threads, fit limit to how fast they run (tests that set limit themselves turn this off). */
+  autoLimit = true;
+  /** Threads: time a grain takes them per substep (ms, smoothed). */
+  private grainCost = 0;
+  private tuned = 0;
+
+  /**
+   * Threads: from their timing of the step just read back, the cost of a grain per substep; every
+   * quarter second, the most grains they can solve in THREAD_BUDGET of a step. The limit comes down
+   * to it at once (the longest-resting grains merge into the ground), and goes up slowly.
+   */
+  private fitLimit() {
+    if (!this.autoLimit || !(this.gpu instanceof WorkerGrains)) return;
+    const st = this.gpu.stats;
+    if (!st.n || st.n < 500 || !st.sub) return;
+    const c = st.total / (st.n * st.sub);
+    this.grainCost = this.grainCost ? this.grainCost + (c - this.grainCost) * 0.08 : c;
+    if (++this.tuned % 15) return;
+    const fits = (THREAD_BUDGET * this.stepDt * 1000) / (this.grainCost * SUBSTEPS);
+    const want = Math.max(Math.min(THREAD_FLOOR, this.capacity), Math.min(this.capacity, fits));
+    this.limit = Math.round(want < this.limit ? want : Math.min(want, this.limit * 1.05 + 50));
+    if (this.n > this.limit + 200) { this.bakeOldest(this.n - this.limit); this.buildGrid(); }
+  }
 
   private solverParams() {
     return {
@@ -847,12 +884,12 @@ export class GranularSim {
       if (snap) this.applySnapshot(snap);
       this.gpu.destroy();
       this.gpu = null;
-      this.ops.length = 0; this.sent.length = 0; this.poses.length = 0; this.owed = 0; this.lag = 0;
+      this.ops.length = 0; this.sent.length = 0; this.poses.length = 0; this.owed = 0; this.lagT = 0;
       this.fresh = true;
       for (const bk of this.buckets) bk.catchUp.identity();
     }
     this.start(to);
-    this.limit = this.capacity;
+    this.limit = this.startLimit;
     if (this.n > this.limit) { this.bakeOldest(this.n - this.limit); this.buildGrid(); }
     if (this.gpu) {
       this.shapesDirty = true;
@@ -862,7 +899,7 @@ export class GranularSim {
         const I = i * 3;
         this.ops.push(OP_ADD, i, 0, 0, x[I], x[I + 1], x[I + 2], 0, v[I], v[I + 1], v[I + 2], 0);
       }
-      this.lag = 0;
+      this.lagT = 0;
     }
   }
   /** Tests: wait until the GPU has caught up and its read-backs are in. */
@@ -1180,23 +1217,28 @@ export class GranularSim {
       console.warn(`${this.solver} solver lost: soil grains now solved on the game's thread`);
       if (this.solver === 'gpu') this.device = null;
       this.gpu.destroy();
-      this.gpu = null; this.solver = 'main'; this.ops.length = 0; this.sent.length = 0; this.poses.length = 0; this.owed = 0; this.lag = 0; this.fresh = true;
+      this.gpu = null; this.solver = 'main'; this.ops.length = 0; this.sent.length = 0; this.poses.length = 0; this.owed = 0; this.lagT = 0; this.fresh = true;
       this.limit = CPU_LIMIT;
       if (this.n > this.limit) { this.bakeOldest(this.n - this.limit); this.buildGrid(); }
       for (const bk of this.buckets) bk.catchUp.identity();
       this.onBackendChange?.();
     }
     let held = false;
+    this.clock += dt;
     if (this.gpu) {
-      // The GPU still busy with earlier steps: this one is not sent, and the buckets keep the pose it
-      // last saw, so the next step takes the grains through the whole motion (with more substeps) and
-      // no bucket jumps past its load.
-      if (this.gpu.busy && this.owed < dt * (MAX_SUB / SUBSTEPS - 1)) { held = true; this.owed += dt; this.fresh = false; }
-      else {
-        // A step carrying the time of held ones takes as many more substeps.
-        this.gpuStep(dt + this.owed, Math.min(MAX_SUB, SUBSTEPS * Math.round(1 + this.owed / dt)));
-        this.owed = 0;
-      }
+      const snap = this.gpu.takeSnapshot();
+      this.fresh = !!snap;
+      if (snap) { this.applySnapshot(snap); this.fitLimit(); }
+      // The solver still busy with earlier steps: this one is not sent, and the buckets keep the pose
+      // it last saw, so the next step takes the grains through the whole motion and no bucket ever
+      // jumps past its load, however far behind the solver runs. A step carrying the time of held
+      // ones solves it in substeps of up to a whole physics step (half the work of the usual two), so
+      // a solver that has fallen behind catches up; past MAX_STEP_T the grains run slower than the
+      // clock (the buckets' paths are still whole).
+      const ticks = Math.round(1 + this.owed / dt);
+      if (this.gpu.busy || !this.gpuStep(Math.min(dt + this.owed, MAX_STEP_T * dt), ticks > 1 ? Math.min(MAX_SUB, ticks) : SUBSTEPS)) {
+        held = true; this.owed += dt;
+      } else this.owed = 0;
       if (this.n > 0) this.settle(dt); else for (const bk of this.buckets) bk.load = 0;
     } else if (this.n > 0) {
       const h = dt / SUBSTEPS;
@@ -1249,12 +1291,9 @@ export class GranularSim {
     D[o + 48] = centre.x; D[o + 49] = centre.y; D[o + 50] = centre.z; D[o + 51] = radius;
   }
 
-  /** Send this step to the GPU: the edits, the solids' poses per substep, the bed heaps; take in any read-back. */
-  private gpuStep(dt: number, SUB: number) {
+  /** Send this step to the GPU or the threads: the edits, the solids' poses per substep, the bed heaps. False if not taken. */
+  private gpuStep(dt: number, SUB: number): boolean {
     const gpu = this.gpu!;
-    const snap = gpu.takeSnapshot();
-    this.fresh = !!snap;
-    if (snap) this.applySnapshot(snap);
     if (this.shapesDirty) this.packShapes();
     const bks = this.buckets.filter((b) => b.ok), beds = this.beds;
     const nB = bks.length, nBed = beds.length;
@@ -1308,10 +1347,11 @@ export class GranularSim {
       const all: (Bucket | Bed)[] = [...this.buckets, ...this.beds];
       const m = new Float32Array(all.length * 16);
       all.forEach((b, k) => m.set(b.m1.elements, k * 16));
-      this.poses.push({ seq, m });
+      this.poses.push({ seq, m, clock: this.clock });
       if (this.poses.length > 24) this.poses.shift();
-      this.lag = seq - this.snapSeq;
+      return true;
     }
+    return false;
   }
   /** Step number of the positions in hand. */
   private snapSeq = 0;
@@ -1320,6 +1360,7 @@ export class GranularSim {
   private snapPoses() {
     const all: (Bucket | Bed)[] = [...this.buckets, ...this.beds];
     const rec = this.poses.find((p) => p.seq === this.snapSeq);
+    this.lagT = rec ? this.clock - rec.clock : 0;
     all.forEach((b, k) => {
       if (rec && rec.m.length >= (k + 1) * 16) b.ms.fromArray(rec.m, k * 16); else b.ms.copy(b.m1);
       if (b instanceof Bucket) b.catchUp.copy(b.m1).multiply(this.t6.copy(b.ms).invert());
@@ -1678,7 +1719,7 @@ export class GranularSim {
     this.bucketGrid();
     const gh = T.half;
     // Grains made since the read-back's step are where they were made, not yet moved by the GPU.
-    const young = this.gpu ? (this.lag + 1.5) * dt : 0;
+    const young = this.gpu ? this.lagT + 1.5 * dt : 0;
     for (let i = this.n - 1; i >= 0; i--) {
       const I = i * 3;
       this.age[i] += dt;
@@ -1798,7 +1839,7 @@ export class GranularSim {
     let colours = false;
     // GPU: the positions are a few steps old. Grains in a bucket are drawn carried along with it to
     // where it is now; grains in flight, carried on along their paths (not into the ground).
-    const lagT = this.gpu ? Math.min(0.1, this.lag * this.stepDt) : 0, young = lagT + 1.5 * this.stepDt, T = this.terrain;
+    const lagT = this.gpu ? Math.min(0.15, this.lagT) : 0, young = lagT + 1.5 * this.stepDt, T = this.terrain;
     for (let i = 0; i < this.n; i++) {
       const I = i * 3, Q = i * 4;
       const vx = this.v[I], vz = this.v[I + 2];

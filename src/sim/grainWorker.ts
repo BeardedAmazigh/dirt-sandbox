@@ -167,6 +167,9 @@ const cum = new Int32Array(BINS + 1);
 /** A ghost's work, and a thread's syncing, against a solved grain's (for choosing how many threads). */
 const GHOST_COST = 0.3, SYNC_COST = 120;
 const binSlab = new Int32Array(BINS);
+/** Each grain's reach this step (m): how far it can move. */
+let reach = new Float32Array(0);
+function ensureReach(n: number) { if (reach.length < n) reach = new Float32Array(Math.max(n, reach.length * 2, 1024)); }
 
 function ensureMaster(n: number) {
   if (MX.length >= n * 4) return;
@@ -222,20 +225,25 @@ async function coordinate(m: StepMsg) {
     return;
   }
   // Slabs along the axis the grains spread most on, cut where each holds n / T of them.
-  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, vTop = 0;
+  // Grains touch from 2R apart (pairs are gathered PAIR_MARGIN further), and in the step each moves
+  // at most its speed plus what it can gain per substep. A bucket pushing a grain moves it with the
+  // steel, faster than its (capped) velocity: so each grain may also move as far as the fastest point
+  // of a solid does in the step. Two grains on either side of a cut can meet if they are closer than
+  // the base distance plus both their reaches: so a grain is a ghost of the next slab if it is within
+  // its own reach plus the fastest grain's of the cut (one grain flying past does not widen every halo).
+  const T_step = m.h * m.sub, gain = prm.dvMax * m.sub, sTr = solidTravel(m);
+  ensureReach(n);
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, reachTop = 0, reachSum = 0;
   for (let i = 0; i < n; i++) {
     const x = MX[i * 4], z = MX[i * 4 + 2];
     if (x < x0) x0 = x; if (x > x1) x1 = x; if (z < z0) z0 = z; if (z > z1) z1 = z;
-    const v2 = MV[i * 4] ** 2 + MV[i * 4 + 1] ** 2 + MV[i * 4 + 2] ** 2;
-    if (v2 > vTop) vTop = v2;
+    const r = Math.min(prm.vMax, Math.hypot(MV[i * 4], MV[i * 4 + 1], MV[i * 4 + 2]) + gain) * T_step + sTr;
+    reach[i] = r; reachSum += r;
+    if (r > reachTop) reachTop = r;
   }
-  // Grains touch from 2R apart (pairs are gathered PAIR_MARGIN further), and in the step each moves
-  // at most its speed plus what it can gain per substep: a ghost from further out cannot be met.
-  // A bucket pushing a grain moves it with the steel, faster than its (capped) velocity: so each grain
-  // may also move as far as the fastest point of a solid does in the step.
-  const T_step = m.h * m.sub;
-  const vReach = Math.min(prm.vMax, Math.sqrt(vTop) + prm.dvMax * m.sub);
-  const margin = 2 * prm.R + PAIR_MARGIN + 2 * (vReach * T_step + solidTravel(m)) + 0.01;
+  const base = 2 * prm.R + PAIR_MARGIN + 0.01 + reachTop;
+  // For choosing the cuts, a typical grain's halo.
+  const margin = base + reachSum / n;
   const ax = x1 - x0 >= z1 - z0 ? 0 : 2;
   const lo = ax === 0 ? x0 : z0, span = Math.max(1e-3, (ax === 0 ? x1 - x0 : z1 - z0));
   const bw = span / (BINS - 1);
@@ -280,9 +288,9 @@ async function coordinate(m: StepMsg) {
   const ghosts: number[][][] = Array.from({ length: T }, () => Array.from({ length: T }, () => []));
   if (T > 1) {
     for (let i = 0; i < n; i++) {
-      const c = MX[i * 4 + ax], o = owner[i];
-      for (let k = o - 1; k >= 0 && c - margin < slabHi(k); k--) ghosts[k][o].push(i);
-      for (let k = o + 1; k < T && c + margin >= slabLo(k); k++) ghosts[k][o].push(i);
+      const c = MX[i * 4 + ax], o = owner[i], mg = base + reach[i];
+      for (let k = o - 1; k >= 0 && c - mg < slabHi(k); k--) ghosts[k][o].push(i);
+      for (let k = o + 1; k < T && c + mg >= slabLo(k); k++) ghosts[k][o].push(i);
     }
   }
   const msgs: SlabMsg[] = [];
@@ -330,7 +338,7 @@ async function coordinate(m: StepMsg) {
     }
   });
   const x = MX.slice(0, n * 4), v = MV.slice(0, n * 4);
-  const stats = { total: performance.now() - tStart, split: tSplit, solve: lastSolve, wait: lastWait, nb: lastNb, m: msgs[0].m, g: msgs[0].g };
+  const stats = { total: performance.now() - tStart, split: tSplit, solve: lastSolve, wait: lastWait, nb: lastNb, m: msgs[0].m, g: msgs[0].g, margin, reachTop, solid: sTr, sub: m.sub, n };
   ctx.postMessage({ t: 'snap', seq: m.seq, n, x, v, threads: T, stats }, [x.buffer, v.buffer]);
 }
 

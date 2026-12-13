@@ -1,5 +1,11 @@
 import { Terrain, N } from '../terrain';
-import { GpuParams, GrainBackend, MAX_BEHIND, Snapshot, StepInput } from './grainLayout';
+import { GpuParams, GrainBackend, Snapshot, StepInput } from './grainLayout';
+
+/**
+ * Steps in the threads' queue at most: one being solved and the next waiting. More would not solve
+ * any faster (the threads take them one at a time), only make the positions in hand older.
+ */
+const MAX_QUEUED = 2;
 import type { SlabParams } from './grainSlab';
 
 /**
@@ -12,6 +18,8 @@ import type { SlabParams } from './grainSlab';
 
 /** Threads for the grains: every core but the one the game runs on and one for the browser (and water). */
 export function grainThreads() {
+  const asked = typeof location !== 'undefined' ? Number(new URLSearchParams(location.search).get('threads')) : 0;
+  if (asked >= 1) return Math.min(16, Math.floor(asked));
   const hc = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4;
   return Math.max(1, Math.min(16, hc - 2));
 }
@@ -68,7 +76,7 @@ export class WorkerGrains implements GrainBackend {
   }
 
   /** Thread 0's timing of the last step (ms): all of it, cutting into slabs, solving its slab, waiting on halos. */
-  stats = { total: 0, split: 0, solve: 0, wait: 0, nb: 0, m: 0, g: 0 };
+  stats = { total: 0, split: 0, solve: 0, wait: 0, nb: 0, m: 0, g: 0, n: 0, sub: 0 };
   private onMessage(m: { t: string; seq: number; n: number; x: Float32Array; v: Float32Array; threads?: number; message?: string; stats?: WorkerGrains['stats'] }) {
     if (m.t === 'error') { console.error('grain thread error:', m.message); this.lost = true; return; }
     if (m.t !== 'snap') return;
@@ -82,7 +90,7 @@ export class WorkerGrains implements GrainBackend {
     if (this.behind <= 0) { const w = this.waiters; this.waiters = []; for (const f of w) f(); }
   }
 
-  get busy() { return this.behind >= MAX_BEHIND; }
+  get busy() { return this.behind >= MAX_QUEUED; }
   get lastSeq() { return this.seq; }
 
   setShapes(data: Float32Array) {
