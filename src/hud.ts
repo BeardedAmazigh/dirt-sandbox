@@ -52,6 +52,13 @@ const HELP: Record<string, string> = {
           <kbd>Q</kbd><kbd>E</kbd><span>side-shift blade left / right</span>
           <kbd>T</kbd><kbd>G</kbd><span>front blade up / down</span>
           <kbd>B</kbd><kbd>N</kbd><span>ripper up / down</span>`,
+  BULLDOZER: `
+          <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse</span>
+          <kbd>A</kbd><kbd>D</kbd><span>turn</span>
+          <kbd>I</kbd><kbd>K</kbd><span>blade up / down</span>
+          <kbd>U</kbd><kbd>O</kbd><span>blade pitch back / forward</span>
+          <kbd>Q</kbd><kbd>E</kbd><span>tilt blade (left / right end up)</span>
+          <kbd>B</kbd><kbd>N</kbd><span>ripper up / down</span>`,
   'DUMP TRUCK': `
           <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse (brake)</span>
           <kbd>A</kbd><kbd>D</kbd><span>steer</span>

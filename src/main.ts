@@ -29,9 +29,11 @@ import { loadCarRig, CAR_CW } from './carModel';
 import { loadWalkerRig } from './walkerModel';
 import { loadBackhoeRig } from './backhoeModel';
 import { BackhoeLoader } from './backhoe';
+import { Dozer } from './dozer';
+import { buildDozer } from './dozerModel';
 import type { TreeHitters } from './trees';
 
-type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader | Car;
+type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader | Car | Dozer;
 
 const PHYSICS_DT = 1 / 60;
 const CRANE_AT = { x: 24, z: 8, yaw: Math.PI * 0.5 };
@@ -40,6 +42,7 @@ const MOBILE_CRANE_AT = { x: -8, z: 24, yaw: Math.PI * 0.5 }; // its boom reache
 const CAR_AT = { x: -3, z: -1, yaw: -Math.PI * 0.3 };
 const WAGON_AT = { x: -16, z: -12, yaw: -Math.PI * 0.75 }; // in the open beside the grader
 const HAULER_AT = { x: 19, z: -11, yaw: Math.PI * 0.62 };
+const DOZER_AT = { x: 30, z: -1.5, yaw: Math.PI * 0.25 }; // open meadow ahead of it to push in
 const WALKER_AT = { x: -4, z: -14, yaw: Math.PI * 0.15 };
 /**
  * Special machines are not part of the standard fleet: later they will be unlocked through
@@ -187,6 +190,7 @@ async function main() {
   } catch (e) {
     console.warn('Backhoe loader model failed to load; it is not available.', e);
   }
+  const dozer = new Dozer(scene, world, terrain, grains, boulders, buildDozer(), DOZER_AT.x, DOZER_AT.z, DOZER_AT.yaw);
   let walker: Excavator | null = null;
   if (SPECIALS_UNLOCKED) {
     try {
@@ -196,7 +200,7 @@ async function main() {
       console.warn('Walking excavator model failed to load; it is not available.', e);
     }
   }
-  const machines: Machine[] = [excavator, loader, backhoe, grader, truck, hauler, crane, crane2, car, wagon, walker].filter((m): m is Machine => !!m);
+  const machines: Machine[] = [excavator, loader, backhoe, dozer, grader, truck, hauler, crane, crane2, car, wagon, walker].filter((m): m is Machine => !!m);
   // The crane's hook takes hold of loose things, not of the other machines.
   for (const c of [crane, crane2]) if (c) for (const m of machines) c.noLift.add(m.body.handle);
   let active: Machine = excavator;
@@ -210,6 +214,7 @@ async function main() {
         : m === loader ? { idle: 'idle_deep', base: 34, wheels: true, level: 1.1 }
           : m === backhoe ? { idle: 'idle', base: 50, wheels: true, level: 0.85 }
             : m === grader ? { idle: 'idle_deep', base: 31, wheels: true }
+              : m === dozer ? { idle: 'idle_deep', base: 27, tracks: true, level: 1.25 }
               : m === truck ? { idle: 'truck_idle', base: 40, truck: true, level: 1.05 }
                 : m === hauler ? { idle: 'truck_idle', base: 34, truck: true, level: 1.15 }
                   : m === crane2 ? { idle: 'idle_deep', base: 29, wheels: true, level: 1.1 }
@@ -254,7 +259,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, backhoe, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, terrain, grains, rubble, boulders, forest, props, water, audio, ctl, world, cam, renderer,
+    excavator, loader, backhoe, dozer, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, terrain, grains, rubble, boulders, forest, props, water, audio, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -293,6 +298,7 @@ async function main() {
     forest.beforeStep(treeHitters);
     // (Rapier only runs contact hooks when it is given an event queue to fill.)
     world.step(stepEvents, forest.hooks);
+    boulders.surface(terrain);
     forest.step(PHYSICS_DT, treeHitters);
     props.step(PHYSICS_DT, treeHitters);
     terrain.relax(4);

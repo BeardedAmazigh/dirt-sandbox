@@ -36,6 +36,12 @@ const TAN_MUD_STOP = Math.tan((11 * Math.PI) / 180);
 
 export { surfaceAt };
 
+/** What a dozer blade's sweep did and felt (see Terrain.bladeCut). */
+export interface BladeCut {
+  loose: number; native: number; areaNative: number; areaLoose: number; heap: number; onRock: number;
+  nx: number; nz: number; nv: number;
+}
+
 const COL_GRASS_A = new THREE.Color('#4f7a30');
 const COL_GRASS_B = new THREE.Color('#7b9a42');
 const COL_GRASS_DRY = new THREE.Color('#a39c58');
@@ -338,6 +344,104 @@ export class Terrain {
     if (m <= 0.005) return 0;
     this.soil[i] -= m; this.loose[i] += m;
     this.disturb(ix, iz, 255, 120);
+    this.markDirty(ix, iz);
+    return m * CELL * CELL;
+  }
+
+  /**
+   * A dozer blade's sweep. The steel's footprint is a rotated rectangle: `along` the blade's
+   * forward direction (fx, fz) from its back plate (−back) to just past its face (0.05), and
+   * `side` across it (−halfW…halfW along (−fz, fx)), measured from the cutting edge's middle
+   * (cx, cz). Everything standing above the cutting edge there (edgeY + slope·side) is taken,
+   * loose first, then native soil down to the rock, and goes down again just ahead of the face
+   * (or behind the blade when it backs up), spread over the next metre or so: the heap the blade
+   * shoves along, which then slumps at its angle of repose and spills off the blade's ends.
+   * A heap standing higher than the blade's top (topY) spills over it, behind the blade.
+   *
+   * It also reports what the machine feels: the cross-section (m²) of native soil and of loose
+   * fill the edge is cutting through just ahead of it, and the loose heap in front of the blade
+   * standing above the edge (m³). `out.nx/nz/nv` sum where native soil was cut (for rocks in it).
+   */
+  bladeCut(cx: number, cz: number, fx: number, fz: number, halfW: number, back: number,
+           edgeY: number, slope: number, topY: number, dir: number, out: BladeCut) {
+    out.loose = 0; out.native = 0; out.areaNative = 0; out.areaLoose = 0; out.heap = 0; out.onRock = 0;
+    out.nx = 0; out.nz = 0; out.nv = 0;
+    const sx = -fz, sz = fx, area = CELL * CELL;
+    const reach = back + 3.6, r = Math.hypot(halfW + 0.6, reach);
+    const ix0 = Math.max(2, Math.floor(this.toGrid(cx - r))), ix1 = Math.min(N - 2, Math.ceil(this.toGrid(cx + r)));
+    const iz0 = Math.max(2, Math.floor(this.toGrid(cz - r))), iz1 = Math.min(N - 2, Math.ceil(this.toGrid(cz + r)));
+    if (ix0 > ix1 || iz0 > iz1) return;
+    // Spread of the shoved earth ahead of the face: deterministic jitter per cell and step.
+    this.bladeSeq = (this.bladeSeq + 1) & 1023;
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const x = ix * CELL - HALF - cx, z = iz * CELL - HALF - cz;
+        const along = x * fx + z * fz, side = x * sx + z * sz;
+        if (along < -back - 0.05 || along > reach || Math.abs(side) > halfW + 0.5) continue;
+        const i = iz * V + ix;
+        const e = edgeY + slope * THREE.MathUtils.clamp(side, -halfW, halfW);
+        const h = this.rock[i] + this.soil[i] + this.loose[i];
+        if (along > 0.05) {
+          if (Math.abs(side) > halfW) continue;
+          // Ahead: the edge's cut (a strip just in front) and the heap.
+          if (along < 0.45) {
+            const native = this.rock[i] + this.soil[i];
+            const depthN = Math.max(0, native - Math.max(e, this.rock[i]));
+            const depthL = Math.max(0, Math.min(this.loose[i], h - Math.max(e, native)));
+            out.areaNative += depthN * CELL / 2; out.areaLoose += depthL * CELL / 2;
+            if (this.rock[i] > e + 0.02) out.onRock = Math.max(out.onRock, this.rock[i] - e);
+          }
+          out.heap += Math.max(0, Math.min(this.loose[i], h - e)) * area;
+          continue;
+        }
+        if (Math.abs(side) > halfW) continue;
+        // Under the steel.
+        const floor = Math.max(e, this.rock[i]);
+        if (h <= floor + 0.003) continue;
+        const depth = h - floor;
+        const fromLoose = Math.min(this.loose[i], depth);
+        this.loose[i] -= fromLoose;
+        const fromSoil = Math.min(this.soil[i], depth - fromLoose);
+        this.soil[i] -= fromSoil;
+        const took = (fromLoose + fromSoil) * area;
+        if (took <= 0) continue;
+        out.loose += fromLoose * area; out.native += fromSoil * area;
+        if (fromSoil > 0) {
+          this.fresh[i] = 1;
+          out.nx += (ix * CELL - HALF) * fromSoil * area; out.nz += (iz * CELL - HALF) * fromSoil * area; out.nv += fromSoil * area;
+        }
+        this.disturb(ix, iz, 255, 140);
+        this.markDirty(ix, iz);
+        // Where it goes: ahead of the face (or behind the back plate, backing up), across from
+        // where it was; the blade's wings turn the earth at its ends in a little.
+        const j = hash2(ix * 7 + this.bladeSeq, iz * 13 - this.bladeSeq);
+        const s = Math.abs(side) > halfW - 0.5 ? side * 0.9 : side;
+        let a = dir >= 0 ? 0.3 + j * 0.9 : -back - 0.3 - j * 0.6;
+        let px = cx + fx * a + sx * s, pz = cz + fz * a + sz * s;
+        if (dir >= 0 && this.heightAt(px, pz) > topY) {
+          // Heaped over the top: it rolls back over the blade.
+          a = -back - 0.25 - j * 0.5;
+          px = cx + fx * a + sx * s; pz = cz + fz * a + sz * s;
+        }
+        this.depositAt(px, pz, took);
+      }
+    }
+  }
+  private bladeSeq = 0;
+
+  /**
+   * A ripper shank below the rock surface at (x, z) breaks the rock it reaches, down to floorY
+   * and at most `maxDepth` deeper than the rock surface there: broken rock becomes loose rubble
+   * in place (the surface does not move). Returns the rock volume broken (m³).
+   */
+  breakRock(x: number, z: number, floorY: number, maxDepth: number): number {
+    const ix = Math.round(this.toGrid(x)), iz = Math.round(this.toGrid(z));
+    if (ix < 2 || iz < 2 || ix > N - 2 || iz > N - 2) return 0;
+    const i = iz * V + ix;
+    const m = Math.min(maxDepth, this.rock[i] - floorY);
+    if (m <= 0.002) return 0;
+    this.rock[i] -= m; this.loose[i] += m;
+    this.disturb(ix, iz, 255, 140);
     this.markDirty(ix, iz);
     return m * CELL * CELL;
   }

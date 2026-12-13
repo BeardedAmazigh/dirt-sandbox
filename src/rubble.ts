@@ -61,7 +61,8 @@ export class Rubble {
     const loose = T.loose[i], dist = T.disturbed[i];
     let p: number, s0: number, s1: number;
     if (T.soil[i] + loose < 0.06) return null; // bare rock
-    if (loose > 0.03) { p = 0.55; s0 = 0.07; s1 = 0.2; } // dumped: rubbly
+    if (loose > 0.35) { p = 0.8; s0 = 0.09; s1 = 0.26; } // a shoved heap or spoil pile: chunky
+    else if (loose > 0.03) { p = 0.55; s0 = 0.07; s1 = 0.2; } // dumped: rubbly
     else if (dist > 150) { p = 0.3; s0 = 0.05; s1 = 0.13; } // cut: crumbs
     else if (dist > 25) { p = 0.07; s0 = 0.045; s1 = 0.1; } // turf by a dig: strays
     else return null;

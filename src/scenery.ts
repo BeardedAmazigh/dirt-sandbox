@@ -495,16 +495,25 @@ const ROCK_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness:
 
 /** Loose boulders all over the map: dynamic bodies that roll, tumble and can be shoved. */
 export class Boulders {
-  items: { body: RAPIER.RigidBody; variant: number; slot: number; size: number }[] = [];
+  items: { body: RAPIER.RigidBody; variant: number; slot: number; size: number; dug?: boolean }[] = [];
   private meshes: THREE.InstancedMesh[] = [];
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private p = new THREE.Vector3();
   private sc = new THREE.Vector3();
+  private geos: THREE.BufferGeometry[];
+  /** Per variant: slots not yet used by a dug-out rock. */
+  private free: number[][] = [];
+  /** Dug-out rocks, oldest first (the oldest is reused when there is no free slot). */
+  private dug: Boulders['items'] = [];
+  private r = rng(77);
+  /** Rocks dug out of the ground so far. */
+  unearthed = 0;
 
-  constructor(scene: THREE.Scene, world: RAPIER.World, terrain: Terrain, pack?: Vegetation | null) {
+  constructor(scene: THREE.Scene, private world: RAPIER.World, terrain: Terrain, pack?: Vegetation | null) {
     const r = rng(5);
-    const geos = rockShapes(pack), NV = geos.length, far = geos.map(reach);
+    const geos = this.geos = rockShapes(pack);
+    const NV = geos.length, far = geos.map(reach);
     const spots: { x: number; z: number; size: number; v: number }[] = [];
     // A rubble pile at the foot of the quarry face, plus a few meadow erratics (as before).
     for (let i = 0; i < 26; i++) spots.push({ x: -6 + (r() * 2 - 1) * 14, z: -30 + r() * 5, size: 0.35 + r() * 0.6, v: i % NV });
@@ -527,19 +536,17 @@ export class Boulders {
     const perVar = new Array(NV).fill(0);
     for (const sp of spots) {
       const y = terrain.heightAt(sp.x, sp.z) + sp.size * Math.max(0.75, far[sp.v] * 0.8);
-      const body = world.createRigidBody(
-        RAPIER.RigidBodyDesc.dynamic().setTranslation(sp.x, y, sp.z).setLinearDamping(0.1).setAngularDamping(0.4)
-          .setRotation(this.q.setFromEuler(new THREE.Euler(r() * 3, r() * 3, r() * 3)).clone()),
-      );
-      world.createCollider(
-        RAPIER.ColliderDesc.convexHull(scaledHull(geos[sp.v], sp.size))!.setDensity(2600).setFriction(0.9)
-          .setCollisionGroups(GROUPS_EXTRA.prop), body,
-      );
+      const body = this.makeBody(sp.v, sp.size, sp.x, y, sp.z, this.q.setFromEuler(new THREE.Euler(r() * 3, r() * 3, r() * 3)));
       this.items.push({ body, variant: sp.v, slot: perVar[sp.v]++, size: sp.size });
     }
+    // Room for the rocks a dozer turns up out of the ground.
+    const pool = Math.ceil(DUG_MAX / NV);
     for (let v = 0; v < NV; v++) {
-      const im = new THREE.InstancedMesh(geos[v], ROCK_MAT, Math.max(1, perVar[v]));
-      im.count = perVar[v];
+      const im = new THREE.InstancedMesh(geos[v], ROCK_MAT, perVar[v] + pool);
+      this.free.push(Array.from({ length: pool }, (_, k) => perVar[v] + pool - 1 - k));
+      this.m.makeScale(0, 0, 0);
+      for (let k = perVar[v]; k < perVar[v] + pool; k++) im.setMatrixAt(k, this.m);
+      for (let k = 0; k < perVar[v] + pool; k++) im.setColorAt(k, ROCK_PLAIN);
       im.castShadow = im.receiveShadow = true;
       im.layers.enable(LAYER_OUTLINE);
       im.frustumCulled = false;
@@ -547,6 +554,65 @@ export class Boulders {
       this.meshes.push(im);
     }
     this.sync(true);
+  }
+
+  private makeBody(v: number, size: number, x: number, y: number, z: number, q: THREE.Quaternion) {
+    const body = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setLinearDamping(0.1).setAngularDamping(0.4).setRotation(q.clone()),
+    );
+    this.world.createCollider(
+      RAPIER.ColliderDesc.convexHull(scaledHull(this.geos[v], size))!.setDensity(2600).setFriction(0.9)
+        .setCollisionGroups(GROUPS_EXTRA.prop), body,
+    );
+    return body;
+  }
+
+  /**
+   * A rock turned up out of the ground (a dozer's blade or ripper): a loose boulder of about
+   * `size` m radius at (x, y, z), moving with (vx, vy, vz). Past DUG_MAX of them, the oldest
+   * one dug out is taken away to make room.
+   */
+  spawn(x: number, y: number, z: number, size: number, vx = 0, vy = 0, vz = 0) {
+    const v = Math.floor(this.r() * this.geos.length);
+    let slot = this.free[v].pop();
+    if (slot === undefined) {
+      const k = this.dug.findIndex((d) => d.variant === v);
+      if (k < 0) return null;
+      const old = this.dug.splice(k, 1)[0];
+      this.world.removeRigidBody(old.body);
+      this.items.splice(this.items.indexOf(old), 1);
+      slot = old.slot;
+    }
+    const q = this.q.setFromEuler(new THREE.Euler(this.r() * 6.28, this.r() * 6.28, this.r() * 6.28));
+    const body = this.makeBody(v, size, x, y, z, q);
+    body.setLinvel({ x: vx, y: vy, z: vz }, true);
+    body.setAngvel({ x: (this.r() - 0.5) * 2, y: (this.r() - 0.5) * 2, z: (this.r() - 0.5) * 2 }, true);
+    const item = { body, variant: v, slot, size, dug: true };
+    this.items.push(item);
+    this.dug.push(item);
+    // Earthy: fresh out of the ground, not weathered grey.
+    this.meshes[v].setColorAt(slot, ROCK_DUG[Math.floor(this.r() * ROCK_DUG.length)]);
+    if (this.meshes[v].instanceColor) this.meshes[v].instanceColor.needsUpdate = true;
+    this.unearthed++;
+    return item;
+  }
+
+  /**
+   * Boulders the ground has risen over (earth shoved or dumped onto them) work their way back up
+   * to its surface, as stones do in a heap that is moving; the ground's collider would otherwise
+   * push a buried one further down, out of the world. Call after each physics step.
+   */
+  surface(terrain: Terrain) {
+    for (const b of this.items) {
+      if (b.body.isSleeping()) continue;
+      const t = b.body.translation();
+      if (!terrain.inBounds(t.x, t.z, 1)) continue;
+      const h = terrain.heightAt(t.x, t.z);
+      if (t.y > h - b.size * 0.25) continue;
+      b.body.setTranslation({ x: t.x, y: h + b.size * 0.45, z: t.z }, true);
+      const v = b.body.linvel();
+      if (v.y < 0) b.body.setLinvel({ x: v.x, y: 0, z: v.z }, true);
+    }
   }
 
   sync(all = false) {
@@ -561,6 +627,11 @@ export class Boulders {
     for (const v of touched) this.meshes[v].instanceMatrix.needsUpdate = true;
   }
 }
+
+/** Most dug-out rocks lying about at once. */
+const DUG_MAX = 160;
+const ROCK_PLAIN = new THREE.Color(1, 1, 1);
+const ROCK_DUG = ['#e7b78d', '#d9a77e', '#cfc0ae', '#e3c09a'].map((c) => new THREE.Color(c));
 
 /** Big rocks bedded in the ground: fixed, too heavy for the machine to move. */
 export class Rocks {

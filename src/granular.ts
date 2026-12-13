@@ -718,6 +718,17 @@ export class GranularSim {
     return b;
   }
 
+  /**
+   * A clod of earth (GRAIN_VOL of it, which the caller has already taken from the ground) set
+   * loose at (x, y, z) moving with (vx, vy, vz): earth tumbling off a dozer's heap. Returns false,
+   * adding nothing, when the grains are near their budget (diggers need them more).
+   */
+  spill(x: number, y: number, z: number, vx: number, vy: number, vz: number): boolean {
+    if (this.n >= MAX - 400) return false;
+    this.add(x, y, z, vx, vy, vz);
+    return true;
+  }
+
   /** Register a tipping body's load space (see Bed). */
   attachBed(obj: THREE.Object3D, spec: BedSpec): Bed {
     const b = new Bed(obj, spec);
