@@ -23,6 +23,10 @@ const TILE = 64; // collider tile, in cells
 const TILES = N / TILE;
 /** Render chunks (cells per side) and their level-of-detail vertex steps. */
 const CH = 64;
+// Relaxation blocks (cells): each keeps its own dirty rectangle, so edits far apart (a dig here, a
+// truck's ruts there) relax only around themselves rather than over the rectangle spanning both.
+const RB = 32;
+const RBS = N / RB;
 const CHUNKS = N / CH;
 const LOD_STEPS = [1, 2, 4, 8];
 const LOD_DIST = [24, 60, 140];
@@ -100,13 +104,24 @@ export class Terrain {
   private editRect = new Int32Array(CHUNKS * CHUNKS * 4).fill(-1);
   private lodIndex: THREE.BufferAttribute[] = [];
   private view = new THREE.Vector3(4, 0, 6);
-  private body: RAPIER.RigidBody;
-  // The physics collider is split into tiles so a dig only rebuilds the tiles it touched.
+  // The physics collider is split into tiles so a dig only rebuilds the tiles it touched. Each tile
+  // hangs on its own fixed body: Rapier wakes everything touching a body whose colliders change, so
+  // one shared body would wake every sleeping object on the map at each rebuild during a dig.
+  private tileBodies: (RAPIER.RigidBody | null)[] = new Array(TILES * TILES).fill(null);
   private tiles: (RAPIER.Collider | null)[] = new Array(TILES * TILES).fill(null);
   private tileDirty = new Uint8Array(TILES * TILES);
 
-  // Dirty rectangle for relaxation (vertex coords, inclusive).
-  private rx0 = V; private rz0 = V; private rx1 = -1; private rz1 = -1;
+  // Dirty rectangles for relaxation, one per RB block (vertex coords, inclusive; x0 < 0: clean), and
+  // the blocks that have one. relaxScan holds one iteration's scan rectangles.
+  private relaxRect = new Int32Array(RBS * RBS * 4).fill(-1);
+  private relaxList: number[] = [];
+  private relaxScan = new Int32Array(RBS * RBS * 4).fill(-1);
+  private scanList: number[] = [];
+  /**
+   * Edit count of each RB block, bumped by every change to the ground there: callers that cache work
+   * over the ground (GranularSim.excavate) can tell that nothing under them changed.
+   */
+  readonly blockVer = new Uint32Array(RBS * RBS);
   private meshDirty = false;
   private colliderDirty = false;
   private colliderTimer = 0;
@@ -175,7 +190,6 @@ export class Terrain {
     }
     this.updateChunks(Infinity);
 
-    this.body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     this.tileDirty.fill(1);
     this.rebuildCollider();
   }
@@ -250,8 +264,14 @@ export class Terrain {
   }
 
   private markDirty(ix: number, iz: number) {
-    if (ix < this.rx0) this.rx0 = ix; if (ix > this.rx1) this.rx1 = ix;
-    if (iz < this.rz0) this.rz0 = iz; if (iz > this.rz1) this.rz1 = iz;
+    {
+      const b = Math.min(RBS - 1, (iz / RB) | 0) * RBS + Math.min(RBS - 1, (ix / RB) | 0), r = b * 4, rr = this.relaxRect;
+      this.blockVer[b]++;
+      if (rr[r] < 0) { this.relaxList.push(b); rr[r] = ix; rr[r + 1] = iz; rr[r + 2] = ix; rr[r + 3] = iz; } else {
+        if (ix < rr[r]) rr[r] = ix; if (iz < rr[r + 1]) rr[r + 1] = iz;
+        if (ix > rr[r + 2]) rr[r + 2] = ix; if (iz > rr[r + 3]) rr[r + 3] = iz;
+      }
+    }
     if (ix < this.sx0) this.sx0 = ix; if (ix > this.sx1) this.sx1 = ix;
     if (iz < this.sz0) this.sz0 = iz; if (iz > this.sz1) this.sz1 = iz;
     if (ix < this.gx0) this.gx0 = ix; if (ix > this.gx1) this.gx1 = ix;
@@ -336,6 +356,7 @@ export class Terrain {
         const i = iz * V + ix;
         this.loose[i] += h * w[dx + 1] * w[dz + 1];
         this.disturb(ix, iz, 255, 110);
+        this.markDirty(ix, iz);
       }
     }
   }
@@ -355,7 +376,7 @@ export class Terrain {
       if (small) {
         if (ws[k] > 0.25) { const j = jz * V + jx; this.disturbed[j] = Math.min(255, this.disturbed[j] + 90); this.markDirty(jx, jz); }
         else this.markDirty(jx, jz);
-      } else this.disturb(jx, jz, 255, 110);
+      } else { this.disturb(jx, jz, 255, 110); this.markDirty(jx, jz); } // disturb() marks only ground not yet disturbed
     }
   }
 
@@ -469,44 +490,103 @@ export class Terrain {
     if (this.disturbed[i] < 255) this.disturb(ix, iz, 255, 90);
   }
 
-  /** Granular relaxation over the dirty region. Call every physics step. */
+  /**
+   * Sum of the edit counts of the blocks under the world rectangle: it changes whenever the ground
+   * there does (the counts only grow).
+   */
+  groundVersion(x0: number, z0: number, x1: number, z1: number): number {
+    const bx0 = Math.max(0, Math.min(RBS - 1, Math.floor((this.toGrid(x0) - 1) / RB))), bx1 = Math.max(0, Math.min(RBS - 1, Math.floor((this.toGrid(x1) + 1) / RB)));
+    const bz0 = Math.max(0, Math.min(RBS - 1, Math.floor((this.toGrid(z0) - 1) / RB))), bz1 = Math.max(0, Math.min(RBS - 1, Math.floor((this.toGrid(z1) + 1) / RB)));
+    let v = 0;
+    for (let bz = bz0; bz <= bz1; bz++) for (let bx = bx0; bx <= bx1; bx++) v += this.blockVer[bz * RBS + bx];
+    return v;
+  }
+
+  /**
+   * One relaxation iteration's scan rectangles: each dirty block's rectangle grown by a vertex (the
+   * neighbours of what changed), split along block edges so no vertex is visited twice. Clears the
+   * dirty rectangles, which the scan's own transfers then fill for the next iteration.
+   */
+  private takeRelaxScan() {
+    const rr = this.relaxRect, sc = this.relaxScan, list = this.scanList;
+    list.length = 0;
+    for (const b of this.relaxList) {
+      const r = b * 4;
+      const x0 = Math.max(1, rr[r] - 1), z0 = Math.max(1, rr[r + 1] - 1), x1 = Math.min(N - 1, rr[r + 2] + 1), z1 = Math.min(N - 1, rr[r + 3] + 1);
+      rr[r] = -1;
+      if (x0 > x1 || z0 > z1) continue;
+      const bx0 = Math.min(RBS - 1, (x0 / RB) | 0), bx1 = Math.min(RBS - 1, (x1 / RB) | 0);
+      const bz0 = Math.min(RBS - 1, (z0 / RB) | 0), bz1 = Math.min(RBS - 1, (z1 / RB) | 0);
+      for (let bz = bz0; bz <= bz1; bz++) {
+        for (let bx = bx0; bx <= bx1; bx++) {
+          // This block's share (the last block in a row also owns vertex N).
+          const cx0 = Math.max(x0, bx * RB), cx1 = Math.min(x1, bx === RBS - 1 ? N : bx * RB + RB - 1);
+          const cz0 = Math.max(z0, bz * RB), cz1 = Math.min(z1, bz === RBS - 1 ? N : bz * RB + RB - 1);
+          if (cx0 > cx1 || cz0 > cz1) continue;
+          const c = bz * RBS + bx, q = c * 4;
+          if (sc[q] < 0) { list.push(c); sc[q] = cx0; sc[q + 1] = cz0; sc[q + 2] = cx1; sc[q + 3] = cz1; } else {
+            if (cx0 < sc[q]) sc[q] = cx0; if (cz0 < sc[q + 1]) sc[q + 1] = cz0;
+            if (cx1 > sc[q + 2]) sc[q + 2] = cx1; if (cz1 > sc[q + 3]) sc[q + 3] = cz1;
+          }
+        }
+      }
+    }
+    this.relaxList.length = 0;
+    // Row-major by block, as the single rectangle used to be scanned row-major.
+    list.sort((a, b) => a - b);
+  }
+
+  /** Granular relaxation over the dirty regions. Call every physics step. */
   relax(iterations = 3) {
-    if (this.rx1 < 0) return;
+    if (!this.relaxList.length) return;
+    const rock = this.rock, soil = this.soil, loose = this.loose;
     for (let it = 0; it < iterations; it++) {
-      const x0 = Math.max(1, this.rx0 - 1), x1 = Math.min(N - 1, this.rx1 + 1);
-      const z0 = Math.max(1, this.rz0 - 1), z1 = Math.min(N - 1, this.rz1 + 1);
-      this.rx0 = V; this.rz0 = V; this.rx1 = -1; this.rz1 = -1;
+      this.takeRelaxScan();
       let moved = false;
-      for (let iz = z0; iz <= z1; iz++) {
-        for (let ix = x0; ix <= x1; ix++) {
-          const i = iz * V + ix;
-          const mud = this.loose[i] > 0 && this.submerged !== null && this.submerged(ix, iz);
-          for (let n = 0; n < 8; n++) {
-            const dx = NX[n], dz = NZ[n];
-            const jx = ix + dx, jz = iz + dz;
-            if (jx < 0 || jz < 0 || jx > N || jz > N) continue;
-            const j = jz * V + jx;
-            const dist = ND[n] * CELL;
-            const diff = this.height(i) - this.height(j);
-            if (diff <= 0) continue;
-            if (diff - (mud ? TAN_MUD : TAN_LOOSE) * dist > 0.002 && this.loose[i] > 0) {
-              // Move enough to bring this pair down to the stopping angle (shared
-              // between the up-to-8 neighbours that may also be taking material).
-              const m = Math.min(this.loose[i], (diff - (mud ? TAN_MUD_STOP : TAN_LOOSE_STOP) * dist) * 0.2);
-              this.loose[i] -= m; this.loose[j] += m;
-              if (this.disturbed[j] < 255) this.disturbed[j] = 255;
-              this.markDirty(ix, iz); this.markDirty(jx, jz);
-              moved = true;
-              continue;
-            }
-            const excessCompact = diff - TAN_COMPACT * dist;
-            if (excessCompact > 0.002 && this.soil[i] > 0) {
-              // Wall failure: native soil collapses into loose material.
-              const m = Math.min(this.soil[i], excessCompact * 0.4);
-              this.soil[i] -= m; this.loose[j] += m;
-              this.fresh[i] = 1; this.disturbed[i] = 255; this.disturbed[j] = 255;
-              this.markDirty(ix, iz); this.markDirty(jx, jz);
-              moved = true;
+      for (const c of this.scanList) {
+        const q = c * 4, sc = this.relaxScan;
+        const x0 = sc[q], z0 = sc[q + 1], x1 = sc[q + 2], z1 = sc[q + 3];
+        sc[q] = -1;
+        for (let iz = z0; iz <= z1; iz++) {
+          for (let ix = x0; ix <= x1; ix++) {
+            const i = iz * V + ix;
+            // Height of i, kept up to date as it gives material away (same sums as height()).
+            let hi = rock[i] + soil[i] + loose[i];
+            // Under water, loose soil slumps as mud. Asked only once a neighbour is steep enough for
+            // mud to matter (mud's angle is the lower one), as the water lookup is not free.
+            let mud = -1;
+            for (let n = 0; n < 8; n++) {
+              const dx = NX[n], dz = NZ[n];
+              const jx = ix + dx, jz = iz + dz;
+              if (jx < 0 || jz < 0 || jx > N || jz > N) continue;
+              const j = jz * V + jx;
+              const dist = ND[n] * CELL;
+              const diff = hi - (rock[j] + soil[j] + loose[j]);
+              if (diff <= 0) continue;
+              if (loose[i] > 0 && diff - TAN_MUD * dist > 0.002) {
+                if (mud < 0) mud = this.submerged !== null && this.submerged(ix, iz) ? 1 : 0;
+                if (diff - (mud ? TAN_MUD : TAN_LOOSE) * dist > 0.002) {
+                  // Move enough to bring this pair down to the stopping angle (shared
+                  // between the up-to-8 neighbours that may also be taking material).
+                  const m = Math.min(loose[i], (diff - (mud ? TAN_MUD_STOP : TAN_LOOSE_STOP) * dist) * 0.2);
+                  loose[i] -= m; loose[j] += m;
+                  hi = rock[i] + soil[i] + loose[i];
+                  if (this.disturbed[j] < 255) this.disturbed[j] = 255;
+                  this.markDirty(ix, iz); this.markDirty(jx, jz);
+                  moved = true;
+                  continue;
+                }
+              }
+              const excessCompact = diff - TAN_COMPACT * dist;
+              if (excessCompact > 0.002 && soil[i] > 0) {
+                // Wall failure: native soil collapses into loose material.
+                const m = Math.min(soil[i], excessCompact * 0.4);
+                soil[i] -= m; loose[j] += m;
+                hi = rock[i] + soil[i] + loose[i];
+                this.fresh[i] = 1; this.disturbed[i] = 255; this.disturbed[j] = 255;
+                this.markDirty(ix, iz); this.markDirty(jx, jz);
+                moved = true;
+              }
             }
           }
         }
@@ -766,7 +846,8 @@ export class Terrain {
       const desc = RAPIER.ColliderDesc.heightfield(TILE, TILE, h, { x: span, y: 1, z: span }).setFriction(0.9)
         .setTranslation(-HALF + (tx + 0.5) * span, 0, -HALF + (tz + 0.5) * span)
         .setCollisionGroups(GROUPS_EXTRA.terrain);
-      this.tiles[t] = this.world.createCollider(desc, this.body);
+      const body = this.tileBodies[t] ??= this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+      this.tiles[t] = this.world.createCollider(desc, body);
     }
   }
 

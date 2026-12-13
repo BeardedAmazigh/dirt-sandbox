@@ -390,6 +390,12 @@ export class Bucket {
   centre = new THREE.Vector3(); radius = 0;
   /** Per terrain vertex: the bucket's span over it last step (world y, lo/hi at 2i, 2i+1). */
   carved = new Map<number, number>();
+  /**
+   * Where the last committed excavate() cut nothing (pose and ground edit count; restVer < 0: none):
+   * while neither changes, another one would cut nothing too, so it is skipped.
+   */
+  restPose = new Float64Array(16);
+  restVer = -1;
   // snapshot for underSteel() / touches()
   steelInv = new THREE.Matrix4(); steelB = new THREE.Vector3(); steelA = new THREE.Vector3(); steelOk = false;
 
@@ -678,6 +684,21 @@ export class Bed {
   }
 }
 
+/** settle()'s bucket grid: cell size (m) and cells a side (the 384 m map, and the margin past it). */
+const BG = 8, BGN = 50;
+
+/**
+ * Whether a bucket's matrix is within REST_TOL of the stored one: machines that are awake jitter by
+ * hundredths of a millimetre at rest. 0.5 mm is far below what excavate() cuts (it skips columns
+ * shallower than 2-4 mm), and the drift is measured from the stored pose, so it never adds up.
+ */
+const REST_TOL = 5e-4, REST_TOL_ROT = 2e-4;
+function samePose(e: ArrayLike<number>, r: Float64Array) {
+  for (let k = 0; k < 12; k++) if (Math.abs(e[k] - r[k]) > REST_TOL_ROT) return false;
+  for (let k = 12; k < 15; k++) if (Math.abs(e[k] - r[k]) > REST_TOL) return false;
+  return true;
+}
+
 export class GranularSim {
   readonly mesh: THREE.InstancedMesh;
   private n = 0;
@@ -880,7 +901,11 @@ export class GranularSim {
       wy0 = Math.min(wy0, c.y);
     }
     if (!T.inBounds(wx0, wz0, 2) || !T.inBounds(wx1, wz1, 2)) return res;
-    if (wy0 > T.heightAt((wx0 + wx1) / 2, (wz0 + wz1) / 2) + 2) { if (commit) bk.carved.clear(); return res; }
+    if (wy0 > T.heightAt((wx0 + wx1) / 2, (wz0 + wz1) / 2) + 2) { if (commit) { bk.carved.clear(); bk.restVer = -1; } return res; }
+    // A bucket at rest on ground that has not changed under it: the last pass found nothing to cut,
+    // and with the same inputs (to within half a millimetre, see samePose) this one would find the same.
+    const ver = T.groundVersion(wx0, wz0, wx1, wz1);
+    if (bk.restVer === ver && samePose(M.elements, bk.restPose)) return res;
     const cellA = T.cellArea;
     const ix0 = Math.ceil(T.toGrid(wx0)), ix1 = Math.floor(T.toGrid(wx1));
     const iz0 = Math.ceil(T.toGrid(wz0)), iz1 = Math.floor(T.toGrid(wz1));
@@ -891,7 +916,7 @@ export class GranularSim {
     if (commit) this.buildGrid(); // fresh lists for the overlap checks (grains were removed since the last substep)
     const carved = new Map<number, number>();
     const half = T.cellSize * 0.5;
-    let full = false;
+    let full = false, active = false;
     let nx = 0, ny = 0, nz = 0;
     for (let iz = iz0; iz <= iz1; iz++) {
       for (let ix = ix0; ix <= ix1; ix++) {
@@ -912,6 +937,7 @@ export class GranularSim {
           s0 = floor; s1 = hi;
         }
         if (depth <= 0.002) continue;
+        active = true;
         if (!commit) {
           // Share of this column's cut that falls inside the cavity.
           let inCav = 0;
@@ -970,6 +996,7 @@ export class GranularSim {
     }
     if (commit) {
       bk.carved = carved; this.excavated += res.native;
+      if (active) bk.restVer = -1; else { bk.restVer = T.groundVersion(wx0, wz0, wx1, wz1); bk.restPose.set(M.elements); }
       if (res.native > 0 && this.onNativeCut) {
         this.onNativeCut(nx / res.native, ny / res.native, nz / res.native, res.native, Math.min(S.halfW, Math.max(0.15, (wx1 - wx0) * 0.25)));
       }
@@ -1569,6 +1596,31 @@ export class GranularSim {
   }
 
   /** Which grains are in which bucket; grains at rest on the ground merge back into it. */
+  // Coarse 2D grid of the buckets near each place (BG metres a cell, BGN cells a side, clamped at
+  // the edges): settle() checks a grain only against the buckets whose reach covers its cell.
+  private bgrid: Bucket[][] = Array.from({ length: BGN * BGN }, () => []);
+  private bgridUsed: number[] = [];
+  private bucketGrid() {
+    for (const c of this.bgridUsed) this.bgrid[c].length = 0;
+    this.bgridUsed.length = 0;
+    const h = this.terrain.half;
+    const cell = (v: number) => Math.max(0, Math.min(BGN - 1, Math.floor((v + h) / BG)));
+    for (const bk of this.buckets) {
+      if (!bk.shape.ok) continue;
+      // Everything settle() does with a bucket lies within radius + 0.8 of its centre, then or now.
+      const r = bk.radius + 0.8;
+      const x0 = Math.min(bk.centre.x, bk.centreNow.x) - r, x1 = Math.max(bk.centre.x, bk.centreNow.x) + r;
+      const z0 = Math.min(bk.centre.z, bk.centreNow.z) - r, z1 = Math.max(bk.centre.z, bk.centreNow.z) + r;
+      for (let cz = cell(z0); cz <= cell(z1); cz++) {
+        for (let cx = cell(x0); cx <= cell(x1); cx++) {
+          const c = cz * BGN + cx, l = this.bgrid[c];
+          if (!l.length) this.bgridUsed.push(c);
+          l.push(bk); // in bucket order, as the full loop went
+        }
+      }
+    }
+  }
+
   private settle(dt: number) {
     const T = this.terrain;
     // On the GPU the positions in hand are a few steps old: they are judged against where each
@@ -1581,6 +1633,8 @@ export class GranularSim {
       bk.invNow.copy(bk.m1).invert(); bk.centreNow.copy(bk.localCentre).applyMatrix4(bk.m1);
     }
     for (const bed of this.beds) { bed.inv.copy(at(bed)).invert(); bed.centre.copy(bed.localCentre).applyMatrix4(at(bed)); }
+    this.bucketGrid();
+    const gh = T.half;
     // Grains made since the read-back's step are where they were made, not yet moved by the GPU.
     const young = this.gpu ? (this.lag + 1.5) * dt : 0;
     for (let i = this.n - 1; i >= 0; i--) {
@@ -1591,9 +1645,10 @@ export class GranularSim {
       let near = false;
       const was = this.inB[i];
       this.inB[i] = 0;
-      for (const bk of this.buckets) {
+      const gcx = Math.max(0, Math.min(BGN - 1, Math.floor((this.x[I] + gh) / BG)));
+      const gcz = Math.max(0, Math.min(BGN - 1, Math.floor((this.x[I + 2] + gh) / BG)));
+      for (const bk of this.bgrid[gcz * BGN + gcx]) {
         const S = bk.shape;
-        if (!S.ok) continue;
         const c = now ? bk.centreNow : bk.centre;
         const d2 = (this.x[I] - c.x) ** 2 + (this.x[I + 1] - c.y) ** 2 + (this.x[I + 2] - c.z) ** 2;
         // Earth on the move round a bucket or blade is being shoved by it.
