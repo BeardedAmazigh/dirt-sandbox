@@ -40,6 +40,25 @@ truck2.glb
   for animation; repainted at load time (src/paint.ts) to the fleet's worn ochre finish. In the
   game it is the "HT-30 haul truck".
 
+crane2.glb
+  Derived from "KS-5363 mobile crane" by Randonavt (https://sketchfab.com/Randonavt)
+  Source: https://sketchfab.com/3d-models/ks-5363-mobile-crane-c19ad1b8c1d2498eaed980a1f7ef5385
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: textures baked into blurred vertex colours, turned and lowered onto the ground, boom
+  lowered onto its travelling rest, outriggers drawn stowed, ropes, jack screws, mats, luffing
+  block and cab-interior parts dropped, mesh simplified, regrouped into parts and rigged for
+  animation; repainted at load time (src/paint.ts) to the fleet's worn ochre finish. In the game
+  it is the "MC-25 mobile crane".
+
+car.glb
+  Derived from "1989 Chevrolet Suburban" by Randomness (https://sketchfab.com/jvfrhrbf9435793)
+  Source: https://sketchfab.com/3d-models/1989-chevrolet-suburban-44bdb8317f0840b3bc858e606f86db6b
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: textures baked into blurred vertex colours, the maker's badges, emblem and name removed
+  (the grille emblem covered with a plain plate), number plates, engine and most of the interior
+  dropped, wheels split apart, mesh simplified, scaled to metres and rigged for animation;
+  weathered at load time (src/paint.ts). In the game it is the "SC-4 site car".
+
 crane.glb
   Derived from "Kraz 250 KS-4562" by Randonavt (https://sketchfab.com/Randonavt)
   Source: https://sketchfab.com/3d-models/kraz-250-ks-4562-2d21be86e41c45d6ab999026bf573a15

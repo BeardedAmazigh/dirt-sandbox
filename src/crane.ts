@@ -8,7 +8,9 @@ import type { CraneRig, CranePose } from './craneModel';
 import type { ExcavatorInput } from './excavator';
 
 /**
- * Truck crane on a six-wheeled chassis, ~21 t, rated 16 t on its outriggers.
+ * Wheeled cranes: the truck crane on a six-wheeled chassis, ~21 t, rated 16 t on its outriggers,
+ * and the mobile crane, a ~33 t lattice-boom crane on its own two-axle carrier, rated 25 t (their
+ * measurements and ratings are in craneModel.ts).
  *
  * The chassis drives as the dump truck does (TruckChassis). On it the house slews about its
  * turntable and the boom luffs about its foot; both are part of the truck's rigid body, so where
@@ -27,23 +29,16 @@ import type { ExcavatorInput } from './excavator';
  * does; slewing and raising the boom stay free so the load can be brought in.
  */
 const DEG = Math.PI / 180;
-/** The superstructure with its counterweight is most of it: ~5 t on the front axle, 16 t on the tandem. */
-const MASS = { frame: 5200, front: 3600, deck: 1600, house: 9000, boom: 1800 };
-const HOOK_MASS = 320;
-const SPEC: ChassisSpec = {
-  // Heavier on its springs than the empty dump truck: ~6 cm static deflection.
-  tyre: { front: { k: 650000, c: 66000 }, rear: { k: 820000, c: 86000 }, rayUp: 0.25, rayExtra: 0.4 },
-  drive: {
-    maxSpeed: 11, maxReverse: 2.5, force: 125000, power: 125000, spool: 1.2, engineBrake: 700,
-    brake: 150000, lock: 50000, stiffness: 300000, hold: 200000, wheelMass: 450,
-  },
-  frameBottom: -0.2,
-  plough: [-2.4, 6.4],
-};
+/** Running gear (ChassisSpec) from a crane's measurements (craneModel.ts). */
+const specFor = (c: CraneRig['spec']): ChassisSpec => ({
+  tyre: { ...c.tyre, rayUp: 0.25, rayExtra: 0.4 },
+  drive: { ...c.drive, stiffness: 300000, hold: 200000 },
+  frameBottom: c.frameBottom, plough: c.plough,
+});
 const SLEW = { speed: 11 * DEG, accel: 9 * DEG };
-/** Luffing; below `clear` the boom is over the cab and the house can't slew. */
-const LUFF = { max: 72 * DEG, up: 5 * DEG, down: 6 * DEG, accel: 10 * DEG, clear: 7 * DEG };
-const HOIST = { speed: 0.8, accel: 1.6, min: 1.3, max: 26 };
+/** Luffing speeds (its limits come with the crane's measurements). */
+const LUFF = { up: 5 * DEG, down: 6 * DEG, accel: 10 * DEG };
+const HOIST = { speed: 0.8, accel: 1.6, min: 1.3 };
 const OUTRIGGER = {
   beamSpeed: 0.3, // of the stroke per second
   ramSpeed: 0.14, ramMax: 0.9, // m/s, m
@@ -56,12 +51,12 @@ const OUTRIGGER = {
   mu: 0.7, kLat: 1.5e6, cLat: 1.2e5,
 };
 /**
- * Rating. The boom and winch: 16 t at most, and at most 50 t·m of load moment. Stability: no more
- * than a share of the load that would tip the crane over the edge of what it stands on, the
- * margins rating rules ask for: 75% on outriggers, and less on tyres (they give, and the body rolls
- * on its springs towards the load).
+ * Rating. The boom and winch: their own limit and load moment (with the crane's measurements:
+ * 16 t and 50 t·m for the truck crane). Stability: no more than a share of the load that would
+ * tip the crane over the edge of what it stands on, the margins rating rules ask for: 75% on
+ * outriggers, and less on tyres (they give, and the body rolls on its springs towards the load).
  */
-const RATING = { max: 16, moment: 50, outriggers: 0.75, tyres: 0.6 };
+const RATING = { outriggers: 0.75, tyres: 0.6 };
 const GRAB_RADIUS = 0.55;
 
 interface Leg {
@@ -70,8 +65,8 @@ interface Leg {
 }
 
 export class TruckCrane extends TruckChassis {
-  readonly name = 'TRUCK CRANE';
-  readonly model = 'TC-16';
+  readonly name: string;
+  readonly model: string;
   readonly travelLabel = 'WHEELS';
   readonly loadLabel = 'HOOK';
   readonly loadUnit = 't';
@@ -105,28 +100,20 @@ export class TruckCrane extends TruckChassis {
   overload = false;
 
   constructor(scene: THREE.Scene, world: RAPIER.World, terrain: Terrain, rig: CraneRig, x: number, z: number, yaw = 0) {
-    super(world, terrain, SPEC, rig.kingpinX, x, terrain.heightAt(x, z) + rig.wheels[0].radius + 0.2, z, yaw);
+    super(world, terrain, specFor(rig.spec), rig.kingpinX, x, terrain.heightAt(x, z) + rig.wheels[0].radius + 0.2, z, yaw);
     this.rig = rig;
+    this.name = rig.spec.name; this.model = rig.spec.model;
     const vg = GROUPS.vehicle;
     const hull = (pts: number[][]) => RAPIER.ColliderDesc.convexHull(new Float32Array(pts.flat()))!;
-    // Frame rails under the deck, swept up at the back; the deck with the outrigger boxes; and
-    // the cab and engine over the front axle, the bumper swept up for its approach angle.
-    const fy = SPEC.frameBottom, fx = 0.55;
-    world.createCollider(hull([-fx, fx].flatMap((x) => [
-      [x, fy, 6.6], [x, fy, -1.6], [x, 0.15, -2.75], [x, 0.62, -2.75], [x, 0.62, 6.6]]))
-      .setMass(MASS.frame).setFriction(0.5).setCollisionGroups(vg), this.body);
-    world.createCollider(RAPIER.ColliderDesc.cuboid(1.5, 0.22, 2.9).setTranslation(0, 1.0, 0.45)
-      .setMass(MASS.deck).setFriction(0.5).setCollisionGroups(vg), this.body);
-    world.createCollider(hull([-1.4, 1.4].flatMap((x) => [
-      [x, 0.0, 4.5], [x, 0.0, 7.3], [x, 0.4, 7.9], [x, 2.5, 7.7], [x, 2.5, 4.5]]))
-      .setMass(MASS.front).setFriction(0.5).setCollisionGroups(vg), this.body);
+    // The carrier's fixed solids (frame, deck, cab...), shaped for its approach and departure.
+    for (const b of rig.spec.bodies) world.createCollider(hull(b.hull).setMass(b.mass).setFriction(0.5).setCollisionGroups(vg), this.body);
     // House and boom: placed each step where they point. The boom meets props and machines but
     // not the ground (it is lowered onto its rest, not into the earth).
     const hb = rig.houseBox.half, bb = rig.boomBox.half;
     this.houseCollider = world.createCollider(RAPIER.ColliderDesc.cuboid(hb.x, hb.y, hb.z)
-      .setMass(MASS.house).setFriction(0.5).setCollisionGroups(vg), this.body);
+      .setMass(rig.spec.house).setFriction(0.5).setCollisionGroups(vg), this.body);
     this.boomCollider = world.createCollider(RAPIER.ColliderDesc.cuboid(bb.x, bb.y, bb.z)
-      .setMass(MASS.boom).setFriction(0.4).setCollisionGroups(GROUPS.vehicleNoGround), this.body);
+      .setMass(rig.spec.boom).setFriction(0.4).setCollisionGroups(GROUPS.vehicleNoGround), this.body);
     this.addWheels(rig.wheels);
     this.legs = rig.outriggers.map(() => ({ ram: 0, n: 0, comp: 0, compPrev: null, compRate: 0, anchor: null, hit: false, reach: 0 }));
 
@@ -143,7 +130,7 @@ export class TruckCrane extends TruckChassis {
       .setLinearDamping(0.15).setAngularDamping(1.5).setCanSleep(false));
     const half = (rig.hookTop - rig.hookThroat) / 2 - 0.15;
     world.createCollider(RAPIER.ColliderDesc.capsule(half, 0.2).setTranslation(0, (rig.hookTop + rig.hookThroat) / 2, 0)
-      .setMass(HOOK_MASS).setFriction(0.6).setCollisionGroups(vg), this.hook);
+      .setMass(rig.spec.hookMass).setFriction(0.6).setCollisionGroups(vg), this.hook);
     rig.hook.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.layers.enable(LAYER_OUTLINE); });
     scene.add(rig.hook);
     this.makeRope();
@@ -179,7 +166,8 @@ export class TruckCrane extends TruckChassis {
     this.steerStep(dt, input);
     this.limiter();
     // Slew: the boom must be up off its rest, clear of the cab.
-    const canSlew = this.luff >= LUFF.clear - 1e-3;
+    const L = this.rig.spec;
+    const canSlew = this.luff >= L.luffClear - 1e-3;
     let swing = canSlew ? input.swing : 0;
     if (swing && this.blocked(this.slew + Math.sign(swing) * (this.slewVel ** 2 / (2 * SLEW.accel) + 2 * DEG), this.luff)) swing = 0;
     [this.slew, this.slewVel] = actuate(this.slew, this.slewVel, this.slew + swing * 10,
@@ -187,17 +175,17 @@ export class TruckCrane extends TruckChassis {
     if (!canSlew) this.slewVel = 0;
     // Luff: down onto the rest only with the house facing forward.
     const fwd = Math.abs(Math.atan2(Math.sin(this.slew), Math.cos(this.slew))) < 2 * DEG;
-    const minLuff = fwd ? 0 : Math.min(LUFF.clear, this.luff);
+    const minLuff = fwd ? 0 : Math.min(L.luffClear, this.luff);
     let boomCmd = input.boom;
     if (boomCmd < 0 && this.blocked(this.slew, this.luff - (this.luffVel ** 2 / (2 * LUFF.accel) + 1 * DEG))) boomCmd = 0;
     [this.luff, this.luffVel] = actuate(this.luff, this.luffVel, this.luff + boomCmd * 10,
-      boomCmd >= 0 ? LUFF.up : LUFF.down, LUFF.accel, dt, minLuff, LUFF.max);
+      boomCmd >= 0 ? LUFF.up : LUFF.down, LUFF.accel, dt, minLuff, L.luffMax);
     // Hoist: J reels in, L pays out. The winch takes up slack as it reels in.
     const hoistCmd = this.overload && this.load_ && input.stick < 0 ? 0 : input.stick;
     const want = hoistCmd * HOIST.speed;
     this.hoistVel += THREE.MathUtils.clamp(want - this.hoistVel, -HOIST.accel * dt, HOIST.accel * dt);
-    this.hoist = THREE.MathUtils.clamp(this.hoist + this.hoistVel * dt, HOIST.min, HOIST.max);
-    if (this.hoist === HOIST.min || this.hoist === HOIST.max) this.hoistVel = 0;
+    this.hoist = THREE.MathUtils.clamp(this.hoist + this.hoistVel * dt, HOIST.min, L.hoistMax);
+    if (this.hoist === HOIST.min || this.hoist === L.hoistMax) this.hoistVel = 0;
     // Paying out onto the ground, the rope goes no slacker than this; reeling in takes up the slack
     // at once rather than at winch speed.
     const slackTo = this.hookDistance() + 0.3;
@@ -334,7 +322,7 @@ export class TruckCrane extends TruckChassis {
   capacityAt(slew: number, luff: number) {
     const tip = this.tipLocal(new THREE.Vector3(), slew, luff);
     const R = Math.max(1, Math.hypot(tip.x - this.rig.slewAxis.x, tip.z - this.rig.slewAxis.z));
-    let cap = Math.min(RATING.max, RATING.moment / R) * 1000;
+    let cap = Math.min(this.rig.spec.rating.max, this.rig.spec.rating.moment / R) * 1000;
     // Footing, as a convex outline in the machine's ground plane (x, z): left front, round by the back.
     const foot: [number, number][] = [];
     if (this.onOutriggers) {
@@ -351,9 +339,9 @@ export class TruckCrane extends TruckChassis {
     const margin = this.onOutriggers ? RATING.outriggers : RATING.tyres;
     const hNow = this.houseCentre(new THREE.Vector3()), bNow = this.onBoom(this.rig.boomBox.centre, new THREE.Vector3());
     const c = new THREE.Vector3(lc.x, lc.y, lc.z).multiplyScalar(M)
-      .addScaledVector(hNow, -MASS.house).addScaledVector(bNow, -MASS.boom)
-      .addScaledVector(this.houseCentre(hNow, slew), MASS.house)
-      .addScaledVector(this.onBoom(this.rig.boomBox.centre, bNow, slew, luff), MASS.boom)
+      .addScaledVector(hNow, -this.rig.spec.house).addScaledVector(bNow, -this.rig.spec.boom)
+      .addScaledVector(this.houseCentre(hNow, slew), this.rig.spec.house)
+      .addScaledVector(this.onBoom(this.rig.boomBox.centre, bNow, slew, luff), this.rig.spec.boom)
       .divideScalar(M);
     for (let k = 0; k < foot.length; k++) {
       const [ax, az] = foot[k], [bx, bz] = foot[(k + 1) % foot.length];
@@ -363,7 +351,7 @@ export class TruckCrane extends TruckChassis {
       const lever = out(tip.x, tip.z), arm = -out(c.x, c.z);
       if (lever > 0.05) cap = Math.min(cap, arm > 0 ? (margin * M * arm) / lever : 0);
     }
-    return Math.max(0, cap - HOOK_MASS) / 1000;
+    return Math.max(0, cap - this.rig.spec.hookMass) / 1000;
   }
 
   /**

@@ -6,15 +6,17 @@ import { beingPushed } from './machineContact';
 import type { ExcavatorInput } from './excavator';
 
 /**
- * The running gear shared by the six-wheeled trucks (the dump truck and the truck crane): one
- * rigid body on six tyres. Each tyre is a ray contact with a stiff spring and damper (tyre and
- * leaf spring together); each side's rear tandem pair rocks on its pivot, so the pair shares its
- * load. The four tandem wheels are driven through a gearbox the engine's power limits (full force
- * when crawling, less the faster it goes) and tied together by diff locks; the front wheels roll
- * free and steer with Ackermann geometry. Tyres grip through soil shear, as the loader's do, with
+ * The running gear shared by the wheeled road machines (the dump trucks, the cranes and the
+ * car): one rigid body on its tyres, six on a truck with a rear tandem or four on two axles.
+ * Each tyre is a ray contact with a stiff spring and damper (tyre and spring together); on a
+ * tandem each side's pair rocks on its pivot, so the pair shares its load. The rear wheels are
+ * driven through a gearbox the engine's power limits (full force when crawling, less the faster
+ * it goes) and tied together by diff locks; the front wheels roll free and steer with Ackermann
+ * geometry. Tyres grip through soil shear, as the loader's do, with
  * a carcass that relaxes as it rolls (progressive side grip in a bend).
  *
- * Machine frame: +Z forward, +X to the left, Y up; origin between the tandem axles at axle height.
+ * Machine frame: +Z forward, +X to the left, Y up; origin at axle height between the tandem axles
+ * (on a two-axle machine, on the rear axle).
  */
 const DEG = Math.PI / 180;
 /** Rolling resistance (fraction of load): firm ground, and soft fill the tyres sink into. */
@@ -53,7 +55,7 @@ export interface ChassisSpec {
   tyre: { front: { k: number; c: number }; rear: { k: number; c: number }; rayUp: number; rayExtra: number };
   drive: {
     maxSpeed: number; maxReverse: number;
-    /** N, total tractive force at a crawl (four tandem wheels), full pedal. */
+    /** N, total tractive force at a crawl (all the driven wheels), full pedal. */
     force: number;
     /** W at the wheels. */
     power: number;
@@ -118,7 +120,7 @@ export abstract class TruckChassis {
   readonly beltSpeeds = [0, 0];
   readonly shoePitch = 1;
 
-  /** The six wheels' tyres (colliders that meet props and machines) and ground contacts. */
+  /** The wheels' tyres (colliders that meet props and machines) and ground contacts. */
   protected addWheels(rigWheels: RigWheel[]) {
     for (const w of rigWheels) {
       const collider = this.world.createCollider(
@@ -132,7 +134,7 @@ export abstract class TruckChassis {
         w: 0, hold: 0, jl: 0, jt: 0, prev: null, spin: 0, comp: 0, compPrev: null, compRate: 0, n: 0, obj: w.obj, collider,
       });
     }
-    this.wheelbase = this.wheels.find((w) => w.front)!.local.z; // origin is between the tandem axles
+    this.wheelbase = this.wheels.find((w) => w.front)!.local.z; // origin is between the tandem axles (or on the rear axle)
   }
 
   /** Steering towards the wheel's lock (A/D), eased off with speed. */
@@ -246,7 +248,7 @@ export abstract class TruckChassis {
     for (const s of st) s.w.n = s.normal;
 
     const SUB = 8, h = dt / SUB;
-    const brakeMax = this.brakePedal * D.brake / 6;
+    const brakeMax = this.brakePedal * D.brake / st.length;
     const driven = st.filter((s) => !s.w.front);
     for (let sub = 0; sub < SUB; sub++) {
       // The driven wheels' mean speed, each scaled to where it runs in the turn: the diff locks
@@ -278,11 +280,12 @@ export abstract class TruckChassis {
           }
         } else { w.jl = 0; w.jt = 0; }
         s.fl += fl / SUB; s.ft += ft / SUB;
-        // Tandem wheels: driven (and engine-braked), and braked. Front wheels: free rolling, braked.
+        // Rear wheels: driven (and engine-braked), and braked. Front wheels: free rolling, braked.
         let motor = 0;
         if (!w.front) {
-          const lockF = THREE.MathUtils.clamp(D.lock * (mean * ratios[s.i] - w.w), -D.force / 4, D.force / 4);
-          motor = (tract + engineBrake) / 4 + lockF;
+          const nd = driven.length;
+          const lockF = THREE.MathUtils.clamp(D.lock * (mean * ratios[s.i] - w.w), -D.force / nd, D.force / nd);
+          motor = (tract + engineBrake) / nd + lockF;
         }
         if (braking) {
           // The brake holds the wheel still up to its force (stiff, so it doesn't creep).

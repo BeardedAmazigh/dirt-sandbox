@@ -5,6 +5,8 @@ export interface HudMachine {
   special?: boolean;
   /** Units of the load and of what has been moved (m³ unless given). */
   loadUnit?: string; movedUnit?: string;
+  /** Something that carries no load (the car): the load row is hidden; and the moved row's label. */
+  noLoad?: boolean; movedLabel?: string;
   speed: number; load: number; bucketCapacity: number; moved: number;
 }
 
@@ -54,6 +56,13 @@ const HELP: Record<string, string> = {
           <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse (brake)</span>
           <kbd>A</kbd><kbd>D</kbd><span>steer</span>
           <kbd>I</kbd><kbd>K</kbd><span>tip body up / lower</span>`,
+  'HAUL TRUCK': `
+          <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse (brake)</span>
+          <kbd>A</kbd><kbd>D</kbd><span>steer</span>
+          <kbd>I</kbd><kbd>K</kbd><span>tip body up / lower</span>`,
+  'SITE CAR': `
+          <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse (brake)</span>
+          <kbd>A</kbd><kbd>D</kbd><span>steer</span>`,
   'TRUCK CRANE': `
           <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse (brake)</span>
           <kbd>A</kbd><kbd>D</kbd><span>steer</span>
@@ -63,6 +72,8 @@ const HELP: Record<string, string> = {
           <kbd>J</kbd><kbd>L</kbd><span>hoist up / lower hook</span>
           <kbd>U</kbd><kbd>O</kbd><span>hook on the load / release</span>`,
 };
+
+HELP['MOBILE CRANE'] = HELP['TRUCK CRANE'];
 
 /** HTML overlay: machine panel, stats and key help. */
 export class Hud {
@@ -78,6 +89,8 @@ export class Hud {
   private keys: HTMLElement;
   private loadLabel: HTMLElement;
   private movedUnit: HTMLElement;
+  private loadRow: HTMLElement;
+  private movedLabel: HTMLElement;
   private shown = '';
 
   constructor() {
@@ -87,13 +100,13 @@ export class Hud {
       <div class="panel machine">
         <div class="title" data-k="title"></div>
         <div class="row"><span class="label" data-k="travel">TRACKS</span><span class="big" data-k="speed">0.0</span><span class="unit">km/h</span></div>
-        <div class="row"><span class="label" data-k="loadLabel">BUCKET</span>
+        <div class="row" data-k="loadRow"><span class="label" data-k="loadLabel">BUCKET</span>
           <span class="bar"><span data-k="loadBar"></span></span><span class="unit" data-k="loadText">0.00 m³</span></div>
-        <div class="row"><span class="label">MOVED</span><span data-k="moved">0.0</span><span class="unit" data-k="movedUnit">m³</span></div>
+        <div class="row"><span class="label" data-k="movedLabel">MOVED</span><span data-k="moved">0.0</span><span class="unit" data-k="movedUnit">m³</span></div>
         <div class="hint"><kbd>H</kbd> controls</div>
       </div>
       <div class="stats" data-k="stats"></div>
-      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck”, haul truck from “Magirus 290 dump truck” and truck crane from “Kraz 250 KS-4562”, all by Randonavt, CC BY 4.0 · walking excavator from “Interplanetary Excavator” by Nordban, CC BY-NC 4.0 · backhoe loader from “JCB Backhoe loader” by sarvesh12, CC BY 4.0 (markings removed) · trees and plants from “Low Poly Forest” by mikeW, CC BY 4.0 (recoloured) · rocks from “Free Pack - Rocks Stylized” by PolyOne Studio, CC BY 4.0 (recoloured) · sounds from CC0 field recordings on Freesound by Ryding, cpark12, C-V, kyles, eZZin, MillennialGhost and others (full list in sounds/CREDITS.txt)</div>
+      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck”, haul truck from “Magirus 290 dump truck”, truck crane from “Kraz 250 KS-4562” and mobile crane from “KS-5363 mobile crane”, all by Randonavt, CC BY 4.0 · site car from “1989 Chevrolet Suburban” by Randomness, CC BY 4.0 (markings removed) · walking excavator from “Interplanetary Excavator” by Nordban, CC BY-NC 4.0 · backhoe loader from “JCB Backhoe loader” by sarvesh12, CC BY 4.0 (markings removed) · trees and plants from “Low Poly Forest” by mikeW, CC BY 4.0 (recoloured) · rocks from “Free Pack - Rocks Stylized” by PolyOne Studio, CC BY 4.0 (recoloured) · sounds from CC0 field recordings on Freesound by Ryding, cpark12, C-V, kyles, eZZin, MillennialGhost and others (full list in sounds/CREDITS.txt)</div>
       <div class="panel help" data-k="help">
         <div class="title">CONTROLS</div>
         <div class="grid" data-k="keys"></div>
@@ -110,7 +123,7 @@ export class Hud {
     this.speed = q('speed'); this.loadBar = q('loadBar'); this.loadText = q('loadText');
     this.moved = q('moved'); this.stats = q('stats'); this.help = q('help');
     this.title = q('title'); this.travel = q('travel'); this.keys = q('keys'); this.loadLabel = q('loadLabel');
-    this.movedUnit = q('movedUnit');
+    this.movedUnit = q('movedUnit'); this.loadRow = q('loadRow'); this.movedLabel = q('movedLabel');
   }
 
   toggleHelp() { this.help.classList.toggle('hidden'); }
@@ -123,6 +136,8 @@ export class Hud {
       this.loadLabel.textContent = ex.loadLabel ?? 'BUCKET';
       this.keys.innerHTML = HELP[ex.name] ?? '';
       this.movedUnit.textContent = ex.movedUnit ?? 'm³';
+      this.loadRow.style.display = ex.noLoad ? 'none' : '';
+      this.movedLabel.textContent = ex.movedLabel ?? 'MOVED';
     }
     this.speed.textContent = (ex.speed * 3.6).toFixed(1);
     const frac = ex.load / ex.bucketCapacity;

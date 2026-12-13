@@ -9,8 +9,8 @@
 //    plate and the small cab-interior clutter, then simplify,
 //  - split the tipping box from the subframe it rests on (they are one mesh in the source),
 //  - regroup into the moving parts: the chassis with its cab, the tipping body, and the six wheel
-//    positions (the tandem's twin tyres merged per side). The source has no tipping ram: the
-//    game draws one (src/truckModel.ts).
+//    positions (the tandem's twin tyres merged per side), and the hoist ram standing behind
+//    the cab split into its four telescoping stages (ram1, the widest, to ram4).
 // Output is in metres in the source's frame (x across, +x the truck's left, +z forward, Y up,
 // the ground at about y = -0.05); the game's rig (src/truckModel.ts) moves it into place.
 import { NodeIO, Document } from '@gltf-transform/core';

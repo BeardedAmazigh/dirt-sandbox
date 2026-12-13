@@ -21,18 +21,22 @@ import { loadGraderRig } from './graderModel';
 import { MotorGrader } from './grader';
 import { loadTruckRig, TRUCK_HT30 } from './truckModel';
 import { DumpTruck } from './truck';
-import { loadCraneRig } from './craneModel';
+import { loadCraneRig, CRANE_MC25 } from './craneModel';
 import { TruckCrane } from './crane';
+import { SiteCar } from './car';
+import { loadCarRig } from './carModel';
 import { loadWalkerRig } from './walkerModel';
 import { loadBackhoeRig } from './backhoeModel';
 import { BackhoeLoader } from './backhoe';
 import type { TreeHitters } from './trees';
 
-type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader;
+type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader | SiteCar;
 
 const PHYSICS_DT = 1 / 60;
 const CRANE_AT = { x: 24, z: 8, yaw: Math.PI * 0.5 };
 const BACKHOE_AT = { x: 9, z: 17, yaw: Math.PI * 0.4 };
+const MOBILE_CRANE_AT = { x: -8, z: 24, yaw: Math.PI * 0.5 }; // its boom reaches 23 m ahead
+const CAR_AT = { x: -3, z: -1, yaw: -Math.PI * 0.3 };
 const HAULER_AT = { x: 19, z: -11, yaw: Math.PI * 0.62 };
 const WALKER_AT = { x: -4, z: -14, yaw: Math.PI * 0.15 };
 /**
@@ -152,6 +156,20 @@ async function main() {
   } catch (e) {
     console.warn('Truck crane model failed to load; the crane is not available.', e);
   }
+  let crane2: TruckCrane | null = null;
+  try {
+    const c2rig = await loadCraneRig(`${import.meta.env.VITE_CRANE2_URL || `${import.meta.env.BASE_URL}models/crane2.glb`}`, CRANE_MC25);
+    crane2 = new TruckCrane(scene, world, terrain, c2rig, MOBILE_CRANE_AT.x, MOBILE_CRANE_AT.z, MOBILE_CRANE_AT.yaw);
+  } catch (e) {
+    console.warn('Mobile crane model failed to load; it is not available.', e);
+  }
+  let car: SiteCar | null = null;
+  try {
+    const carRig = await loadCarRig(`${import.meta.env.VITE_CAR_URL || `${import.meta.env.BASE_URL}models/car.glb`}`);
+    car = new SiteCar(scene, world, terrain, carRig, CAR_AT.x, CAR_AT.z, CAR_AT.yaw);
+  } catch (e) {
+    console.warn('Site car model failed to load; it is not available.', e);
+  }
   let backhoe: BackhoeLoader | null = null;
   try {
     const brig = await loadBackhoeRig(`${import.meta.env.VITE_BACKHOE_URL || `${import.meta.env.BASE_URL}models/backhoe.glb`}`);
@@ -168,9 +186,9 @@ async function main() {
       console.warn('Walking excavator model failed to load; it is not available.', e);
     }
   }
-  const machines: Machine[] = [excavator, loader, backhoe, grader, truck, hauler, crane, walker].filter((m): m is Machine => !!m);
+  const machines: Machine[] = [excavator, loader, backhoe, grader, truck, hauler, crane, crane2, car, walker].filter((m): m is Machine => !!m);
   // The crane's hook takes hold of loose things, not of the other machines.
-  if (crane) for (const m of machines) crane.noLift.add(m.body.handle);
+  for (const c of [crane, crane2]) if (c) for (const m of machines) c.noLift.add(m.body.handle);
   let active: Machine = excavator;
 
   const input = new Input(renderer.gl.domElement);
@@ -184,6 +202,8 @@ async function main() {
             : m === grader ? { idle: 'idle_deep', base: 31, wheels: true }
               : m === truck ? { idle: 'truck_idle', base: 40, truck: true, level: 1.05 }
                 : m === hauler ? { idle: 'truck_idle', base: 34, truck: true, level: 1.15 }
+                  : m === crane2 ? { idle: 'idle_deep', base: 29, wheels: true, level: 1.1 }
+                    : m === car ? { idle: 'truck_idle', base: 58, wheels: true, level: 0.7 }
                   : { idle: 'truck_idle', base: 45, wheels: true };
   const audio = new SoundSystem(machines.map((m) => ({ m, v: voiceOf(m) })));
   // Distance from a point to the nearest water (sampled on rings, refreshed twice a second).
@@ -223,7 +243,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, backhoe, grader, truck, hauler, crane, walker, machines, terrain, grains, rubble, boulders, forest, props, water, audio, ctl, world, cam, renderer,
+    excavator, loader, backhoe, grader, truck, hauler, crane, crane2, car, walker, machines, terrain, grains, rubble, boulders, forest, props, water, audio, ctl, world, cam, renderer,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
