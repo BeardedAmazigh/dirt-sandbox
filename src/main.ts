@@ -16,7 +16,6 @@ import { Input, type Action } from './input';
 import { Hud } from './hud';
 import { Welcome } from './welcome';
 import { TopBar } from './topbar';
-import { DayNight, PACES } from './daynight';
 import { VehicleLights } from './lights';
 import { SoundSystem, type Voice } from './audio';
 import { loadExcavatorRig, ExcavatorRig } from './excavatorModel';
@@ -86,9 +85,8 @@ async function main() {
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   world.timestep = PHYSICS_DT;
 
-  const skyParts = createSky(scene);
-  const { sun, hemi } = createLights(scene);
-  const dayNight = new DayNight(sun, hemi, skyParts.uniforms, skyParts.fog);
+  createSky(scene);
+  const sun = createLights(scene);
   createFarTerrain(scene);
 
   const terrain = new Terrain(world);
@@ -266,10 +264,9 @@ async function main() {
   const welcome = new Welcome(machines, excavator);
   let driving: Machine = excavator;
   hud.setGarage(true);
-  // The bar along the top while driving: clock, lights, and every machine to jump into.
+  // The bar along the top while driving: lights, and every machine to jump into.
   const bar = new TopBar(machines);
   const lights = new VehicleLights(scene, machines);
-  dayNight.dimWithDaylight(scene, lights.materials);
   const garage = (on: boolean) => { hud.setGarage(on); bar.setVisible(!on); };
   welcome.onSelect = (m) => { active = m as Machine; };
   welcome.onDrive = (m) => { active = driving = m as Machine; garage(false); };
@@ -277,7 +274,6 @@ async function main() {
   welcome.onOpen = () => garage(true);
   bar.onPick = (i) => { active = driving = machines[i]; };
   bar.onLights = () => lights.toggle(active);
-  bar.onPace = () => { dayNight.pace = (dayNight.pace + 1) % PACES.length; };
   // Each machine's voice: which idle recording and how fast its engine fires (bigger engines fire slower).
   const voiceOf = (m: Machine): Voice =>
     m === walker ? { idle: 'idle', base: 36, legs: true, level: 1.15 }
@@ -332,7 +328,7 @@ async function main() {
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
     THREE, scene, excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, gearOf: (m: Machine) => gearOf(m), terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
-    welcome, dayNight, lights, bar,
+    welcome, lights, bar,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -514,14 +510,11 @@ async function main() {
     forest.update(dt, cam.target, camera.position);
 
     // Shadow frustum follows the action.
-    // Sun or moon, sky and the eye's adaptation, for the time of day.
-    dayNight.update(dt);
-    renderer.setExposure(dayNight.exposure, dayNight.night);
     sun.target.position.copy(cam.target);
-    sun.position.copy(cam.target).add(dayNight.lightOffset);
+    sun.position.copy(cam.target).add(SUN_OFFSET);
     if (input.consume('lights') && !welcome.open) lights.toggle(active);
-    lights.update(dt, camera, cam.target, dayNight.night, active);
-    bar.update(machines.indexOf(active), machines.map((m) => lights.isOn(m)), lights.has(active), dayNight.clock, dayNight.pace, dayNight.sunElev > -0.8);
+    lights.update(dt, camera, cam.target, active);
+    bar.update(machines.indexOf(active), machines.map((m) => lights.isOn(m)), lights.has(active));
 
     audio.update(dt, {
       active, ctl, camera, focus: cam.target, grains, splashes: water.events, waterNear,

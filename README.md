@@ -21,9 +21,7 @@ The game opens on the **welcome screen**, over the live valley: the camera circl
 
 Keys are read by their position, not their letter, so the controls sit in the same place on every keyboard: on an AZERTY keyboard, drive is **Z**/**S**, turn **Q**/**D**, swing **A**/**E**. The key labels in the welcome screen and the help panel follow the player's layout (from the browser's keyboard layout map where it has one, else from what the keys type); the **KEYS** switch at the top right can set QWERTY or AZERTY by hand. The tables below use the QWERTY letters.
 
-While driving, a **bar along the top** shows the clock, the lights switch and every machine as a small picture taken in the game: click one to jump into it (**V** / **Tab** still cycle through them). A dot on a picture means that machine's lights are on.
-
-**Day and night** (`src/daynight.ts`): the clock runs at a game minute per real second (a 24-minute day); click the clock to change the pace (real time, ×60, ×600). The sun and moon follow their real paths for a valley at 46° north in early May (sunrise about 5:00, sunset about 19:00, solar time). The sun's height sets the sunlight's colour and strength (white at midday, golden low down, red at the horizon), the light from the sky, the sky's colours with the glow of dawn and dusk on the sun's side, the clouds' lighting, and the fog. At night the moon takes over the shadows, stars come out and turn about the pole, the eye adapts (the picture is brightened) and colour drains to the blue-grey of night vision.
+While driving, a **bar along the top** shows the lights switch and every machine as a small picture taken in the game: click one to jump into it (**V** / **Tab** still cycle through them). A dot on a picture means that machine's lights are on.
 
 **Lights** (`src/lights.ts`): **X** (or the bar's LIGHTS button) switches the lights of the machine you drive. Each machine has its lamps where its model has them: headlamps in the trucks' bumpers, the cars' grilles, the loader's fenders and the dozers' hoods, work lamps on the cab roofs facing forward and back, tail lamps, the excavators' lamps on the swinging house, a floodlight on the walking excavator's mast, and an amber rotating beacon on the grader. Lit lamps glow when seen from in front. Up to four beams at a time (the driven machine's first, then the nearest) light the ground, the dirt and the other machines.
 
@@ -202,8 +200,7 @@ src/
   welcome.ts    welcome screen and garage: the fleet, machine details, card pictures
   keys.ts       key labels for the player's keyboard layout
   tracks.ts     shared crawler track drive: belt commands, ploughing grip, ruts
-  topbar.ts     the bar along the top: clock, lights, machine pictures
-  daynight.ts   day and night: sun and moon paths, light, sky, fog, exposure
+  topbar.ts     the bar along the top: lights, machine pictures
   lights.ts     machine lamps: where they are on each model, glows and beams
   terrain.ts    layered heightfield, cutting, deposit, relaxation, mesh + collider
   excavator.ts  machine: tracks, joints, cutting forces, visuals

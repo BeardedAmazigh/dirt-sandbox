@@ -1,4 +1,3 @@
-import { PACES } from './daynight';
 import { localize } from './keys';
 
 interface BarMachine { name: string; model: string; special?: boolean }
@@ -22,11 +21,6 @@ const STYLE = `
 .topbar .tip { position: absolute; top: 52px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 10px; letter-spacing: 0.2em;
   font-weight: 700; color: #e8b04a; background: rgba(28,32,35,0.92); padding: 4px 8px; border-radius: 5px; opacity: 0; transition: opacity 0.15s; pointer-events: none; }
 .topbar .tip.show { opacity: 1; }
-.topbar .time { flex-direction: column; justify-content: center; gap: 2px; padding: 4px 10px; min-width: 84px; }
-.topbar .clock { font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: 0.04em; line-height: 1; display: flex; align-items: center; gap: 6px; }
-.topbar .clock i { font-style: normal; font-size: 14px; }
-.topbar .pace { font-size: 9px; letter-spacing: 0.16em; color: #8f969b; padding: 2px 0 0; text-align: left; }
-.topbar .pace b { color: #e8b04a; }
 .topbar .lightsw { flex-direction: column; gap: 1px; padding: 4px 8px; font-size: 9px; letter-spacing: 0.18em; color: #8f969b; font-weight: 700; }
 .topbar .lightsw .bulb { font-size: 17px; line-height: 1; filter: grayscale(1) brightness(0.8); }
 .topbar button.lightsw.on { color: #e8b04a; }
@@ -36,18 +30,17 @@ const STYLE = `
 `;
 
 /**
- * The bar along the top while driving: the clock (click it to change how fast the day goes), the
- * machine's lights, and every machine as a small picture to jump straight into.
+ * The bar along the top while driving: the machine's lights, and every machine as a small picture to
+ * jump straight into.
  */
 export class TopBar {
   readonly el: HTMLElement;
   /** A machine's picture was clicked. */
   onPick: ((i: number) => void) | null = null;
   onLights: (() => void) | null = null;
-  onPace: (() => void) | null = null;
   private icons: HTMLButtonElement[] = [];
   private canvases: HTMLCanvasElement[] = [];
-  private clock: HTMLElement; private pace: HTMLElement; private lightsw: HTMLButtonElement; private tip: HTMLElement;
+  private lightsw: HTMLButtonElement; private tip: HTMLElement;
   private shown = '';
 
   constructor(machines: BarMachine[]) {
@@ -57,13 +50,12 @@ export class TopBar {
     this.el = document.createElement('div');
     this.el.className = 'topbar hidden';
     this.el.innerHTML = `
-      <button class="blk time" data-k="time" title="Click: how fast the day passes"><span class="clock"><i data-k="sky">☀</i><span data-k="clock">--:--</span></span><span class="pace" data-k="pace"></span></button>
       <button class="blk lightsw" data-k="lights" title="Lights on / off"><span class="bulb">💡</span><span>LIGHTS <kbd>X</kbd></span></button>
       <div class="blk fleet" data-k="fleet"></div>
       <div class="tip" data-k="tip"></div>`;
     document.body.appendChild(this.el);
     const q = (k: string) => this.el.querySelector(`[data-k="${k}"]`) as HTMLElement;
-    this.clock = q('clock'); this.pace = q('pace'); this.lightsw = q('lights') as HTMLButtonElement; this.tip = q('tip');
+    this.lightsw = q('lights') as HTMLButtonElement; this.tip = q('tip');
     const fleet = q('fleet');
     machines.forEach((m, i) => {
       const b = document.createElement('button');
@@ -78,7 +70,6 @@ export class TopBar {
       fleet.append(b);
       this.icons.push(b); this.canvases.push(c);
     });
-    q('time').addEventListener('click', (e) => { this.onPace?.(); (e.currentTarget as HTMLElement).blur(); });
     this.lightsw.addEventListener('click', () => { this.onLights?.(); this.lightsw.blur(); });
     localize(this.el);
   }
@@ -91,16 +82,12 @@ export class TopBar {
 
   setVisible(on: boolean) { this.el.classList.toggle('hidden', !on); }
 
-  update(active: number, lit: boolean[], canLight: boolean, clock: string, pace: number, sunUp: boolean) {
-    const k = `${active}|${lit.join()}|${canLight}|${clock}|${pace}|${sunUp}`;
+  update(active: number, lit: boolean[], canLight: boolean) {
+    const k = `${active}|${lit.join()}|${canLight}`;
     if (k === this.shown) return;
     this.shown = k;
     this.icons.forEach((b, i) => { b.classList.toggle('on', i === active); b.classList.toggle('lit', lit[i]); });
     this.lightsw.classList.toggle('on', lit[active]);
     this.lightsw.disabled = !canLight;
-    this.clock.textContent = clock;
-    (this.el.querySelector('[data-k="sky"]') as HTMLElement).textContent = sunUp ? '☀' : '☾';
-    const p = PACES[pace];
-    this.pace.innerHTML = p === 1 ? '<b>REAL TIME</b>' : `<b>×${p}</b> · ${Math.round(1440 / p)} MIN DAY`;
   }
 }

@@ -5,7 +5,7 @@ import * as THREE from 'three';
  * headlamps in the bumpers, grilles and fenders, the work lamps on the cab roofs, the tail lamps),
  * and what it lights. Switched per machine (X). A lit lamp glows (seen from in front of it), and the
  * nearest lit machines throw real beams from a small pool of spotlights, so the ground, the dirt and
- * the other machines are lit by them at night.
+ * the other machines are lit by them in the dark.
  */
 type V3 = [number, number, number];
 type Kind = 'head' | 'work' | 'tail' | 'beacon';
@@ -73,7 +73,7 @@ function glowTexture() {
 export class VehicleLights {
   private lit = new Map<LitMachine, Lit>();
   private pool: THREE.SpotLight[] = [];
-  /** The glow materials (kept out of the day/night dimming). */
+  /** The glow materials. */
   readonly materials = new Set<THREE.Material>();
   private tex = glowTexture();
   private v = new THREE.Vector3(); private w = new THREE.Vector3(); private q = new THREE.Quaternion();
@@ -141,10 +141,10 @@ export class VehicleLights {
   }
 
   /** Places the glows and hands the beams to the lit machines nearest the camera. */
-  update(dt: number, camera: THREE.Camera, focus: THREE.Vector3, night: number, driven?: LitMachine) {
+  update(dt: number, camera: THREE.Camera, focus: THREE.Vector3, driven?: LitMachine) {
     this.time += dt;
     const cam = camera.position;
-    const glow = 0.3 + 0.7 * night;
+    const glow = 0.7;
     const cands: { b: Beam; d: number }[] = [];
     for (const l of this.lit.values()) {
       if (!l.on) continue;
