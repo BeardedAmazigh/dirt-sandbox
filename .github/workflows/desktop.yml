@@ -1,0 +1,54 @@
+name: Windows installer
+
+# Builds desktop/release/DirtSandbox-Setup-<version>.exe on a Windows runner and
+# attaches it to the GitHub release v<version> (created if missing, file replaced if present).
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/**', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - name: NSIS on PATH
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+            "${env:ProgramFiles(x86)}\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Append
+          }
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run dist
+        working-directory: desktop
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(node -p "require('./desktop/package.json').version")
+          f="desktop/release/DirtSandbox-Setup-$v.exe"
+          ls -la "$f"
+          if gh release view "v$v" >/dev/null 2>&1; then
+            gh release upload "v$v" "$f" --clobber
+          else
+            gh release create "v$v" "$f" --target "$GITHUB_SHA" --title "Dirt Sandbox $v (Windows)" --notes-file desktop/RELEASE_NOTES.md
+          fi
