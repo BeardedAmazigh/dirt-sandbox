@@ -213,6 +213,9 @@ export class Grass {
   private static readonly WIN = 72;
   private static readonly STEP = 0.46;
 
+  /** Grass and flowers shown or hidden (a graphics setting). */
+  setVisible(on: boolean) { this.mesh.visible = on; this.flowers.visible = on; }
+
   constructor(scene: THREE.Scene, private terrain: Terrain, veg?: Vegetation | null, private cap = 26000) {
     const geo = veg?.geo.get('grass')?.clone().scale(1.5, 0.85, 1.5) ?? Grass.tuft();
     // Normals straight up, so the blades light like the ground they grow from.
@@ -232,6 +235,7 @@ export class Grass {
       );
     };
     this.mesh = new THREE.InstancedMesh(geo, mat, cap);
+    this.mesh.name = 'grass';
     this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;
     this.mesh.count = 0;

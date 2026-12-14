@@ -200,6 +200,7 @@ export class SoundSystem {
   private master!: GainNode;
   /** Machines go through a compressor so a busy site doesn't clip. */
   machines!: GainNode;
+  private ambience!: GainNode;
   private voices: MachineVoice[] = [];
   private river!: Loop;
   private meadow!: Loop;
@@ -242,14 +243,17 @@ export class SoundSystem {
     comp.connect(this.master);
     this.machines = ctx.createGain();
     this.machines.connect(comp);
+    this.ambience = ctx.createGain();
+    this.ambience.connect(this.master);
+    this.applyVolumes();
     document.addEventListener('visibilitychange', () => { if (document.hidden) ctx.suspend(); else ctx.resume(); });
     this.pending.then(async (raw) => {
       if (!raw) return;
       await Promise.all(Object.entries(raw).map(async ([k, ab]) => {
         this.bank[k] = { buf: await ctx.decodeAudioData(ab), loop: this.manifest[k].loop };
       }));
-      this.river = new Loop(ctx, this.bank, 'river', this.master);
-      this.meadow = new Loop(ctx, this.bank, 'meadow', this.master);
+      this.river = new Loop(ctx, this.bank, 'river', this.ambience);
+      this.meadow = new Loop(ctx, this.bank, 'meadow', this.ambience);
       this.pourPan = this.panner(5);
       this.pourPan.connect(this.machines);
       this.pour = new Loop(ctx, this.bank, 'pour', this.pourPan);
@@ -258,9 +262,27 @@ export class SoundSystem {
     });
   }
 
-  toggleMute() {
-    this.muted = !this.muted;
-    if (this.master) this.master.gain.setTargetAtTime(this.muted ? 0 : MASTER, this.ctx.currentTime, 0.05);
+  toggleMute() { this.setMuted(!this.muted); }
+  setMuted(on: boolean) {
+    this.muted = on;
+    this.applyVolumes();
+  }
+
+  /** The player's volumes (0..1): everything, the machines, and the river and meadow. */
+  private vol = { master: 1, machines: 1, ambience: 1 };
+  private paused = false;
+  setVolumes(master: number, machines: number, ambience: number) {
+    this.vol = { master, machines, ambience };
+    this.applyVolumes();
+  }
+  /** Quiet while the game is paused (the menu is open). */
+  setPaused(on: boolean) { this.paused = on; this.applyVolumes(); }
+  private applyVolumes() {
+    if (!this.master) return;
+    const t = this.ctx.currentTime;
+    this.master.gain.setTargetAtTime(this.muted || this.paused ? 0 : MASTER * this.vol.master, t, 0.05);
+    this.machines.gain.setTargetAtTime(this.vol.machines, t, 0.05);
+    this.ambience.gain.setTargetAtTime(this.vol.ambience, t, 0.05);
   }
 
   panner(ref: number) {

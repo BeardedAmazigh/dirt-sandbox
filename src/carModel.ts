@@ -57,6 +57,13 @@ export async function loadCarRig(url: string, geo: CarGeometry = CAR_SC4): Promi
   const M = (x: number, y: number, z: number) => new THREE.Vector3(x, y - AXLE_Y, z - Z0);
   const G = new THREE.Matrix4().makeTranslation(0, -AXLE_Y, -Z0);
   const paint = paintMaterial();
+  // The model is a shell: drawn from both sides, so its inside (seen through the windows, or from
+  // below) is solid, and darker, like a cab's trim in its own shade.
+  paint.side = THREE.DoubleSide;
+  paint.onBeforeCompile = (sh) => {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>',
+      '#include <color_fragment>\n  if (!gl_FrontFacing) diffuseColor.rgb *= 0.45;');
+  };
   const glassMat = new THREE.MeshStandardMaterial({ color: '#2a3c4e', roughness: 0.15, metalness: 0.3, transparent: true, opacity: 0.65 });
   const mesh = (name: string, origin = new THREE.Vector3()) => {
     let g = parts.get(name)!.geometry.clone();
@@ -79,6 +86,20 @@ export async function loadCarRig(url: string, geo: CarGeometry = CAR_SC4): Promi
 
   const model = new THREE.Group();
   for (const n of ['body', 'grille', 'seats', 'glass']) if (parts.has(n)) model.add(mesh(n));
+  // A floor pan and bulkheads the source model doesn't have: between the wheels, at the sills, so
+  // the ground doesn't show through the cabin.
+  {
+    const body = model.children[0] as THREE.Mesh;
+    body.geometry.computeBoundingBox();
+    const bb = body.geometry.boundingBox!;
+    const inner = WHEELS.x - WHEELS.width / 2 - 0.04, y = bb.min.y + 0.12;
+    const z0 = bb.min.z + 0.25, z1 = bb.max.z - 0.25;
+    const panMat = new THREE.MeshStandardMaterial({ color: '#2b2824', roughness: 0.9, flatShading: true });
+    const pan = new THREE.Mesh(new THREE.BoxGeometry(inner * 2, 0.04, z1 - z0), panMat);
+    pan.position.set(0, y, (z0 + z1) / 2);
+    pan.receiveShadow = true; pan.castShadow = true;
+    model.add(pan);
+  }
 
   const wheels: TruckWheel[] = [];
   for (const front of [true, false]) for (const left of [true, false]) {

@@ -1,6 +1,6 @@
 import type { ExcavatorInput } from './excavator';
 
-export type Action = 'reset' | 'help' | 'mute' | 'switch' | 'seat' | 'gear1' | 'gear2' | 'gear3' | 'gear4' | 'gearUp' | 'gearDown' | 'cruise' | 'sim' | 'lights';
+export type Action = 'reset' | 'help' | 'mute' | 'switch' | 'seat' | 'gear1' | 'gear2' | 'gear3' | 'gear4' | 'gearUp' | 'gearDown' | 'cruise' | 'sim';
 
 /** Keyboard + mouse + gamepad. Gamepad uses the common ISO excavator layout. */
 export class Input {
@@ -23,7 +23,6 @@ export class Input {
         if (g >= 0) this.pressed.add(`gear${g + 1}` as Action);
         if (e.code === 'KeyF') this.pressed.add('cruise');
         if (e.code === 'KeyP') this.pressed.add('sim');
-        if (e.code === 'KeyX') this.pressed.add('lights');
       }
       if (e.code === 'KeyV' || e.code === 'Tab') { this.pressed.add('switch'); e.preventDefault(); }
     });

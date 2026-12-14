@@ -120,7 +120,7 @@ export class Hud {
           <span class="bar"><span data-k="loadBar"></span></span><span class="unit" data-k="loadText">0.00 m³</span></div>
         <div class="row"><span class="label">GEAR</span><span data-k="gear">4</span><span class="unit" data-k="gearText"></span></div>
         <div class="row"><span class="label" data-k="movedLabel">MOVED</span><span data-k="moved">0.0</span><span class="unit" data-k="movedUnit">m³</span></div>
-        <div class="hint"><kbd>H</kbd> controls · <kbd data-code="Escape">Esc</kbd> garage</div>
+        <div class="hint"><kbd>H</kbd> controls · <kbd data-code="Escape">Esc</kbd> menu</div>
       </div>
       <div class="stats" data-k="stats"></div>
       <button class="simsw" data-k="simsw" title="Run the soil and water simulation on the graphics card (GPU) or the processor (CPU). Key: P"></button>
@@ -131,7 +131,6 @@ export class Hud {
         <div class="grid" style="margin-top: 6px">
           <kbd>1</kbd><kbd>4</kbd><span>gear 1–4 (slow … full speed)</span>
           <kbd>F</kbd><span></span><span>cruise control on / off (<kbd>S</kbd> stops)</span>
-          <kbd>X</kbd><span></span><span>lights on / off</span>
           <kbd>V</kbd><span></span><span>switch machine (or click its picture at the top)</span>
           <kbd>R</kbd><span></span><span>reset machine</span>
           <kbd>M</kbd><span></span><span>mute</span>
@@ -167,6 +166,8 @@ export class Hud {
 
   /** Hides the driving panels while the garage is open (the credits stay). */
   setGarage(on: boolean) { this.el.classList.toggle('garage', on); }
+  /** Shows or hides the frame-rate and simulation line. */
+  setStatsVisible(on: boolean) { this.stats.style.display = on ? '' : 'none'; }
 
   toggleHelp() { this.help.classList.toggle('hidden'); }
 

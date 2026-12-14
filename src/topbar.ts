@@ -15,32 +15,23 @@ const STYLE = `
 .topbar .ico canvas { display: block; width: 100%; height: 100%; }
 .topbar .ico:hover { opacity: 1; transform: translateY(1px); border-color: rgba(232,176,74,0.55); }
 .topbar .ico.on { opacity: 1; border-color: #e8b04a; box-shadow: 0 0 0 1px #e8b04a; }
-.topbar .ico .lamp { position: absolute; right: 3px; top: 3px; width: 7px; height: 7px; border-radius: 50%; background: #ffe7a6;
-  box-shadow: 0 0 6px 2px rgba(255,220,140,0.9); display: none; }
-.topbar .ico.lit .lamp { display: block; }
 .topbar .tip { position: absolute; top: 52px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 10px; letter-spacing: 0.2em;
   font-weight: 700; color: #e8b04a; background: rgba(28,32,35,0.92); padding: 4px 8px; border-radius: 5px; opacity: 0; transition: opacity 0.15s; pointer-events: none; }
 .topbar .tip.show { opacity: 1; }
-.topbar .lightsw { flex-direction: column; gap: 1px; padding: 4px 8px; font-size: 9px; letter-spacing: 0.18em; color: #8f969b; font-weight: 700; }
-.topbar .lightsw .bulb { font-size: 17px; line-height: 1; filter: grayscale(1) brightness(0.8); }
-.topbar button.lightsw.on { color: #e8b04a; }
-.topbar .lightsw.on .bulb { filter: none; text-shadow: 0 0 8px rgba(255,210,120,0.9); }
-.topbar .lightsw:disabled { opacity: 0.35; cursor: default; }
 .topbar kbd { font-size: 9px; line-height: 12px; min-width: 10px; padding: 0 3px; }
 `;
 
 /**
- * The bar along the top while driving: the machine's lights, and every machine as a small picture to
+ * The bar along the top while driving: every machine as a small picture to
  * jump straight into.
  */
 export class TopBar {
   readonly el: HTMLElement;
   /** A machine's picture was clicked. */
   onPick: ((i: number) => void) | null = null;
-  onLights: (() => void) | null = null;
   private icons: HTMLButtonElement[] = [];
   private canvases: HTMLCanvasElement[] = [];
-  private lightsw: HTMLButtonElement; private tip: HTMLElement;
+  private tip: HTMLElement;
   private shown = '';
 
   constructor(machines: BarMachine[]) {
@@ -50,12 +41,11 @@ export class TopBar {
     this.el = document.createElement('div');
     this.el.className = 'topbar hidden';
     this.el.innerHTML = `
-      <button class="blk lightsw" data-k="lights" title="Lights on / off"><span class="bulb">💡</span><span>LIGHTS <kbd>X</kbd></span></button>
       <div class="blk fleet" data-k="fleet"></div>
       <div class="tip" data-k="tip"></div>`;
     document.body.appendChild(this.el);
     const q = (k: string) => this.el.querySelector(`[data-k="${k}"]`) as HTMLElement;
-    this.lightsw = q('lights') as HTMLButtonElement; this.tip = q('tip');
+    this.tip = q('tip');
     const fleet = q('fleet');
     machines.forEach((m, i) => {
       const b = document.createElement('button');
@@ -63,14 +53,12 @@ export class TopBar {
       const c = document.createElement('canvas');
       c.width = 116; c.height = 76;
       b.append(c);
-      const lamp = document.createElement('span'); lamp.className = 'lamp'; b.append(lamp);
       b.addEventListener('click', () => { this.onPick?.(i); b.blur(); });
       b.addEventListener('mouseenter', () => { this.tip.textContent = `${m.name} · ${m.model}`; this.tip.classList.add('show'); });
       b.addEventListener('mouseleave', () => this.tip.classList.remove('show'));
       fleet.append(b);
       this.icons.push(b); this.canvases.push(c);
     });
-    this.lightsw.addEventListener('click', () => { this.onLights?.(); this.lightsw.blur(); });
     localize(this.el);
   }
 
@@ -82,12 +70,10 @@ export class TopBar {
 
   setVisible(on: boolean) { this.el.classList.toggle('hidden', !on); }
 
-  update(active: number, lit: boolean[], canLight: boolean) {
-    const k = `${active}|${lit.join()}|${canLight}`;
+  update(active: number) {
+    const k = `${active}`;
     if (k === this.shown) return;
     this.shown = k;
-    this.icons.forEach((b, i) => { b.classList.toggle('on', i === active); b.classList.toggle('lit', lit[i]); });
-    this.lightsw.classList.toggle('on', lit[active]);
-    this.lightsw.disabled = !canLight;
+    this.icons.forEach((b, i) => b.classList.toggle('on', i === active));
   }
 }

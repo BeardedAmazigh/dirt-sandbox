@@ -127,7 +127,7 @@ export class Welcome {
         <div class="rail" data-k="rail"></div></div>`;
     document.body.appendChild(this.el);
     this.q = (k: string) => this.el.querySelector(`[data-k="${k}"]`) as HTMLElement;
-    this.q('count').textContent = `${machines.length} machines · drag to look around · Esc in play brings you back here`;
+    this.q('count').textContent = `${machines.length} machines · drag to look around · the menu (Esc) brings you back here`;
 
     const rail = this.q('rail');
     for (const m of machines) {
@@ -147,10 +147,9 @@ export class Welcome {
     this.q('drive').addEventListener('click', () => this.drive());
 
     window.addEventListener('keydown', (e) => {
+      // Esc in the garage: back to the machine being driven. (While driving, Esc opens the menu.)
       if (e.code === 'Escape') {
-        if (!this.open) { this.show(); this.onOpen?.(); }
-        else if (this.started) { this.hide(); this.onResume?.(); }
-        e.preventDefault();
+        if (this.open && this.started) { this.hide(); this.onResume?.(); e.preventDefault(); }
         return;
       }
       if (!this.open) return;

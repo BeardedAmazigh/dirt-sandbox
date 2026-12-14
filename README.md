@@ -21,9 +21,7 @@ The game opens on the **welcome screen**, over the live valley: the camera circl
 
 Keys are read by their position, not their letter, so the controls sit in the same place on every keyboard: on an AZERTY keyboard, drive is **Z**/**S**, turn **Q**/**D**, swing **A**/**E**. The key labels in the welcome screen and the help panel follow the player's layout (from the browser's keyboard layout map where it has one, else from what the keys type); the **KEYS** switch at the top right can set QWERTY or AZERTY by hand. The tables below use the QWERTY letters.
 
-While driving, a **bar along the top** shows the lights switch and every machine as a small picture taken in the game: click one to jump into it (**V** / **Tab** still cycle through them). A dot on a picture means that machine's lights are on.
-
-**Lights** (`src/lights.ts`): **X** (or the bar's LIGHTS button) switches the lights of the machine you drive. Each machine has its lamps where its model has them: headlamps in the trucks' bumpers, the cars' grilles, the loader's fenders and the dozers' hoods, work lamps on the cab roofs facing forward and back, tail lamps, the excavators' lamps on the swinging house, a floodlight on the walking excavator's mast, and an amber rotating beacon on the grader. Lit lamps glow when seen from in front. Up to four beams at a time (the driven machine's first, then the nearest) light the ground, the dirt and the other machines.
+While driving, a **bar along the top** shows every machine as a small picture taken in the game: click one to jump into it (**V** / **Tab** still cycle through them).
 
 Reversing steers like a car on every machine: on tracks and legs too, **S** + **D** backs the machine round to the right and **S** + **A** to the left (on AZERTY, **S** + **Q**).
 
@@ -204,8 +202,7 @@ src/
   welcome.ts    welcome screen and garage: the fleet, machine details, card pictures
   keys.ts       key labels for the player's keyboard layout
   tracks.ts     shared crawler track drive: belt commands, ploughing grip, ruts
-  topbar.ts     the bar along the top: lights, machine pictures
-  lights.ts     machine lamps: where they are on each model, glows and beams
+  topbar.ts     the bar along the top: machine pictures
   terrain.ts    layered heightfield, cutting, deposit, relaxation, mesh + collider
   excavator.ts  machine: tracks, joints, cutting forces, visuals
   loader.ts     wheel loader: tyres, articulated steering, Z-bar arm, digging

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { traces } from './traces';
+import { GameMenu, type Settings } from './menu';
+import { HELP } from './hud';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Renderer } from './render';
 import { Terrain, HALF, CELL } from './terrain';
@@ -17,7 +19,6 @@ import { Input, type Action } from './input';
 import { Hud } from './hud';
 import { Welcome } from './welcome';
 import { TopBar } from './topbar';
-import { VehicleLights } from './lights';
 import { SoundSystem, type Voice } from './audio';
 import { loadExcavatorRig, ExcavatorRig } from './excavatorModel';
 import { loadLoaderRig } from './loaderModel';
@@ -71,7 +72,7 @@ const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
 /** Card pictures look at a machine from this far round from its heading (its front quarter). */
 const SHOT_YAW = 0.75;
 /** Actions dropped while the garage is open (they would act on a machine nobody is driving). */
-const GARAGE_IGNORES: Action[] = ['reset', 'switch', 'seat', 'gear1', 'gear2', 'gear3', 'gear4', 'gearUp', 'gearDown', 'cruise', 'lights'];
+const GARAGE_IGNORES: Action[] = ['reset', 'switch', 'seat', 'gear1', 'gear2', 'gear3', 'gear4', 'gearUp', 'gearDown', 'cruise'];
 
 async function main() {
   await RAPIER.init();
@@ -267,16 +268,14 @@ async function main() {
   const welcome = new Welcome(machines, excavator);
   let driving: Machine = excavator;
   hud.setGarage(true);
-  // The bar along the top while driving: lights, and every machine to jump into.
+  // The bar along the top while driving: every machine to jump into.
   const bar = new TopBar(machines);
-  const lights = new VehicleLights(scene, machines);
   const garage = (on: boolean) => { hud.setGarage(on); bar.setVisible(!on); };
   welcome.onSelect = (m) => { active = m as Machine; };
   welcome.onDrive = (m) => { active = driving = m as Machine; garage(false); };
   welcome.onResume = () => { active = driving; garage(false); };
   welcome.onOpen = () => garage(true);
   bar.onPick = (i) => { active = driving = machines[i]; };
-  bar.onLights = () => lights.toggle(active);
   // Each machine's voice: which idle recording and how fast its engine fires (bigger engines fire slower).
   const voiceOf = (m: Machine): Voice =>
     m === walker ? { idle: 'idle', base: 36, legs: true, level: 1.15 }
@@ -293,6 +292,29 @@ async function main() {
                     : m === wagon ? { idle: 'truck_idle', base: 50, wheels: true, level: 0.75 }
                   : { idle: 'truck_idle', base: 45, wheels: true };
   const audio = new SoundSystem(machines.map((m) => ({ m, v: voiceOf(m) })));
+
+  // The pause menu (Esc while driving): the game stands still behind it.
+  const menu = new GameMenu(() => !welcome.open);
+  menu.onResume = () => audio.setPaused(false);
+  menu.onGarage = () => { audio.setPaused(false); welcome.show(); welcome.onOpen?.(); };
+  menu.onReset = () => resetMachine();
+  menu.sim = { available: () => grains.gpuAvailable || water.gpuAvailable, onGpu: simOnGpu, toggle: () => toggleSim() };
+  menu.machineKeys = () => ({ name: active.name, html: HELP[active.name] ?? '' });
+  const applySettings = (st: Settings) => {
+    const pr = st.quality === 'low' ? 0.7 : st.quality === 'medium' ? 1 : Math.min(window.devicePixelRatio, 2);
+    if (renderer.gl.getPixelRatio() !== pr) { renderer.gl.setPixelRatio(pr); resize(); }
+    const map = st.quality === 'low' ? 1024 : 2048;
+    if (sun.castShadow !== st.shadows || sun.shadow.mapSize.x !== map) {
+      sun.castShadow = st.shadows;
+      sun.shadow.mapSize.set(map, map);
+      sun.shadow.map?.dispose(); (sun.shadow as { map: THREE.WebGLRenderTarget | null }).map = null;
+    }
+    grass.setVisible(st.grass);
+    hud.setStatsVisible(st.stats);
+    audio.setVolumes(st.master, st.machines, st.ambience);
+    if (audio.muted !== st.muted) audio.setMuted(st.muted);
+  };
+  menu.onChange = applySettings;
   // Distance from a point to the nearest water (sampled on rings, refreshed twice a second).
   let waterDist = 1e9, waterAt = -1;
   const waterNear = (x: number, z: number) => {
@@ -320,6 +342,7 @@ async function main() {
   };
   window.addEventListener('resize', resize);
   resize();
+  applySettings(menu.settings);
 
   let acc = 0;
   let last = performance.now();
@@ -331,7 +354,7 @@ async function main() {
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
     THREE, scene, excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, gearOf: (m: Machine) => gearOf(m), terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
-    welcome, lights, bar,
+    welcome, bar,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -463,6 +486,8 @@ async function main() {
     last = now;
     fpsSmooth += (1 / Math.max(dt, 1e-3) - fpsSmooth) * 0.05;
 
+    // The menu holds the game still: nothing is simulated, the scene is still drawn behind it.
+    if (menu.open) { audio.setPaused(true); renderer.render(scene, camera); requestAnimationFrame(frame); return; }
     acc += dt;
     let steps = 0;
     // At most two steps a frame: when a frame runs late, catching up in full makes the next one later
@@ -498,8 +523,9 @@ async function main() {
       cam.pitch += (0.3 - cam.pitch) * k;
     }
     const o = input.orbit();
-    cam.yaw -= o.dx * 0.005;
-    cam.pitch = THREE.MathUtils.clamp(cam.pitch + o.dy * 0.004, 0.05, 1.35);
+    const sens = menu.settings.sensitivity;
+    cam.yaw -= o.dx * 0.005 * sens;
+    cam.pitch = THREE.MathUtils.clamp(cam.pitch + o.dy * 0.004 * sens * (menu.settings.invertY ? -1 : 1), 0.05, 1.35);
     cam.dist = THREE.MathUtils.clamp(cam.dist * Math.pow(1.0015, o.wheel), 5, 70);
     const tgt = (cam as { focus?: THREE.Vector3 }).focus?.clone() ?? active.root.position.clone().add(new THREE.Vector3(0, 2.2, 0));
     cam.target.lerp(tgt, 1 - Math.exp(-dt * 6));
@@ -516,15 +542,13 @@ async function main() {
     // Shadow frustum follows the action.
     sun.target.position.copy(cam.target);
     sun.position.copy(cam.target).add(SUN_OFFSET);
-    if (input.consume('lights') && !welcome.open) lights.toggle(active);
-    lights.update(dt, camera, cam.target, active);
-    bar.update(machines.indexOf(active), machines.map((m) => lights.isOn(m)), lights.has(active));
+    bar.update(machines.indexOf(active));
 
     audio.update(dt, {
       active, ctl, camera, focus: cam.target, grains, splashes: water.events, waterNear,
       groundAt: (x, z) => terrain.inBounds(x, z, 0) ? terrain.heightAt(x, z) : -1e9,
     });
-    if (input.consume('mute')) audio.toggleMute();
+    if (input.consume('mute')) { audio.toggleMute(); menu.set('muted', audio.muted); }
     if (input.consume('help')) hud.toggleHelp();
     if (input.consume('sim')) toggleSim();
     hud.setSim(simOnGpu(), grains.gpuAvailable || water.gpuAvailable);
