@@ -131,7 +131,8 @@ export class Hud {
         <div class="grid" style="margin-top: 6px">
           <kbd>1</kbd><kbd>4</kbd><span>gear 1–4 (slow … full speed)</span>
           <kbd>F</kbd><span></span><span>cruise control on / off (<kbd>S</kbd> stops)</span>
-          <kbd>V</kbd><span></span><span>switch machine</span>
+          <kbd>X</kbd><span></span><span>lights on / off</span>
+          <kbd>V</kbd><span></span><span>switch machine (or click its picture at the top)</span>
           <kbd>R</kbd><span></span><span>reset machine</span>
           <kbd>M</kbd><span></span><span>mute</span>
           <kbd>P</kbd><span></span><span>simulation on GPU / CPU</span>

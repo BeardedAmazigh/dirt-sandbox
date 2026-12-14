@@ -33,6 +33,8 @@ uniform vec2 texel;
 uniform float cameraNear;
 uniform float cameraFar;
 uniform float lineWidth;
+uniform float exposure;
+uniform float night;
 varying vec2 vUv;
 
 float linDepth(vec2 uv) {
@@ -76,7 +78,12 @@ void main() {
   edge *= 1.0 - smoothstep(60.0, 220.0, d0);
   col = mix(col, col * 0.08, edge * 0.85);
 
-  // --- Tone map + light grade ---
+  // --- Eye adaptation, then tone map + light grade ---
+  col *= exposure;
+  // In the dark the eye sees in blue-grey (rod vision): colour drains away as the light fails.
+  float lum0 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  float rods = night * (1.0 - smoothstep(0.02, 0.35, lum0));
+  col = mix(col, vec3(lum0) * vec3(0.72, 0.85, 1.2), rods * 0.75);
   col = aces(col * 1.05);
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(l), col, 0.97); // a touch less saturated: natural, not candy
@@ -121,6 +128,8 @@ export class Renderer {
         cameraNear: { value: 0.1 },
         cameraFar: { value: 1000 },
         lineWidth: { value: 1 },
+        exposure: { value: 1 },
+        night: { value: 0 },
       },
       depthTest: false, depthWrite: false,
     });
@@ -136,6 +145,12 @@ export class Renderer {
     this.normalRT.setSize(w * pr, h * pr);
     this.composite.uniforms.texel.value.set(1 / (w * pr), 1 / (h * pr));
     this.composite.uniforms.lineWidth.value = Math.max(1, pr * 0.9);
+  }
+
+  /** Eye adaptation: how much the picture is brightened, and how far into night vision (0–1). */
+  setExposure(exposure: number, night: number) {
+    this.composite.uniforms.exposure.value = exposure;
+    this.composite.uniforms.night.value = night;
   }
 
   render(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {

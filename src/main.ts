@@ -15,6 +15,9 @@ import { Excavator, ExcavatorInput } from './excavator';
 import { Input, type Action } from './input';
 import { Hud } from './hud';
 import { Welcome } from './welcome';
+import { TopBar } from './topbar';
+import { DayNight, PACES } from './daynight';
+import { VehicleLights } from './lights';
 import { SoundSystem, type Voice } from './audio';
 import { loadExcavatorRig, ExcavatorRig } from './excavatorModel';
 import { loadLoaderRig } from './loaderModel';
@@ -68,7 +71,7 @@ const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
 /** Card pictures look at a machine from this far round from its heading (its front quarter). */
 const SHOT_YAW = 0.75;
 /** Actions dropped while the garage is open (they would act on a machine nobody is driving). */
-const GARAGE_IGNORES: Action[] = ['reset', 'switch', 'seat', 'gear1', 'gear2', 'gear3', 'gear4', 'gearUp', 'gearDown', 'cruise'];
+const GARAGE_IGNORES: Action[] = ['reset', 'switch', 'seat', 'gear1', 'gear2', 'gear3', 'gear4', 'gearUp', 'gearDown', 'cruise', 'lights'];
 
 async function main() {
   await RAPIER.init();
@@ -83,8 +86,9 @@ async function main() {
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   world.timestep = PHYSICS_DT;
 
-  createSky(scene);
-  const sun = createLights(scene);
+  const skyParts = createSky(scene);
+  const { sun, hemi } = createLights(scene);
+  const dayNight = new DayNight(sun, hemi, skyParts.uniforms, skyParts.fog);
   createFarTerrain(scene);
 
   const terrain = new Terrain(world);
@@ -262,10 +266,18 @@ async function main() {
   const welcome = new Welcome(machines, excavator);
   let driving: Machine = excavator;
   hud.setGarage(true);
+  // The bar along the top while driving: clock, lights, and every machine to jump into.
+  const bar = new TopBar(machines);
+  const lights = new VehicleLights(scene, machines);
+  dayNight.dimWithDaylight(scene, lights.materials);
+  const garage = (on: boolean) => { hud.setGarage(on); bar.setVisible(!on); };
   welcome.onSelect = (m) => { active = m as Machine; };
-  welcome.onDrive = (m) => { active = driving = m as Machine; hud.setGarage(false); };
-  welcome.onResume = () => { active = driving; hud.setGarage(false); };
-  welcome.onOpen = () => hud.setGarage(true);
+  welcome.onDrive = (m) => { active = driving = m as Machine; garage(false); };
+  welcome.onResume = () => { active = driving; garage(false); };
+  welcome.onOpen = () => garage(true);
+  bar.onPick = (i) => { active = driving = machines[i]; };
+  bar.onLights = () => lights.toggle(active);
+  bar.onPace = () => { dayNight.pace = (dayNight.pace + 1) % PACES.length; };
   // Each machine's voice: which idle recording and how fast its engine fires (bigger engines fire slower).
   const voiceOf = (m: Machine): Voice =>
     m === walker ? { idle: 'idle', base: 36, legs: true, level: 1.15 }
@@ -319,8 +331,8 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, gearOf: (m: Machine) => gearOf(m), terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
-    welcome,
+    THREE, scene, excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, gearOf: (m: Machine) => gearOf(m), terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
+    welcome, dayNight, lights, bar,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -476,7 +488,7 @@ async function main() {
     water.update(dt, machines, grains);
 
     // Machine pictures for the welcome screen's cards: one a frame, once the valley has drawn.
-    if (welcome.toShoot.length && ++framesDrawn > 20) { const s = welcome.toShoot.shift()!; shoot(s.m as Machine, s.canvas); }
+    if (welcome.toShoot.length && ++framesDrawn > 20) { const s = welcome.toShoot.shift()!; shoot(s.m as Machine, s.canvas); bar.setPicture(machines.indexOf(s.m as Machine), s.canvas); }
 
     // Camera (in the garage it circles the chosen machine slowly)
     if (welcome.open) {
@@ -502,8 +514,14 @@ async function main() {
     forest.update(dt, cam.target, camera.position);
 
     // Shadow frustum follows the action.
+    // Sun or moon, sky and the eye's adaptation, for the time of day.
+    dayNight.update(dt);
+    renderer.setExposure(dayNight.exposure, dayNight.night);
     sun.target.position.copy(cam.target);
-    sun.position.copy(cam.target).add(SUN_OFFSET);
+    sun.position.copy(cam.target).add(dayNight.lightOffset);
+    if (input.consume('lights') && !welcome.open) lights.toggle(active);
+    lights.update(dt, camera, cam.target, dayNight.night, active);
+    bar.update(machines.indexOf(active), machines.map((m) => lights.isOn(m)), lights.has(active), dayNight.clock, dayNight.pace, dayNight.sunElev > -0.8);
 
     audio.update(dt, {
       active, ctl, camera, focus: cam.target, grains, splashes: water.events, waterNear,

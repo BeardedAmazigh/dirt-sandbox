@@ -13,18 +13,30 @@ import { waterShader, waterUniforms } from './watershade';
 
 export function createSky(scene: THREE.Scene) {
   const geo = new THREE.SphereGeometry(1400, 48, 24);
+  const uniforms = {
+    top: { value: new THREE.Color('#3d78c9') },
+    horizon: { value: new THREE.Color('#d3e2ec') },
+    sunDir: { value: new THREE.Vector3(-55, 48, 38).normalize() },
+    sunCol: { value: new THREE.Color('#fff1d6') },
+    glow: { value: new THREE.Color('#000000') },
+    moonDir: { value: new THREE.Vector3(0, -1, 0) },
+    moonGlow: { value: 0.25 },
+    stars: { value: 0 },
+    starRot: { value: new THREE.Matrix3() },
+    cloudLit: { value: new THREE.Color('#fffcf5') },
+    cloudShade: { value: new THREE.Color('#b8c2d1') },
+  };
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
-    uniforms: {
-      top: { value: new THREE.Color('#3d78c9') },
-      horizon: { value: new THREE.Color('#d3e2ec') },
-      sunDir: { value: new THREE.Vector3(-55, 48, 38).normalize() },
-    },
+    uniforms,
     vertexShader: `varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDir; varying vec3 vP;
+    fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDir; uniform vec3 sunCol; uniform vec3 glow;
+      uniform vec3 moonDir; uniform float moonGlow; uniform float stars; uniform mat3 starRot; uniform vec3 cloudLit; uniform vec3 cloudShade;
+      varying vec3 vP;
       float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float h31(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
       float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
       float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += vn(p) * a; p = p * 2.03 + 17.1; a *= 0.5; } return s; }
@@ -32,15 +44,40 @@ export function createSky(scene: THREE.Scene) {
         vec3 d = normalize(vP);
         float t = pow(clamp(d.y, 0.0, 1.0), 0.5);
         vec3 col = mix(horizon, top, t);
-        float sd = max(dot(d, sunDir), 0.0);
-        col += vec3(1.0, 0.9, 0.7) * (pow(sd, 8.0) * 0.18 + pow(sd, 90.0) * 0.5) + vec3(1.0, 0.97, 0.9) * smoothstep(0.9993, 0.9997, sd) * 2.0;
-        // Fair-weather cumulus on a flat layer: fluffy tops lit by the sun, greyer bases, thinning at the horizon.
+        // Dawn and dusk: a warm band low on the horizon on the sun's side, fading up and away from it.
+        vec2 sh = normalize(sunDir.xz + vec2(1e-4)), dh = normalize(d.xz + vec2(1e-4));
+        float side = pow(max(dot(sh, dh) * 0.5 + 0.5, 0.0), 3.0);
+        col += glow * side * exp(-max(d.y, 0.0) * 7.0) * 0.9;
+        // Stars, turning about the pole; they fade towards the horizon haze.
+        if (stars > 0.0 && d.y > -0.05) {
+          vec3 sd = starRot * d;
+          vec3 g = sd * 180.0;
+          vec3 cell = floor(g);
+          float r = h31(cell);
+          if (r > 0.985) {
+            vec3 c = cell + 0.5 + (vec3(h31(cell + 1.3), h31(cell + 2.7), h31(cell + 4.1)) - 0.5) * 0.6;
+            float dist = length(g - c);
+            float b = smoothstep(0.32, 0.0, dist) * (r - 0.985) / 0.015;
+            vec3 sc = mix(vec3(0.75, 0.82, 1.0), vec3(1.0, 0.9, 0.75), h31(cell + 7.0));
+            col += sc * b * 1.6 * stars * smoothstep(-0.05, 0.25, d.y);
+          }
+        }
+        // The sun's disc and its haze, only while it is up.
+        float sd0 = max(dot(d, sunDir), 0.0);
+        float up = smoothstep(-0.06, 0.02, sunDir.y);
+        col += sunCol * (pow(sd0, 8.0) * 0.18 + pow(sd0, 90.0) * 0.5) * up + sunCol * smoothstep(0.9993, 0.9997, sd0) * 2.0 * up;
+        // The moon: a pale disc with a soft halo, faint by day.
+        float md = max(dot(d, moonDir), 0.0);
+        float mUp = smoothstep(-0.03, 0.03, moonDir.y);
+        col += vec3(0.85, 0.9, 1.0) * (smoothstep(0.99975, 0.9999, md) * 1.4 * moonGlow + pow(md, 400.0) * 0.12 * moonGlow) * mUp;
+        // Fair-weather cumulus on a flat layer: tops lit by the sun (or moon), greyer bases, thinning at the horizon.
         if (d.y > 0.0) {
           vec2 p = d.xz / (d.y + 0.08) * 1.6;
           float n = fbm(p * 0.9 + vec2(3.0, 1.0));
           float c = smoothstep(0.5, 0.7, n) * smoothstep(0.0, 0.18, d.y);
           float shade = smoothstep(0.5, 0.85, fbm(p * 0.9 + vec2(3.0, 1.0) + sunDir.xz * 0.12));
-          vec3 cloud = mix(vec3(1.0, 0.99, 0.96), vec3(0.72, 0.76, 0.82), shade * 0.8);
+          vec3 cloud = mix(cloudLit, cloudShade, shade * 0.8);
+          cloud += glow * side * 0.35;
           cloud = mix(cloud, horizon, 1.0 - smoothstep(0.02, 0.25, d.y));
           col = mix(col, cloud, c * 0.92);
         }
@@ -51,7 +88,7 @@ export function createSky(scene: THREE.Scene) {
   sky.frustumCulled = false;
   scene.add(sky);
   scene.fog = new THREE.Fog(new THREE.Color('#c8d9e4'), 70, 950);
-  return sky;
+  return { sky, uniforms, fog: scene.fog as THREE.Fog };
 }
 
 export function createLights(scene: THREE.Scene) {
@@ -66,7 +103,7 @@ export function createLights(scene: THREE.Scene) {
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.04;
   scene.add(sun, sun.target);
-  return sun;
+  return { sun, hemi };
 }
 
 // ---------------------------------------------------------------- far terrain
