@@ -427,7 +427,7 @@ async function main() {
     forest.beforeStep(treeHitters);
     // (Rapier only runs contact hooks when it is given an event queue to fill.)
     world.step(stepEvents, forest.hooks);
-    boulders.surface(terrain);
+    boulders.surface(terrain, PHYSICS_DT);
     forest.step(PHYSICS_DT, treeHitters);
     props.step(PHYSICS_DT, treeHitters);
     terrain.relax(4);

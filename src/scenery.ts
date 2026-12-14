@@ -591,10 +591,10 @@ export class Boulders {
 
   private makeBody(v: number, size: number, x: number, y: number, z: number, q: THREE.Quaternion) {
     const body = this.world.createRigidBody(
-      RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setLinearDamping(0.1).setAngularDamping(0.4).setRotation(q.clone()),
+      RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setLinearDamping(0.1).setAngularDamping(0.25).setRotation(q.clone()),
     );
     this.world.createCollider(
-      RAPIER.ColliderDesc.convexHull(scaledHull(this.geos[v], size))!.setDensity(2600).setFriction(0.9)
+      RAPIER.ColliderDesc.convexHull(scaledHull(this.geos[v], size))!.setDensity(2600).setFriction(0.6)
         .setCollisionGroups(GROUPS_EXTRA.prop), body,
     );
     return body;
@@ -635,17 +635,52 @@ export class Boulders {
    * to its surface, as stones do in a heap that is moving; the ground's collider would otherwise
    * push a buried one further down, out of the world. Call after each physics step.
    */
-  surface(terrain: Terrain) {
+  surface(terrain: Terrain, dt = 1 / 60) {
     for (const b of this.items) {
       if (b.body.isSleeping()) continue;
       const t = b.body.translation();
       if (!terrain.inBounds(t.x, t.z, 1)) continue;
+      this.plough(terrain, b, t, dt);
       const h = terrain.heightAt(t.x, t.z);
       if (t.y > h - b.size * 0.25) continue;
       b.body.setTranslation({ x: t.x, y: h + b.size * 0.45, z: t.z }, true);
       const v = b.body.linvel();
       if (v.y < 0) b.body.setLinvel({ x: v.x, y: 0, z: v.z }, true);
     }
+  }
+
+  /**
+   * A boulder shoved into loose earth (a heap in front of a blade, spoil) ploughs through it: the
+   * loose soil standing in its way above its lower third is pushed aside round it, as it would
+   * flow round a stone, instead of holding it like a wall (the ground is one solid collider to the
+   * physics). Native soil still holds it.
+   */
+  private plough(T: Terrain, b: { body: RAPIER.RigidBody; size: number }, t: RAPIER.Vector, dt: number) {
+    const v = b.body.linvel(), sp = Math.hypot(v.x, v.z);
+    if (sp < 0.08) return;
+    const dx = v.x / sp, dz = v.z / sp, px = -dz, pz = dx, r = b.size;
+    const floor = t.y - r * 0.35;
+    // Cells across its front, up to how far it moves this step (and a little more).
+    const reach = r * 0.6 + sp * dt * 2;
+    const cell = T.cellSize, n = Math.max(1, Math.ceil(r / cell));
+    let moved = 0;
+    for (let a = -n; a <= n; a++) {
+      const off = (a / n) * r * 0.85;
+      for (let f = 0; f <= 2; f++) {
+        const fx = t.x + dx * (r * 0.5 + (f / 2) * reach) + px * off, fz = t.z + dz * (r * 0.5 + (f / 2) * reach) + pz * off;
+        const ix = Math.round(T.toGrid(fx)), iz = Math.round(T.toGrid(fz));
+        const i = T.index(ix, iz), lo = T.loose[i] ?? 0;
+        if (lo <= 0.005) continue;
+        const h = T.rock[i] + T.soil[i] + lo, over = Math.min(lo, h - floor);
+        if (over <= 0.01) continue;
+        const vol = T.take(ix, iz, over);
+        // Out to its sides (the side the cell is on), a little ahead: a bow wave.
+        const side = off >= 0 ? 1 : -1, out = r * 1.25 + this.r() * 0.3;
+        T.depositAt(t.x + px * side * out + dx * r * 0.4, t.z + pz * side * out + dz * r * 0.4, vol);
+        moved += vol;
+      }
+    }
+    return moved;
   }
 
   sync(all = false) {

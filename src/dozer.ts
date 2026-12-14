@@ -694,11 +694,21 @@ export class Dozer {
   private pushShapes: PushShape[] = [];
   private push: ToolPush | null = null;
 
+  /**
+   * What the blade meets (a boulder, another machine) pushes back on the machine. The push along
+   * the ground comes through the push arms into the track frames, on the machine's centre line,
+   * so a rock caught at one end of the blade or under its edge neither levers the machine up nor
+   * slews it round; only what bears up on the blade lifts it, at the blade, up to a third of its
+   * weight (and less the more it is already tipped).
+   */
   private toolReaction(force: THREE.Vector3, at: THREE.Vector3, dt: number): boolean {
     const f = force.length();
     let stall = false;
     if (f > this.armForce) { force.multiplyScalar(this.armForce / f); stall = true; }
-    this.body.applyImpulseAtPoint(force.multiplyScalar(dt * this.liftable()), at, true);
+    const arms = this.root.localToWorld(this.D.trunnion.clone());
+    this.body.applyImpulseAtPoint({ x: force.x * dt, y: 0, z: force.z * dt }, arms, true);
+    const up = THREE.MathUtils.clamp(force.y, -0.15 * this.totalMass * 9.81, 0.33 * this.totalMass * 9.81) * this.liftable();
+    this.body.applyImpulseAtPoint({ x: 0, y: up * dt, z: 0 }, at, true);
     return stall;
   }
 
