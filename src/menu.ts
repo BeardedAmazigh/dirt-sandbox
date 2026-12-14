@@ -14,12 +14,15 @@ export interface Settings {
   /** Volumes 0..1. */
   master: number; machines: number; ambience: number;
   muted: boolean;
+  /** Contour lines on the ground, and their spacing (m). */
+  contours: boolean; contourStep: number;
 }
 
 const STORE = 'dirt-sandbox.settings';
 export const DEFAULTS: Settings = {
   quality: 'high', shadows: true, grass: true, stats: true, sensitivity: 1, invertY: false,
   master: 0.8, machines: 1, ambience: 0.8, muted: false,
+  contours: true, contourStep: 1,
 };
 
 export function loadSettings(): Settings {
@@ -179,11 +182,13 @@ export class GameMenu {
         <div class="row"><span>SHADOWS</span>${onOff('shadows')}</div>
         <div class="row"><span>GRASS &amp; FLOWERS</span>${onOff('grass')}</div>
         <div class="row"><span>FPS / SIM LINE</span>${onOff('stats')}</div>
+        <div class="row"><span>CONTOUR LINES</span>${onOff('contours')}</div>
+        <div class="row"><span>CONTOUR SPACING</span>${seg('contourStep', [['0.5', '0.5 M'], ['1', '1 M'], ['2', '2 M']], String(st.contourStep), !st.contours)}</div>
         <div class="row"><span>CAMERA SPEED</span>${slider('sensitivity', 0.3, 2.5, 0.1, (v) => `${v.toFixed(1)}×`)}</div>
         <div class="row"><span>INVERT CAMERA</span>${onOff('invertY')}</div>
         <div class="row"><span>KEYBOARD</span>${seg('layout', [['auto', `AUTO${layout() === 'auto' ? ` · ${layoutName()}` : ''}`], ['qwerty', 'QWERTY'], ['azerty', 'AZERTY']], layout())}</div>
         <div class="row"><span>SIMULATION</span>${seg('sim', [['cpu', 'CPU'], ['gpu', 'GPU']], sim?.onGpu() ? 'gpu' : 'cpu', !sim?.available())}</div>
-        <div class="note">Graphics LOW renders at a lower resolution with smaller shadows, for slower computers.${sim?.available() ? '' : ' The GPU simulation needs a browser with WebGPU.'}</div>
+        <div class="note">Contour lines follow the ground as you dig, with a bolder line every five; <kbd>X</kbd> turns them on and off. Graphics LOW renders at a lower resolution with smaller shadows, for slower computers.${sim?.available() ? '' : ' The GPU simulation needs a browser with WebGPU.'}</div>
         ${back}`;
     } else if (page === 'audio') {
       html = head('AUDIO', st.muted ? 'MUTED' : '') + `
@@ -232,6 +237,7 @@ export class GameMenu {
       if (key === 'sim') { if ((v === 'gpu') !== this.sim?.onGpu()) this.sim?.toggle(); this.show(this.page); return; }
       if (key === 'quality') this.change('quality', v as Settings['quality']);
       else if (key === 'muted') this.change('muted', v === '1');
+      else if (key === 'contourStep') this.change('contourStep', parseFloat(v));
       else this.change(key as 'shadows', v === '1');
     })));
     this.box.querySelectorAll<HTMLInputElement>('input[data-r]').forEach((r) => r.addEventListener('input', () => {

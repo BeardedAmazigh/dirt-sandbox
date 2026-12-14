@@ -135,6 +135,7 @@ export class Hud {
           <kbd>R</kbd><span></span><span>reset machine</span>
           <kbd>M</kbd><span></span><span>mute</span>
           <kbd>P</kbd><span></span><span>simulation on GPU / CPU</span>
+          <kbd>X</kbd><span></span><span>contour lines on / off</span>
           <span class="mouse">drag</span><span></span><span>orbit camera · wheel zoom</span>
         </div>
         <div class="foot">Gamepad: ISO layout · RT/LT drive · RB/LB turn · X/B gear down / up · A cruise · View: switch machine</div>

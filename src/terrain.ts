@@ -931,6 +931,13 @@ export const wetUniform: { value: THREE.Texture } = {
   value: Object.assign(new THREE.DataTexture(new Uint8Array(1), 1, 1, THREE.RedFormat, THREE.UnsignedByteType), { needsUpdate: true }),
 };
 
+/**
+ * Contour lines drawn on the ground: on (1) or off (0), and their spacing (m). Every fifth line is
+ * an index contour, drawn bolder. They follow the ground as it is dug and dumped, since they come
+ * from each pixel's height.
+ */
+export const contours = { on: { value: 1 }, step: { value: 1 } };
+
 export function groundMaterial() {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
   // Fine-scale procedural detail so the 0.5 m colour grid never reads as squares.
@@ -938,6 +945,7 @@ export function groundMaterial() {
     uRock: { value: COL_ROCK }, uRockDark: { value: COL_ROCK_DARK }, uRockWarm: { value: COL_ROCK_WARM },
     uRockHigh: { value: COL_ROCK_HIGH }, uWet: wetUniform, uMapHalf: { value: HALF },
     uDirt: { value: COL_DIRT_A }, uTurf: { value: COL_GRASS_A },
+    uContour: contours.on, uContourStep: contours.step,
   };
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, rockU);
@@ -949,6 +957,14 @@ export function groundMaterial() {
         uniform vec3 uRock; uniform vec3 uRockDark; uniform vec3 uRockWarm; uniform vec3 uRockHigh;
         uniform sampler2D uWet; uniform float uMapHalf; float gWet;
         uniform vec3 uDirt; uniform vec3 uTurf;
+        uniform float uContour; uniform float uContourStep;
+        /** Coverage of a line every 'step' m of height, about 'px' pixels wide, anti-aliased. */
+        float contourLine(float h, float step, float px) {
+          float f = h / step, w = fwidth(f);
+          float d = abs(fract(f + 0.5) - 0.5) / max(w, 1e-5);
+          // Where the lines would crowd closer than a few pixels (cliffs, far away) they fade out.
+          return (1.0 - smoothstep(px * 0.5, px * 0.5 + 1.0, d)) * (1.0 - smoothstep(0.15, 0.4, w));
+        }
         varying float vRocky; varying float vLoose; varying float vBare; varying vec3 vWPos; varying vec3 vWNrm;
         vec3 gBump = vec3(0.0); float gDirt = 0.0;
         float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -1034,7 +1050,18 @@ export function groundMaterial() {
         vec2 wuv = (vWPos.xz + uMapHalf) / (2.0 * uMapHalf);
         gWet = all(greaterThan(wuv, vec2(0.0))) && all(lessThan(wuv, vec2(1.0))) ? texture2D(uWet, wuv).r : 0.0;
         gWet = smoothstep(0.05, 0.6, gWet + (dn - 0.5) * 0.25);
-        diffuseColor.rgb *= 1.0 - gWet * 0.38;`)
+        diffuseColor.rgb *= 1.0 - gWet * 0.38;
+        if (uContour > 0.5) {
+          // Topographic contours: thin lines every step, an index line every five, ink-brown.
+          float minor = contourLine(vWPos.y, uContourStep, 1.1);
+          float major = contourLine(vWPos.y, uContourStep * 5.0, 2.2);
+          float fade = 1.0 - smoothstep(220.0, 380.0, length(vWPos - cameraPosition));
+          float ink = max(minor * 0.55, major * 0.85) * fade;
+          // Dark ink on turf and rock; on bare earth (dug, dumped) a pale line, which shows on brown.
+          float bareK = clamp(max(gDirt, vBare), 0.0, 1.0) * (1.0 - vRocky);
+          vec3 inkC = mix(vec3(0.16, 0.1, 0.06), vec3(0.86, 0.75, 0.56), bareK);
+          diffuseColor.rgb = mix(diffuseColor.rgb, inkC, ink * (1.0 - bareK * 0.4));
+        }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         roughnessFactor = mix(roughnessFactor, 0.42, gWet * 0.8);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>

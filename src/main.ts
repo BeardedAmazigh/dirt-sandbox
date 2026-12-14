@@ -4,7 +4,7 @@ import { GameMenu, type Settings } from './menu';
 import { HELP } from './hud';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Renderer } from './render';
-import { Terrain, HALF, CELL } from './terrain';
+import { Terrain, HALF, CELL, contours } from './terrain';
 import { createSky, createLights, createFarTerrain, Grass, Boulders, Bushes, Rocks, River } from './scenery';
 import { Forest } from './trees';
 import { Water } from './water';
@@ -313,6 +313,8 @@ async function main() {
     }
     grass.setVisible(st.grass);
     hud.setStatsVisible(st.stats);
+    contours.on.value = st.contours ? 1 : 0;
+    contours.step.value = st.contourStep;
     audio.setVolumes(st.master, st.machines, st.ambience);
     if (audio.muted !== st.muted) audio.setMuted(st.muted);
   };
@@ -551,6 +553,7 @@ async function main() {
       groundAt: (x, z) => terrain.inBounds(x, z, 0) ? terrain.heightAt(x, z) : -1e9,
     });
     if (input.consume('mute')) { audio.toggleMute(); menu.set('muted', audio.muted); }
+    if (input.consume('contours')) { menu.set('contours', !menu.settings.contours); applySettings(menu.settings); }
     if (input.consume('help')) hud.toggleHelp();
     if (input.consume('sim')) toggleSim();
     hud.setSim(simOnGpu(), grains.gpuAvailable || water.gpuAvailable);
