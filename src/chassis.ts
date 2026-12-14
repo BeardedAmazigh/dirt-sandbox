@@ -5,6 +5,7 @@ import { Terrain } from './terrain';
 import { GROUPS } from './groups';
 import { beingPushed } from './machineContact';
 import type { ExcavatorInput } from './excavator';
+import { pressProp } from './propLoad';
 
 /**
  * The running gear shared by the wheeled road machines (the dump trucks, the cranes and the
@@ -304,7 +305,7 @@ export abstract class TruckChassis {
       w.compPrev = hit ? w.comp : null;
       const raw = w.k * w.comp + w.c * w.compRate;
       const normal = hit && w.comp > 0 ? Math.max(0, raw) : 0;
-      return { w, i, fwd, right, point, normal, raw, hit: !!hit, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0 };
+      return { w, i, fwd, right, point, normal, raw, hit: !!hit, prop: hit?.collider, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0 };
     });
     // Each side's tandem rocks on its pivot: the pair shares its load (within its travel). The
     // front axle's springs and the frame's twist let the front pair share most of theirs.
@@ -389,6 +390,7 @@ export abstract class TruckChassis {
       w.spin += (w.w * dt) / w.r;
       if (s.normal <= 0) continue;
       const f = up.clone().multiplyScalar(s.normal).addScaledVector(s.fwd, s.fl).addScaledVector(s.right, s.ft);
+      pressProp(s.prop, f, s.point);
       this.body.applyImpulseAtPoint(f.multiplyScalar(dt), s.point, true);
       if (Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) {
         this.terrain.trample(s.point.x, s.point.z);

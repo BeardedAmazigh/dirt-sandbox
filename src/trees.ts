@@ -7,6 +7,8 @@ import { LAYER_OUTLINE } from './render';
 import { fbm, rng, hash2 } from './noise';
 import { GROUPS_EXTRA } from './groups';
 import type { Vegetation } from './vegetation';
+import { takePropLoads } from './propLoad';
+import { breakFace, clipModel, trunkProfile, woodMaterial, Chips } from './woodcut';
 
 /**
  * Trees: three low-poly species, each in a few shapes, drawn as instanced meshes with a
@@ -197,8 +199,9 @@ interface Tree {
   species: number; variant: number; tint: THREE.Color;
   /** Standing trunk collider (null outside the map, or once fallen). */
   collider: RAPIER.Collider | null;
-  body: RAPIER.RigidBody | null;
   fallen: boolean;
+  /** Push the trunk has taken beyond what it holds (N·s), for a machine leaning on it. */
+  strain: number;
   /** Slot in its mesh, and which tier (0 near with shadows, 1 near, 2 far, 3 distant). */
   slot: number;
   tier: number;
@@ -234,13 +237,18 @@ export class Forest {
   private sc = new THREE.Vector3();
   private lodAt = new THREE.Vector3(1e9, 0, 0);
   private lodTimer = 0;
-  private falling: Tree[] = [];
+  /** Logs on the ground: the pieces of fallen trees, each its own body, and the stumps. */
+  private pieces: Piece[] = [];
+  private pieceByCollider = new Map<number, Piece>();
+  private chips: Chips;
+  private mat!: THREE.MeshStandardMaterial;
+  private profiles = new Map<number, (y: number) => number>();
   private prevBucket = new Map<TreeHitters, THREE.Vector3>();
   private bucketVel = new THREE.Vector3();
   private fixedBody: RAPIER.RigidBody;
   knocked = 0;
 
-  constructor(scene: THREE.Scene, private world: RAPIER.World, private terrain: Terrain, veg?: Vegetation | null) {
+  constructor(private scene: THREE.Scene, private world: RAPIER.World, private terrain: Terrain, veg?: Vegetation | null) {
     // With the loaded models, colliders and felling follow their measured sizes.
     const loaded = (sp: Species, v: number, far: boolean, lo = false) => veg?.geo.get(`${sp}${v}${lo ? '_lo' : far ? '_far' : ''}`);
     const useVeg = !!veg && SPECIES.every((sp) => veg.dims[sp] && [0, 1, 2].every((v) => loaded(sp, v, false) && loaded(sp, v, true)));
@@ -265,7 +273,7 @@ export class Forest {
       const s = (species === 2 ? 0.8 : 0.75) + r() * 0.55;
       this.trees.push({
         x, z, base: surf, yaw: r() * Math.PI * 2, s, species, variant: Math.floor(r() * VARIANTS),
-        tint: tints[Math.floor(r() * tints.length)], collider: null, body: null, fallen: false, slot: -1, tier: 2,
+        tint: tints[Math.floor(r() * tints.length)], collider: null, fallen: false, strain: 0, slot: -1, tier: 2,
       });
     };
     // In the map: forests where the density field is high, scattered trees elsewhere.
@@ -305,7 +313,8 @@ export class Forest {
       }
     }
 
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, flatShading: true });
+    const mat = this.mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, flatShading: true });
+    this.chips = new Chips(scene, (x, z) => terrain.heightAt(x, z));
     const counts = new Array(SPECIES.length * VARIANTS).fill(0);
     for (const t of this.trees) counts[t.species * VARIANTS + t.variant]++;
     for (let sp = 0; sp < SPECIES.length; sp++) {
@@ -338,11 +347,8 @@ export class Forest {
   }
 
   private matrixOf(t: Tree, out: THREE.Matrix4) {
+    if (t.fallen) return out.copy(ZERO); // drawn as pieces now
     this.sc.set(t.s, t.s, t.s);
-    if (t.body) {
-      const p = t.body.translation(), q = t.body.rotation();
-      return out.compose(this.v.set(p.x, p.y, p.z), this.q.set(q.x, q.y, q.z, q.w), this.sc);
-    }
     this.q.setFromAxisAngle(UP, t.yaw);
     return out.compose(this.v.set(t.x, t.base - 0.12, t.z), this.q, this.sc);
   }
@@ -355,7 +361,7 @@ export class Forest {
     for (const t of this.trees) {
       const k = t.species * VARIANTS + t.variant;
       const d = Math.hypot(t.x - view.x, t.z - view.z);
-      const tier = t.body !== null || d < SHADOW ? 0 : d < NEAR ? 1 : d < LO ? 2 : 3;
+      const tier = d < SHADOW ? 0 : d < NEAR ? 1 : d < LO ? 2 : 3;
       const im = tiers[tier][k];
       const slot = n[tier][k]++;
       im.setMatrixAt(slot, this.matrixOf(t, this.m));
@@ -409,17 +415,13 @@ export class Forest {
     this.lodTimer -= dt;
     if (this.lodTimer <= 0 && this.lodAt.distanceTo(view) > 6) { this.relod(view); this.hidden.clear(); this.lodTimer = 0.3; }
     if (cam) this.unblock(cam, view);
-    let any = false;
-    for (let i = this.falling.length - 1; i >= 0; i--) {
-      const t = this.falling[i];
-      if (!t.body || t.tier !== 0) continue;
-      const im = this.meshOf(t);
-      im.setMatrixAt(t.slot, this.matrixOf(t, this.m));
-      im.instanceMatrix.needsUpdate = true;
-      any = true;
-      if (t.body.isSleeping()) this.falling.splice(i, 1);
+    for (const pc of this.pieces) {
+      if (!pc.body || pc.body.isSleeping()) continue;
+      const p = pc.body.translation(), q = pc.body.rotation();
+      pc.mesh.position.set(p.x, p.y, p.z);
+      pc.mesh.quaternion.set(q.x, q.y, q.z, q.w);
     }
-    void any;
+    this.chips.update(dt);
   }
 
   /** Per physics step: knock over trees the machine pushes into. */
@@ -434,10 +436,16 @@ export class Forest {
   private passing = new Map<number, { body: number; until: number }>();
   private stepNo = 0;
 
-  /** Work to snap a standing trunk (J), growing with its section: ~40 kJ for a 30 cm trunk. */
+  /** Work to snap a standing trunk (J), growing with its section: ~70 kJ for a 30 cm trunk. */
   private breakWork(t: Tree) {
     const r = DIM[SPECIES[t.species]].trunkR * t.s;
-    return 1.5e6 * r * r * r;
+    return 2.6e6 * r * r * r;
+  }
+
+  /** Steady push a standing trunk holds (N) before its roots give: ~30 kN for a 30 cm trunk, ~100 kN for 45 cm. */
+  private holdForce(t: Tree) {
+    const r = DIM[SPECIES[t.species]].trunkR * t.s;
+    return 1.2e6 * r * r * r;
   }
 
   /**
@@ -488,6 +496,7 @@ export class Forest {
     this.stepNo++;
     for (const [c, p] of this.passing) if (p.until < this.stepNo) this.passing.delete(c);
     for (const h of hitters) this.stepOne(dt, h);
+    this.breakLogs(dt);
   }
 
 
@@ -513,15 +522,23 @@ export class Forest {
         const bv = this.bucketVel;
         if (Math.hypot(bv.x, bv.z) > 0.15 && Math.hypot(t.x - bp.x, t.z - bp.z) < 3.5
           && h.bucketTouches(t.x, t.z, d.trunkR * t.s + 0.05, t.base, t.base + d.top * t.s)) {
-          this.fell(t, bv.x, bv.z);
-          continue;
+          // Leaning on it takes a second or so; a hard swing snaps it at once.
+          t.strain += this.holdForce(t) * dt * Math.min(6, Math.hypot(bv.x, bv.z) / 1.5);
+          if (t.strain > this.holdForce(t) * 0.35) { this.fell(t, bv.x, bv.z); continue; }
         }
-        // The machine itself (tracks, hull, house) driven or swung into it.
-        let hit = false;
-        for (let c = 0; c < h.body.numColliders() && !hit; c++) {
-          this.world.contactPair(t.collider, h.body.collider(c), (m) => { if (m.numContacts() > 0) hit = true; });
+        // The machine itself (tracks, hull, house) driven or swung into it: the trunk holds a
+        // steady push up to its strength, and goes over once the machine leans on it harder, for
+        // long enough. A light machine can push all day.
+        let imp = 0;
+        for (let c = 0; c < h.body.numColliders(); c++) {
+          this.world.contactPair(t.collider, h.body.collider(c), (m) => {
+            for (let i = 0; i < m.numContacts(); i++) imp += m.contactImpulse(i);
+          });
         }
-        if (hit && machineMoving) {
+        const hold = this.holdForce(t);
+        if (imp > 0 && machineMoving) t.strain = Math.max(0, t.strain + imp - hold * dt);
+        else t.strain *= 0.97;
+        if (t.strain > hold * 0.35) {
           this.fell(t, t.x - mp.x + mv.x, t.z - mp.z + mv.z);
           continue;
         }
@@ -538,46 +555,195 @@ export class Forest {
     }
   }
 
-  /** Topple a standing tree towards (dx, dz). */
-  fell(t: Tree, dx: number, dz: number, crash?: { speed: number; body: number }) {
+  /** Topple a standing tree towards (dx, dz). Snapped by a push, it leaves a stump; undermined, it goes over roots and all. */
+  fell(t: Tree, dx: number, dz: number, crash?: { speed: number; body: number }, uproot = false) {
     if (t.fallen || !t.collider) return;
     t.fallen = true;
     this.knocked++;
     this.byCollider.delete(t.collider.handle);
     this.world.removeCollider(t.collider, false);
     t.collider = null;
+    const im = this.meshOf(t);
+    if (t.slot >= 0 && t.slot < im.count) { im.setMatrixAt(t.slot, ZERO); im.instanceMatrix.needsUpdate = true; }
     let l = Math.hypot(dx, dz);
     if (l < 1e-3) { const a = hash2(t.x * 10, t.z * 10) * Math.PI * 2; dx = Math.cos(a); dz = Math.sin(a); l = 1; }
     dx /= l; dz /= l;
     const d = DIM[SPECIES[t.species]], s = t.s;
     const rot = new THREE.Quaternion().setFromAxisAngle(UP, t.yaw);
-    const body = this.world.createRigidBody(
-      RAPIER.RigidBodyDesc.dynamic().setTranslation(t.x, t.base - 0.1, t.z).setRotation(rot)
-        .setLinearDamping(0.15).setAngularDamping(0.6),
-    );
-    const th = d.trunkH * s * 0.5;
-    const log = this.world.createCollider(
-      RAPIER.ColliderDesc.cylinder(th, d.trunkR * s * 0.85).setTranslation(0, th, 0).setDensity(650).setFriction(0.9)
-        .setCollisionGroups(GROUPS_EXTRA.prop).setActiveHooks(RAPIER.ActiveHooks.FILTER_CONTACT_PAIRS), body,
-    );
-    const crown = t.species === 0
-      ? RAPIER.ColliderDesc.cone(d.crownH * s * 0.5, d.crownR * s * 0.8)
-      : RAPIER.ColliderDesc.ball(d.crownR * s * 0.75);
-    this.world.createCollider(
-      crown.setTranslation(0, d.crownY * s, 0).setDensity(45).setFriction(0.7).setCollisionGroups(GROUPS_EXTRA.foliage), body,
-    );
+    const origin = new THREE.Vector3(t.x, t.base - 0.12, t.z);
+    // Snapped trunks leave a stump with the torn end grain showing; the rest falls from there.
+    const stump = uproot ? 0 : Math.min(0.45, d.trunkH * 0.15 * s) / s;
+    if (stump > 0) {
+      this.addPiece(t, 0, stump, origin, rot, null, false, true);
+      this.chips.burst(new THREE.Vector3(t.x, t.base + stump * s, t.z), 14, 1);
+    }
+    const pc = this.addPiece(t, stump, d.top * 1.2, origin, rot, null, stump > 0, false);
+    const body = pc.body!;
     // Starts to tip away from the push; gravity does the rest. Driven through, the trunk snaps at
     // the bumper and is flung over ahead of the machine, which passes over the stump and the butt
     // for a moment without catching on them.
+    const th = d.trunkH * s * 0.5;
     const kick = crash ? crash.speed : 0;
     const tip = 0.55 + kick / Math.max(1, th);
     body.setAngvel({ x: dz * tip, y: 0, z: -dx * tip }, true);
     body.setLinvel({ x: dx * (0.4 + 0.6 * kick), y: 0, z: dz * (0.4 + 0.6 * kick) }, true);
-    if (crash) this.passing.set(log.handle, { body: crash.body, until: this.stepNo + 60 });
-    t.body = body;
-    this.falling.push(t);
-    this.lodAt.set(1e9, 0, 0); // fallen trees always draw detailed
+    if (crash && pc.log) this.passing.set(pc.log.handle, { body: crash.body, until: this.stepNo + 60 });
   }
+
+  private profileOf(t: Tree) {
+    const k = t.species * VARIANTS + t.variant;
+    let f = this.profiles.get(k);
+    if (!f) {
+      const d = DIM[SPECIES[t.species]];
+      f = trunkProfile(this.nearS[k].geometry, d.trunkR, d.trunkH);
+      this.profiles.set(k, f);
+    }
+    return f;
+  }
+
+  /**
+   * One piece of a tree, the part of its model between heights y0 and y1 (at scale 1), posed
+   * in the tree's frame: a body of its own with a log (and the crown, on the top piece) unless
+   * it is the stump, and the torn end grain at either end where it broke.
+   */
+  private addPiece(t: Tree, y0: number, y1: number, pos: THREE.Vector3, rot: THREE.Quaternion,
+    from: RAPIER.RigidBody | null, capLow: boolean, capHigh: boolean, isStump = capHigh && y0 === 0): Piece {
+    const d = DIM[SPECIES[t.species]], s = t.s, k = t.species * VARIANTS + t.variant;
+    const mesh = new THREE.Mesh(clipModel(this.nearS[k].geometry, y0, y1, t.tint), this.mat);
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.layers.enable(LAYER_OUTLINE);
+    mesh.position.copy(pos); mesh.quaternion.copy(rot); mesh.scale.setScalar(s);
+    const prof = this.profileOf(t), seed = (t.x * 13.1 + t.z * 7.7 + y0 * 31 + y1 * 17) | 0;
+    for (const [y, up] of [[y0, false], [y1, true]] as const) {
+      if (up ? !capHigh : !capLow) continue;
+      const face = new THREE.Mesh(breakFace(prof(y) * 0.97, seed + (up ? 1 : 0)), woodMaterial());
+      face.position.y = y;
+      if (!up) face.rotation.x = Math.PI;
+      face.castShadow = true;
+      face.layers.enable(LAYER_OUTLINE);
+      mesh.add(face);
+    }
+    this.scene.add(mesh);
+    const pc: Piece = { t, y0, y1, body: null, log: null, mesh, strain: 0, quiet: 30, age: from ? 150 : 0 };
+    this.pieces.push(pc);
+    if (isStump) {
+      mesh.matrixAutoUpdate = false; mesh.updateMatrix();
+      return pc;
+    }
+    const body = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic().setTranslation(pos.x, pos.y, pos.z).setRotation(rot)
+        .setLinearDamping(from ? 0.5 : 0.15).setAngularDamping(from ? 3 : 0.6),
+    );
+    if (from) {
+      const v = from.linvel(), w = from.angvel();
+      body.setLinvel(v, true); body.setAngvel(w, true);
+    }
+    const ya = y0, yb = Math.min(y1, d.trunkH);
+    if (yb - ya > 0.1) {
+      const hh = (yb - ya) * s * 0.5, r = prof((ya + yb) / 2) * s * 0.9;
+      pc.log = this.world.createCollider(
+        RAPIER.ColliderDesc.cylinder(hh, Math.max(0.06, r)).setTranslation(0, (ya + yb) * 0.5 * s, 0).setDensity(650).setFriction(0.9)
+          .setCollisionGroups(GROUPS_EXTRA.prop).setActiveHooks(RAPIER.ActiveHooks.FILTER_CONTACT_PAIRS), body,
+      );
+      this.pieceByCollider.set(pc.log.handle, pc);
+    }
+    if (y1 >= d.top) {
+      const crown = t.species === 0
+        ? RAPIER.ColliderDesc.cone(d.crownH * s * 0.5, d.crownR * s * 0.8)
+        : RAPIER.ColliderDesc.ball(d.crownR * s * 0.75);
+      this.world.createCollider(
+        crown.setTranslation(0, d.crownY * s, 0).setDensity(45).setFriction(0.7).setCollisionGroups(GROUPS_EXTRA.foliage), body,
+      );
+    }
+    pc.body = body;
+    return pc;
+  }
+
+  /**
+   * Logs on the ground snap under a heavy load or a hard blow: a machine driving over one, a
+   * bucket or a blade striking it, a boulder landing on it. Each half is a log of its own, with
+   * the torn end grain at the break, and can break again while it is long enough.
+   */
+  private breakLogs(dt: number) {
+    const MIN = 1.1;
+    // What the machines' wheels and tracks put on the logs: the log takes it, and bears it into the ground.
+    const pressed = takePropLoads();
+    for (const [h, l] of pressed) {
+      const pc = this.pieceByCollider.get(h);
+      if (!pc?.body) continue;
+      pc.body.applyImpulseAtPoint({ x: -l.fx * dt, y: -l.fy * dt, z: -l.fz * dt }, { x: l.px / l.n, y: l.py / l.n, z: l.pz / l.n }, true);
+    }
+    for (let i = this.pieces.length - 1; i >= 0; i--) {
+      const pc = this.pieces[i];
+      if (!pc.body || !pc.log) continue;
+      const load = pressed.get(pc.log.handle);
+      if (pc.body.isSleeping() && !load) { pc.strain = 0; continue; }
+      // Once down, a log rolls only as far as a rough round trunk would (Rapier has no rolling resistance).
+      if (++pc.age === 150) { pc.body.setAngularDamping(3); pc.body.setLinearDamping(0.5); }
+      if (pc.quiet > 0) { pc.quiet--; continue; }
+      const t = pc.t, d = DIM[SPECIES[t.species]], s = t.s;
+      const lo = pc.y0 + MIN / s, hi = Math.min(pc.y1, d.trunkH * 0.92) - MIN / s;
+      if (hi <= lo) continue;
+      // Loads along the log, weighted by where they bear: a log snaps where it is bent, between
+      // its supports, not when it is shoved end-on or pressed at its very ends.
+      const bp = pc.body.translation(), bq = pc.body.rotation();
+      this.sc.set(bp.x, bp.y, bp.z); this.q.set(bq.x, bq.y, bq.z, bq.w).invert();
+      let imp = 0, ysum = 0;
+      const bear = (j: number, x: number, y: number, z: number) => {
+        const ly = this.v.set(x, y, z).sub(this.sc).applyQuaternion(this.q).y / s;
+        if (ly < lo - 0.3 / s || ly > hi + 0.3 / s) return;
+        imp += j; ysum += j * ly;
+      };
+      this.world.contactPairsWith(pc.log, (o) => {
+        const b = o.parent();
+        // Machines, their buckets and blades (kinematic), boulders; not the ground or other logs.
+        if (!b || b.isFixed() || b.handle === pc.body!.handle || this.pieceByCollider.has(o.handle)) return;
+        // A loose body bends a log by its weight, not by the spike of its impact; a bucket or a
+        // blade (kinematic, driven by its cylinders) by all it has.
+        let cap = b.isDynamic() ? b.mass() * 9.81 * 0.8 * dt : Infinity;
+        this.world.contactPair(pc.log!, o, (m) => {
+          for (let c = 0; c < m.numSolverContacts(); c++) {
+            const p = m.solverContactPoint(c), j = Math.min(m.contactImpulse(c), cap);
+            if (p && j > 0) { bear(j, p.x, p.y, p.z); cap -= j; }
+          }
+        });
+      });
+      if (load) bear(Math.hypot(load.fx, load.fy, load.fz) * dt, load.px / load.n, load.py / load.n, load.pz / load.n);
+      const r = this.profileOf(t)((lo + hi) / 2) * s;
+      const strength = 0.25e6 * r * r * r;
+      pc.strain = pc.strain * 0.95 + imp / dt;
+      if (pc.strain * 0.05 < strength || imp <= 0) continue;
+      const yb = THREE.MathUtils.clamp(ysum / imp, lo, hi);
+      this.splitPiece(i, yb);
+    }
+  }
+
+  private splitPiece(i: number, yb: number) {
+    const pc = this.pieces[i], body = pc.body!;
+    const p = body.translation(), q = body.rotation();
+    const pos = new THREE.Vector3(p.x, p.y, p.z), rot = new THREE.Quaternion(q.x, q.y, q.z, q.w);
+    const capLow = pc.mesh.children.some((c) => c.rotation.x !== 0);
+    const capHigh = pc.mesh.children.some((c) => c.rotation.x === 0);
+    this.removePiece(i);
+    this.addPiece(pc.t, pc.y0, yb, pos, rot, body, capLow, true, false);
+    this.addPiece(pc.t, yb, pc.y1, pos, rot, body, true, capHigh, false);
+    this.world.removeRigidBody(body);
+    const at = new THREE.Vector3(0, yb * pc.t.s, 0).applyQuaternion(rot).add(pos);
+    this.chips.burst(at, 18, 1.3);
+    this.broken++;
+  }
+
+  private removePiece(i: number) {
+    const pc = this.pieces[i];
+    this.pieces.splice(i, 1);
+    if (pc.log) { this.pieceByCollider.delete(pc.log.handle); this.passing.delete(pc.log.handle); }
+    pc.mesh.removeFromParent();
+    pc.mesh.geometry.dispose();
+    for (const c of pc.mesh.children) (c as THREE.Mesh).geometry.dispose();
+  }
+
+  /** Logs broken so far. */
+  broken = 0;
 
   /** Trees whose ground was dug out from under them, or buried, fall. */
   onSurfaceChanged(x0: number, z0: number, x1: number, z1: number) {
@@ -594,12 +760,24 @@ export class Forest {
             // Undermined: falls into the hole.
             const e = 1;
             this.fell(t, this.terrain.heightAt(t.x - e, t.z) - this.terrain.heightAt(t.x + e, t.z),
-              this.terrain.heightAt(t.x, t.z - e) - this.terrain.heightAt(t.x, t.z + e));
+              this.terrain.heightAt(t.x, t.z - e) - this.terrain.heightAt(t.x, t.z + e), undefined, true);
           }
         }
       }
     }
   }
+}
+
+interface Piece {
+  t: Tree; y0: number; y1: number;
+  /** Null for a stump, which stays where it is. */
+  body: RAPIER.RigidBody | null;
+  log: RAPIER.Collider | null;
+  mesh: THREE.Mesh;
+  /** Smoothed load on the log (N), and steps left before a new piece can break. */
+  strain: number; quiet: number;
+  /** Steps since it came down. */
+  age: number;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);

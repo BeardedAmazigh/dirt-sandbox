@@ -10,6 +10,7 @@ import { beltTargets, rampBelts, plough, rutGround, trackPrint } from './tracks'
 import type { Stones } from './stones';
 import { dozerGeometry, type DozerRig, type DozerPose, type DozerGeometry } from './dozerModel';
 import { rng } from './noise';
+import { pressProp } from './propLoad';
 
 /**
  * Crawler dozer (DozerSpec: the bulldozer and the small crawler dozer), with a straight blade on
@@ -330,7 +331,7 @@ export class Dozer {
       const normal = hit && compression > 0 ? Math.max(0, k * (this.suspK * compression + this.suspC * pv.dot(dir))) : 0;
       ct.n = normal;
       const soil = this.groundAt(point);
-      return { ct, point, normal, dir, tan, vf: pv.dot(tan), vl: pv.dot(right), fmax: soil.c * area + normal * soil.tanPhi, K: soil.K, soil, fl: 0, ft: 0 };
+      return { ct, point, normal, dir, tan, prop: hitProp && hitProp.timeOfImpact <= dGround ? hitProp.collider : null, vf: pv.dot(tan), vl: pv.dot(right), fmax: soil.c * area + normal * soil.tanPhi, K: soil.K, soil, fl: 0, ft: 0 };
     });
 
     const SUB = 8, h = dt / SUB;
@@ -381,6 +382,7 @@ export class Dozer {
       if (c.normal <= 0) continue;
       const si = c.ct.side > 0 ? 0 : 1;
       const f = c.dir.clone().multiplyScalar(-c.normal).addScaledVector(c.tan, c.fl).addScaledVector(right, c.ft);
+      pressProp(c.prop, f, c.point);
       this.body.applyImpulseAtPoint(f.multiplyScalar(dt), c.point, true);
       const vb = this.belt[si];
       const slipSpeed = Math.abs(vb - c.vf);

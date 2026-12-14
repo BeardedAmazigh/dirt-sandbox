@@ -9,6 +9,7 @@ import { ToolPush, PushShape, contactMass } from './machineContact';
 import { actuate } from './loader';
 import type { BackhoeRig, BackhoePose } from './backhoeModel';
 import type { ExcavatorInput } from './excavator';
+import { pressProp } from './propLoad';
 
 /**
  * Backhoe loader, ~8.5 t: a loader bucket on the front, a backhoe on a swing post at the back, two
@@ -433,7 +434,7 @@ export class BackhoeLoader {
       w.compRate += (rawRate - w.compRate) * 0.35;
       w.compPrev = hit ? w.comp : null;
       const normal = hit && w.comp > 0 ? Math.max(0, TYRE.k * w.comp + TYRE.c * w.compRate) : 0;
-      return { w, i, fwd, right, point, normal, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0, capL: 0, capT: 0 };
+      return { w, i, fwd, right, point, normal, prop: hit?.collider, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0, capL: 0, capT: 0 };
     });
     // Oscillating front axle: the front tyres share their load.
     const front = st.filter((s) => s.w.front);
@@ -489,6 +490,7 @@ export class BackhoeLoader {
       w.spin += (w.w * dt) / w.r;
       if (s.normal <= 0) continue;
       const f = up.clone().multiplyScalar(s.normal).addScaledVector(s.fwd, s.fl).addScaledVector(s.right, s.ft);
+      pressProp(s.prop, f, s.point);
       this.body.applyImpulseAtPoint(f.multiplyScalar(dt), s.point, true);
       if (Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) {
         this.terrain.trample(s.point.x, s.point.z);

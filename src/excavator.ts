@@ -9,6 +9,7 @@ import { ToolPush, PushShape, capsulePose } from './machineContact';
 import type { ExcavatorRig } from './excavatorModel';
 import { WALKER_SCALE, type WalkerRig, type SelfHull, type ArmProbe } from './walkerModel';
 import { Legs } from './legs';
+import { pressProp } from './propLoad';
 
 const DEG = Math.PI / 180;
 
@@ -595,7 +596,7 @@ export class Excavator {
       ct.n = normal;
       const soil = this.groundAt(point);
       return {
-        ct, point, normal, dir, tan, vf: pv.dot(tan), vl: pv.dot(right),
+        ct, point, normal, dir, tan, vf: pv.dot(tan), vl: pv.dot(right), prop: hit?.collider,
         fmax: soil.c * area + normal * soil.tanPhi, K: soil.K, soil,
         fl: 0, ft: 0,
       };
@@ -657,6 +658,7 @@ export class Excavator {
       if (c.normal <= 0) continue;
       const si = c.ct.side > 0 ? 0 : 1;
       const f = c.dir.clone().multiplyScalar(-c.normal).addScaledVector(c.tan, c.fl).addScaledVector(right, c.ft);
+      pressProp(c.prop, f, c.point);
       this.body.applyImpulseAtPoint(f.multiplyScalar(dt), c.point, true);
       const vb = this.belt[si];
       const slipSpeed = Math.abs(vb - c.vf);
