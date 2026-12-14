@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Terrain, HALF, CELL } from './terrain';
-import { MAP_HALF, surfaceAt, fertile, riverAt } from './mapgen';
+import { MAP_HALF, surfaceAt, fertile, riverAt, heathAt, oldForestAt } from './mapgen';
 import { LAYER_OUTLINE } from './render';
 import { fbm, rng, hash2 } from './noise';
 import { GROUPS_EXTRA } from './groups';
@@ -269,8 +269,10 @@ export class Forest {
       const pPine = THREE.MathUtils.clamp(0.35 + (surf - 4) * 0.04 + fbm(x * 0.01 + 7, z * 0.01, 2) * 0.5, 0.05, 0.95);
       const pBirch = riv < 30 ? 0.45 : 0.12;
       const u = r();
-      const species = u < pBirch ? 2 : r() < pPine ? 0 : 1;
-      const s = (species === 2 ? 0.8 : 0.75) + r() * 0.55;
+      const heath = heathAt(x, z), old = oldForestAt(x, z);
+      // Heath: scattered pines on the sand. Old forest: big broadleaf and pines, few birches.
+      const species = heath > 0.4 ? 0 : u < pBirch * (1 - old) ? 2 : r() < pPine * (1 - 0.4 * old) ? 0 : 1;
+      const s = (species === 2 ? 0.8 : 0.75) + r() * 0.55 + old * (0.25 + r() * 0.3);
       this.trees.push({
         x, z, base: surf, yaw: r() * Math.PI * 2, s, species, variant: Math.floor(r() * VARIANTS),
         tint: tints[Math.floor(r() * tints.length)], collider: null, fallen: false, strain: 0, slot: -1, tier: 2,
@@ -281,8 +283,9 @@ export class Forest {
       for (let gx = -MAP_HALF + 2; gx < MAP_HALF - 2; gx += 3.6) {
         const x = gx + (r() - 0.5) * 3.2, z = gz + (r() - 0.5) * 3.2;
         if (Math.hypot(x - 4, z - 6) < 30) continue; // keep the start site clear
-        const dens = fbm(x * 0.018 + 9, z * 0.018 - 4, 3);
-        if (dens > 0.1 ? r() < 0.55 : r() < 0.015) add(x, z, true);
+        const old = oldForestAt(x, z), heath = heathAt(x, z);
+        const dens = fbm(x * 0.018 + 9, z * 0.018 - 4, 3) + old * 0.8 - heath * 0.6;
+        if (dens > 0.1 ? r() < 0.55 + old * 0.3 : r() < 0.015 * (1 - heath * 0.5)) add(x, z, true);
       }
     }
     // Beyond the mountains: scenery only.

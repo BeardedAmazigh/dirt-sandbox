@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Terrain, N, CELL, HALF, wetUniform } from './terrain';
-import { riverAt } from './mapgen';
+import { riverAt, lakeAt } from './mapgen';
 import { waterShader } from './watershade';
 import { WaterGpu, GpuWaterSurface } from './gpu/waterGpu';
 import { WaterCore, WC, S, TS, NT, DT, AREA, NONE, MIN_DEPTH, G, MANNING, RIVER_SPEED } from './sim/waterCore';
@@ -86,6 +86,17 @@ export class WaterSim extends WaterCore {
         this.fxp[i] = Math.max(0, vx) * q; this.fxn[i] = Math.max(0, -vx) * q;
         this.fzp[i] = Math.max(0, vz) * q; this.fzn[i] = Math.max(0, -vz) * q;
       }
+      this.wake(a, b);
+    }
+    // The lake starts full and still; springs in its middle hold it at its level, so a channel cut
+    // through its shore drains it only as fast as they refill it.
+    for (let b = 0; b < S; b++) for (let a = 0; a < S; a++) {
+      const i = b * S + a;
+      const x = (a + 0.5) * WC - HALF, z = (b + 0.5) * WC - HALF;
+      const L = lakeAt(x, z);
+      if (L.d > 1.3 || L.level <= this.bed[i] + 0.005 || this.depth[i] > 0) continue;
+      this.depth[i] = L.level - this.bed[i];
+      if (L.d < 0.25) this.river[i] = L.level;
       this.wake(a, b);
     }
     this.wetTex = new THREE.DataTexture(this.wet, S, S, THREE.RedFormat, THREE.UnsignedByteType);

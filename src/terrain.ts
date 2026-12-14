@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { fbm, hash2 } from './noise';
-import { surfaceAt, landAt, finishSurface, outcrop, soilNoise, soilDepthAt, waterAt, roadAt, padAt, fieldAt, ROAD_HALF, riverAt } from './mapgen';
+import { surfaceAt, landAt, finishSurface, outcrop, soilNoise, soilDepthAt, waterAt, roadAt, padAt, fieldAt, ROAD_HALF, riverAt, heathAt, lakeAt } from './mapgen';
 import { GROUPS_EXTRA } from './groups';
 
 /**
@@ -70,6 +70,10 @@ const COL_WET = new THREE.Color('#6d5a44');
 const COL_DEEP = new THREE.Color('#4f5a4c');
 const COL_SAND = new THREE.Color('#c4a979');
 const COL_ROCK_HIGH = new THREE.Color('#cbc7bd');
+const COL_DUNE = new THREE.Color('#d6bd86');
+const COL_DUNE_D = new THREE.Color('#bfa070');
+const COL_HEATHER = new THREE.Color('#7f6a5a');
+const COL_BEACH = new THREE.Color('#dcc795');
 
 export class Terrain {
   rock = new Float32Array(V * V);
@@ -94,6 +98,8 @@ export class Terrain {
   paved = new Uint8Array(V * V);
   /** How far into the made ground (0 at its edge … 255 well inside), and the road's wheel ruts. */
   pavedK = new Uint8Array(V * V);
+  /** Sand at the surface (0 … 255): the heath's dunes and the lake's beaches. */
+  sand = new Uint8Array(V * V);
 
   /** All terrain chunk meshes. */
   readonly mesh = new THREE.Group();
@@ -135,10 +141,12 @@ export class Terrain {
     // The smooth large-scale land is sampled every metre and interpolated; the fine detail,
     // quarry face and river channel are evaluated per vertex.
     const C = 4, NC = N / C + 1;
-    const land = new Float32Array(NC * NC), outc = new Float32Array(NC * NC), noise = new Float32Array(NC * NC);
+    const land = new Float32Array(NC * NC), outc = new Float32Array(NC * NC), noise = new Float32Array(NC * NC), sandC = new Float32Array(NC * NC);
     for (let cz = 0; cz < NC; cz++) for (let cx = 0; cx < NC; cx++) {
       const x = cx * C * CELL - HALF, z = cz * C * CELL - HALF, k = cz * NC + cx;
       land[k] = landAt(x, z); outc[k] = outcrop(x, z); noise[k] = soilNoise(x, z);
+      const L = lakeAt(x, z);
+      sandC[k] = Math.max(heathAt(x, z), 1 - THREE.MathUtils.smoothstep(L.d, 1.08, 1.32));
     }
     const lerpC = (a: Float32Array, ix: number, iz: number) => {
       const gx = Math.min(ix / C, NC - 1.0001), gz = Math.min(iz / C, NC - 1.0001);
@@ -149,6 +157,7 @@ export class Terrain {
     for (let iz = 0; iz < V; iz++) for (let ix = 0; ix < V; ix++) {
       const x = ix * CELL - HALF, z = iz * CELL - HALF, i = iz * V + ix;
       surf[i] = finishSurface(x, z, lerpC(land, ix, iz));
+      this.sand[i] = Math.round(255 * lerpC(sandC, ix, iz));
       this.water[i] = waterAt(x, z);
       const road = roadAt(x, z);
       if (road.d < ROAD_HALF + 1.2) {
@@ -837,10 +846,19 @@ export class Terrain {
     const made = this.paved[i];
     if (slope > 1.4) {
       out.copy(COL_TOPSOIL).lerp(COL_DIRT_B, n * 0.5);
-    } else if (h < wl + 0.7 && made !== 1) {
+    } else if (h < wl + 0.7 && made !== 1 && this.sand[i] < 128) {
       out.copy(COL_SAND).lerp(COL_DIRT_A, n * 0.35); // gravelly bank at the water's edge
     } else {
       this.grassColor(ix, iz, h, wl, n, out);
+      const sd = this.sand[i] / 255;
+      if (sd > 0 && !made) {
+        // Dunes: pale sand, darker in the hollows, with patches of heather; beaches paler still.
+        const p = fbmCache(ix, iz);
+        const sandC = TMP3.copy(COL_DUNE).lerp(COL_DUNE_D, n * 0.4 + Math.max(0, 1 - ao) * 0.8);
+        if (wl > -1e9) sandC.lerp(COL_BEACH, 0.6);
+        else sandC.lerp(COL_HEATHER, THREE.MathUtils.smoothstep(p, 0.55, 0.75) * 0.7);
+        out.lerp(sandC, THREE.MathUtils.smoothstep(sd, 0.15, 0.6));
+      }
     }
     if (made) {
       const k = this.pavedK[i] / 255;

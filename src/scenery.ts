@@ -314,6 +314,7 @@ export class Grass {
         const ix = Math.round(T.toGrid(x)), iz = Math.round(T.toGrid(z)), i = iz * V + ix;
         if (T.topsoil(i) < 0.2 || T.disturbed[i] > 100) continue;
         if (T.paved[i] && T.pavedK[i] > 40) continue;
+        if (T.sand[i] > 110 && h1 > 0.62 * (1 - T.sand[i] / 300)) continue; // sparse marram on the sand
         const y = T.heightAt(x, z);
         if (y < T.water[i] + 0.5) continue;
         if (Math.abs(T.heightAt(x + 0.5, z) - y) + Math.abs(T.heightAt(x, z + 0.5) - y) > 0.6) continue;

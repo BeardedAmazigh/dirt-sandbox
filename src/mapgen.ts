@@ -8,10 +8,14 @@ import { fbm } from './noise';
  * Layout (−z is north):
  *   - start meadow around the origin, with the quarry's rock bench just to the north
  *   - a mountain massif to the north-east, rolling wooded hills to the west
+ *   - a lake in a basin to the north-west, with sandy beaches
+ *   - an old, dense forest in the far west
+ *   - a sandy heath with low dunes and a few pines to the south-west
  *   - a river crossing the south from west to east, through gaps in the ring of mountains
+ *   - farmland beyond the river to the south and south-east
  *   - a ring of high mountains along the map edge
  */
-export const MAP_HALF = 192;
+export const MAP_HALF = 256;
 
 const smooth = THREE.MathUtils.smoothstep;
 const clamp = THREE.MathUtils.clamp;
@@ -84,7 +88,9 @@ export function riverAt(x: number, z: number): RiverInfo {
 /** Water surface height at (x, z), or -Infinity where there is no water. */
 export function waterAt(x: number, z: number): number {
   const r = riverAt(x, z);
-  return Math.abs(r.sd) < r.halfW + 2.5 ? r.level : -Infinity;
+  if (Math.abs(r.sd) < r.halfW + 2.5) return r.level;
+  if (lakeD(x, z) < 1.25) return lakeSurface();
+  return -Infinity;
 }
 
 /** River centre line (for the water mesh): points every `step` m between x0 and x1. */
@@ -114,6 +120,53 @@ function quarry(x: number, z: number) {
   return { t, h: t * h, full: span * back };
 }
 
+// ------------------------------------------------------------------ lake, heath, old forest
+
+/** The lake: a basin to the north-west with a lobed shoreline. */
+const LAKE = { x: -168, z: -150, r: 42, depth: 3.2 };
+let lakeLevel: number | null = null;
+/** Distance from the lake's centre scaled so the shore is at 1 (the shoreline wanders). */
+function lakeD(x: number, z: number) {
+  const dx = x - LAKE.x, dz = z - LAKE.z;
+  const a = Math.atan2(dz, dx);
+  const wob = 1 + 0.16 * Math.sin(a * 3 + 0.7) + 0.08 * Math.sin(a * 5 - 1.3) + 0.12 * fbm(Math.cos(a) * 1.5 + 4, Math.sin(a) * 1.5, 2);
+  return Math.hypot(dx, dz) / (LAKE.r * wob);
+}
+/** The lake's water level: a little below the lowest of the land round its shore. */
+function lakeSurface() {
+  if (lakeLevel !== null) return lakeLevel;
+  let m = Infinity;
+  for (let k = 0; k < 64; k++) {
+    const a = (k / 64) * Math.PI * 2;
+    for (const f of [1.05, 1.25]) {
+      // the shore at this angle: walk out to where lakeD reaches f
+      let lo = 0, hi = LAKE.r * 3;
+      for (let it = 0; it < 20; it++) { const mid = (lo + hi) / 2; if (lakeD(LAKE.x + Math.cos(a) * mid, LAKE.z + Math.sin(a) * mid) < f) lo = mid; else hi = mid; }
+      m = Math.min(m, landBase(LAKE.x + Math.cos(a) * lo, LAKE.z + Math.sin(a) * lo));
+    }
+  }
+  lakeLevel = m - 0.5;
+  return lakeLevel;
+}
+/** Where the lake is: water level, and how far in from the shore (≤ 1 is water). */
+export function lakeAt(x: number, z: number) {
+  return { level: lakeSurface(), d: lakeD(x, z) };
+}
+
+/** The sandy heath: 0 outside, 1 in its heart. */
+const HEATH = { x: -150, z: 168, r: 62 };
+export function heathAt(x: number, z: number) {
+  const d = Math.hypot((x - HEATH.x) * 0.85, z - HEATH.z) + fbm(x * 0.02 + 30, z * 0.02 - 8, 3) * 22;
+  return 1 - smooth(d, HEATH.r * 0.55, HEATH.r);
+}
+
+/** The old forest in the far west: 0 outside, 1 deep inside. */
+const OLDWOOD = { x: -200, z: 10, r: 70 };
+export function oldForestAt(x: number, z: number) {
+  const d = Math.hypot(x - OLDWOOD.x, (z - OLDWOOD.z) * 0.8) + fbm(x * 0.015 - 12, z * 0.015 + 3, 3) * 25;
+  return 1 - smooth(d, OLDWOOD.r * 0.5, OLDWOOD.r);
+}
+
 /** Distance from the map centre in the "square" sense, wobbled so the ring is not a box. */
 function edgeDist(x: number, z: number) {
   return Math.max(Math.abs(x), Math.abs(z)) + fbm(x * 0.01 + 3, z * 0.01 - 2, 3) * 18;
@@ -121,6 +174,22 @@ function edgeDist(x: number, z: number) {
 
 /** Height of the land before the river is cut into it. */
 function landform(x: number, z: number): number {
+  let h = landBase(x, z);
+  // Low dunes on the heath, their crests running across the westerly wind.
+  const hz = heathAt(x, z);
+  if (hz > 0) h += hz * (1.6 * ridged(x * 0.03 + 2, z * 0.012 - 5, 2) + 0.6 * fbm(x * 0.05, z * 0.05, 2) - 0.7);
+  // The lake basin: a beach shelving gently to the water, then a bowl.
+  const L = lakeD(x, z);
+  if (L < 1.8) {
+    const lv = lakeSurface();
+    const t = L < 1 ? lv - LAKE.depth * (1 - L * L) - 0.15 : lv - 0.15 + (L - 1) * LAKE.r * 0.09;
+    h = Math.min(h, t);
+  }
+  return h;
+}
+
+/** The land's shape before the lake and the heath's dunes. */
+function landBase(x: number, z: number): number {
   const r = Math.hypot(x - 4, z - 6);
   // Meadow undulation (as the original plot), rolling hills further out.
   // Near the river the land settles into a broad, gently tilted valley floor (west high, east low).
@@ -136,7 +205,7 @@ function landform(x: number, z: number): number {
   const w = Math.hypot((x + 120) * 0.7, z + 30);
   h += (1 - smooth(w, 10, 60)) * (10 + 12 * ridged(x * 0.015 + 4, z * 0.015, 3));
   // Ring of high mountains along the map edge; the river runs through gaps in it.
-  const e = smooth(edgeDist(x, z), 145, 205);
+  const e = smooth(edgeDist(x, z), 200, 262);
   if (e > 0) {
     const gapK = smooth(Math.abs(z - centreZ(x)), 22, 120);
     h += e * (38 + 42 * ridged(x * 0.007 + 1, z * 0.007 - 3, 5)) * gapK;
@@ -202,6 +271,7 @@ export function fertile(x: number, z: number, surf: number, slope: number) {
   if (developed(x, z, 4)) return false;
   const r = riverAt(x, z);
   if (Math.abs(r.sd) < r.halfW + 3) return false;
+  if (lakeD(x, z) < 1.12) return false;
   if (outcrop(x, z) > 0.2) return false;
   const q = quarry(x, z);
   if (q.t > 0 && q.t < 1 && q.full > 0.3) return false;
@@ -232,6 +302,9 @@ export interface Field { x0: number; z0: number; x1: number; z1: number; crop: '
 export const FIELDS: Field[] = [
   { x0: -8, z0: 136, x1: 36, z1: 160, crop: 'corn' },
   { x0: 92, z0: 128, x1: 136, z1: 154, crop: 'wheat' },
+  { x0: 150, z0: 132, x1: 192, z1: 158, crop: 'corn' },
+  { x0: 20, z0: 170, x1: 64, z1: 192, crop: 'wheat' },
+  { x0: 96, z0: 166, x1: 140, z1: 190, crop: 'corn' },
 ];
 
 export interface RoadPoint { x: number; z: number; y: number; dx: number; dz: number; s: number; }

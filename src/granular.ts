@@ -704,8 +704,8 @@ export class Bed {
   }
 }
 
-/** settle()'s bucket grid: cell size (m) and cells a side (the 384 m map, and the margin past it). */
-const BG = 8, BGN = 50;
+/** settle()'s bucket grid: cell size (m) and cells a side (the 512 m map, and the margin past it). */
+const BG = 8, BGN = 70;
 
 /**
  * Whether a bucket's matrix is within REST_TOL of the stored one: machines that are awake jitter by
