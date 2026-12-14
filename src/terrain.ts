@@ -85,6 +85,8 @@ export class Terrain {
   disturbed = new Uint8Array(V * V);
   /** Freshly cut native soil (darker), decays slowly. */
   fresh = new Float32Array(V * V);
+  /** How far heavy wheels and tracks have pressed the native soil down here (mm). */
+  pressed = new Uint8Array(V * V);
 
   /** Water surface height per vertex (-Infinity where dry). */
   water = new Float32Array(V * V);
@@ -477,6 +479,53 @@ export class Terrain {
     }
   }
   private bladeSeq = 0;
+
+  /**
+   * A loaded track shoe or tyre pressing on native soil: in its footprint (a rectangle `halfLen`
+   * along (dirX, dirZ), `halfWidth` across it) the soil sinks until it has been pressed down
+   * `depth` (m), a little a step (`rate`, m). Soil already pressed that far takes no more (the
+   * next pass only goes deeper if the load is heavier); paved roads and yards and bare rock do not
+   * give. The soil pressed out rises as firm berms just outside the footprint, either side (it is
+   * squeezed, not loosened: it holds its shape). Returns the volume moved (m³); nothing is lost.
+   */
+  press(cx: number, cz: number, dirX: number, dirZ: number, halfWidth: number, halfLen: number, depth: number, rate: number): number {
+    const want = Math.min(250, Math.round(depth * 1000));
+    if (want <= 0) return 0;
+    const r = Math.hypot(halfWidth, halfLen);
+    const ix0 = Math.max(1, Math.floor(this.toGrid(cx - r))), ix1 = Math.min(N - 1, Math.ceil(this.toGrid(cx + r)));
+    const iz0 = Math.max(1, Math.floor(this.toGrid(cz - r))), iz1 = Math.min(N - 1, Math.ceil(this.toGrid(cz + r)));
+    let moved = 0;
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const x = ix * CELL - HALF - cx, z = iz * CELL - HALF - cz;
+        if (Math.abs(x * dirX + z * dirZ) > halfLen || Math.abs(-x * dirZ + z * dirX) > halfWidth) continue;
+        const i = iz * V + ix;
+        if (this.pressed[i] >= want || this.loose[i] > 0.06) continue;
+        if (this.paved[i] >= 1 && this.paved[i] <= 3 && this.pavedK[i] > 120) continue;
+        const d = Math.min((want - this.pressed[i]) / 1000, rate, this.soil[i]);
+        const mm = Math.round(d * 1000);
+        if (mm < 1) continue;
+        // The berm cells: straight out to either side, just past the footprint's edge.
+        // (dir is along the footprint, (-dirZ, dirX) across it.)
+        const al = x * dirX + z * dirZ, out = halfWidth + CELL * 0.75;
+        const bx = [cx + dirX * al - dirZ * out, cx + dirX * al + dirZ * out];
+        const bz = [cz + dirZ * al + dirX * out, cz + dirZ * al - dirX * out];
+        this.soil[i] -= d;
+        this.pressed[i] = Math.min(255, this.pressed[i] + mm);
+        moved += d * CELL * CELL;
+        this.markDirty(ix, iz);
+        for (let k = 0; k < 2; k++) {
+          const jx = Math.max(1, Math.min(N - 1, Math.round(this.toGrid(bx[k])))), jz = Math.max(1, Math.min(N - 1, Math.round(this.toGrid(bz[k]))));
+          const j = jz * V + jx;
+          // Onto loose fill it would only slump back: there it is loose too.
+          if (this.loose[j] > 0.02) this.loose[j] += d / 2; else this.soil[j] += d / 2;
+          this.disturb(jx, jz, 255, 90);
+          this.markDirty(jx, jz);
+        }
+      }
+    }
+    return moved;
+  }
 
   /** Mark ground under a track/tyre as driven on (grass torn up, slight rut). */
   trample(x: number, z: number) {

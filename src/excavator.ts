@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { beltTargets, rampBelts, plough, rutGround } from './tracks';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { GranularSim, Bucket } from './granular';
 import { Terrain } from './terrain';
@@ -20,6 +21,14 @@ export interface ExcavatorInput {
   bucket: number; // -1..1 (+ = open / dump)
   aux1?: number; // -1..1 front tool (grader push blade, + = raise)
   aux2?: number; // -1..1 rear tool (grader ripper, + = raise)
+}
+
+/**
+ * Skid-steer and legged machines: steering while backing heads the machine the way it is steered,
+ * as in a car (back + right: the rear swings to the right). A pivot or a forward turn is unchanged.
+ */
+export function travelSteer(input: { throttle: number; steer: number }) {
+  return input.throttle < -0.05 ? -input.steer : input.steer;
 }
 
 /** What sets one excavator apart from another of a different class. */
@@ -123,6 +132,8 @@ export class Excavator {
   private beltTravel = [0, 0];
   private belt = [0, 0];
   private beltCmd = [0, 0];
+  private beltTarget = [0, 0];
+  private pl = [0, 0];
   /** Integrated belt position error (m): oil trapped in the travel motor holds the belt. */
   private beltHold = [0, 0];
   /** Mean slip ratio per track over the last step (0 = rolling, 1 = spinning in place). */
@@ -454,7 +465,7 @@ export class Excavator {
     this.syncVisual();
     this.root.updateMatrixWorld(true);
 
-    if (this.legs) this.legs.step(dt, input.throttle, input.steer, this.machineCom());
+    if (this.legs) this.legs.step(dt, input.throttle, travelSteer(input), this.machineCom());
     else this.tracks(dt, input);
     this.armForces(dt);
     const propStall = this.propReaction(dt);
@@ -552,14 +563,9 @@ export class Excavator {
    */
   private tracks(dt: number, input: ExcavatorInput) {
     // Commanded belt speeds (left = +X side). Pump flow ramps rather than jumping.
-    const target = [
-      THREE.MathUtils.clamp(input.throttle * TRAVEL.maxSpeed + input.steer * TRAVEL.turnSpeed, -TRAVEL.maxSpeed, TRAVEL.maxSpeed),
-      THREE.MathUtils.clamp(input.throttle * TRAVEL.maxSpeed - input.steer * TRAVEL.turnSpeed, -TRAVEL.maxSpeed, TRAVEL.maxSpeed),
-    ];
+    const target = beltTargets(input, TRAVEL.maxSpeed, TRAVEL.turnSpeed, this.beltTarget);
     const travelling = Math.abs(input.throttle) > 0.02 || Math.abs(input.steer) > 0.02;
-    for (let s = 0; s < 2; s++) {
-      this.beltCmd[s] += THREE.MathUtils.clamp(target[s] - this.beltCmd[s], -TRAVEL.ramp * dt, TRAVEL.ramp * dt);
-    }
+    rampBelts(target, this.beltCmd, this.belt, TRAVEL.ramp, TRAVEL.decel, dt);
 
     const t = this.body.translation(), r = this.body.rotation();
     const pos = this.v3.set(t.x, t.y, t.z);
@@ -623,6 +629,7 @@ export class Excavator {
             if (lim > 1) { fl /= lim; ft /= lim; }
           }
         }
+        if (c.ct.bottom) { plough(c.normal, slipL, slipT, this.pl); fl += this.pl[0]; ft += this.pl[1]; }
         c.fl += fl / SUB; c.ft += ft / SUB;
         ground[si] += fl;
       }
@@ -654,7 +661,10 @@ export class Excavator {
       slipSum[si] += slipSpeed / Math.max(Math.abs(vb), Math.abs(c.vf), 0.1);
       slipN[si]++;
       if (!c.ct.bottom) continue;
-      if (Math.abs(c.vf) > 0.05 || Math.abs(vb) > 0.05) this.terrain.trample(c.point.x, c.point.z);
+      if (Math.abs(c.vf) > 0.05 || Math.abs(vb) > 0.05) {
+        this.terrain.trample(c.point.x, c.point.z);
+        if (c.soil.loose <= 0.06) rutGround(this.terrain, c.point, c.tan, this.shoeWidth, this.segLen, c.normal, dt);
+      }
       this.workGround(c.point, c.soil, slipSpeed, vb - c.vf, fwd, right, c.normal, area, dt);
     }
     for (let si = 0; si < 2; si++) this.slip[si] = slipN[si] ? Math.min(1, slipSum[si] / slipN[si]) : 0;
@@ -1042,9 +1052,9 @@ const SUSP_K = 160000;
 const SUSP_C = 22000;
 /** Hydraulic travel drive (per track) for a ~22 t machine: 4.5 km/h top speed, ~100 kN drawbar each side. */
 const TRAVEL = {
-  maxSpeed: 1.5, turnSpeed: 0.72, ramp: 0.72,
+  maxSpeed: 1.5, turnSpeed: 0.72, ramp: 0.72, decel: 2.5,
   motorForce: 100000, brakeForce: 220000, stiffness: 600000, hold: 400000, beltMass: 1800,
-  internal: 0.035, lateral: 0.8,
+  internal: 0.035, lateral: 1.0,
   power: 66000, // W per track
 };
 /** Angles (deg from straight down) of the contacts round the front of the idler and back of the sprocket. */

@@ -1,3 +1,5 @@
+import { localize, onLayoutChange } from './keys';
+
 /** What the panel shows about the machine being driven. */
 export interface HudMachine {
   name: string; model: string; travelLabel: string; loadLabel?: string;
@@ -10,7 +12,7 @@ export interface HudMachine {
   speed: number; load: number; bucketCapacity: number; moved: number;
 }
 
-const HELP: Record<string, string> = {
+export const HELP: Record<string, string> = {
   EXCAVATOR: `
           <kbd>W</kbd><kbd>S</kbd><span>drive</span>
           <kbd>A</kbd><kbd>D</kbd><span>turn</span>
@@ -118,7 +120,7 @@ export class Hud {
           <span class="bar"><span data-k="loadBar"></span></span><span class="unit" data-k="loadText">0.00 m³</span></div>
         <div class="row"><span class="label">GEAR</span><span data-k="gear">4</span><span class="unit" data-k="gearText"></span></div>
         <div class="row"><span class="label" data-k="movedLabel">MOVED</span><span data-k="moved">0.0</span><span class="unit" data-k="movedUnit">m³</span></div>
-        <div class="hint"><kbd>H</kbd> controls</div>
+        <div class="hint"><kbd>H</kbd> controls · <kbd data-code="Escape">Esc</kbd> garage</div>
       </div>
       <div class="stats" data-k="stats"></div>
       <button class="simsw" data-k="simsw" title="Run the soil and water simulation on the graphics card (GPU) or the processor (CPU). Key: P"></button>
@@ -128,7 +130,7 @@ export class Hud {
         <div class="grid" data-k="keys"></div>
         <div class="grid" style="margin-top: 6px">
           <kbd>1</kbd><kbd>4</kbd><span>gear 1–4 (slow … full speed)</span>
-          <kbd>F</kbd><span></span><span>cruise control on / off (S stops)</span>
+          <kbd>F</kbd><span></span><span>cruise control on / off (<kbd>S</kbd> stops)</span>
           <kbd>V</kbd><span></span><span>switch machine</span>
           <kbd>R</kbd><span></span><span>reset machine</span>
           <kbd>M</kbd><span></span><span>mute</span>
@@ -138,6 +140,8 @@ export class Hud {
         <div class="foot">Gamepad: ISO layout · RT/LT drive · RB/LB turn · X/B gear down / up · A cruise · View: switch machine</div>
       </div>`;
     document.body.appendChild(this.el);
+    localize(this.el);
+    onLayoutChange(() => localize(this.el));
     const q = (k: string) => this.el.querySelector(`[data-k="${k}"]`) as HTMLElement;
     this.speed = q('speed'); this.loadBar = q('loadBar'); this.loadText = q('loadText');
     this.moved = q('moved'); this.stats = q('stats'); this.help = q('help');
@@ -160,6 +164,9 @@ export class Hud {
       : 'This browser offers no GPU simulation (WebGPU / float textures): soil and water run on CPU worker threads.';
   }
 
+  /** Hides the driving panels while the garage is open (the credits stay). */
+  setGarage(on: boolean) { this.el.classList.toggle('garage', on); }
+
   toggleHelp() { this.help.classList.toggle('hidden'); }
 
   update(ex: HudMachine, particles: number, fps: number, muted: boolean, gear?: { gear: number; of: number; top: number; cruise: boolean }, sim = '') {
@@ -169,6 +176,7 @@ export class Hud {
       this.travel.textContent = ex.travelLabel;
       this.loadLabel.textContent = ex.loadLabel ?? 'BUCKET';
       this.keys.innerHTML = HELP[ex.name] ?? '';
+      localize(this.keys);
       this.movedUnit.textContent = ex.movedUnit ?? 'm³';
       this.loadRow.style.display = ex.noLoad ? 'none' : '';
       this.movedLabel.textContent = ex.movedLabel ?? 'MOVED';

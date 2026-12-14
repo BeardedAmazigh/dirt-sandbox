@@ -6,6 +6,7 @@ import { LAYER_OUTLINE } from './render';
 import { GROUPS } from './groups';
 import { ToolPush, PushShape } from './machineContact';
 import type { ExcavatorInput } from './excavator';
+import { beltTargets, rampBelts, plough, rutGround } from './tracks';
 import type { Stones } from './stones';
 import { dozerGeometry, type DozerRig, type DozerPose, type DozerGeometry } from './dozerModel';
 import { rng } from './noise';
@@ -95,7 +96,7 @@ export class Dozer {
   private rig: DozerRig;
   private D: DozerGeometry;
   private joint: typeof JOINT;
-  private TRAVEL: { maxSpeed: number; turnSpeed: number; ramp: number; motorForce: number; brakeForce: number; stiffness: number;
+  private TRAVEL: { maxSpeed: number; turnSpeed: number; ramp: number; decel: number; motorForce: number; brakeForce: number; stiffness: number;
     hold: number; beltMass: number; internal: number; lateral: number; power: number };
   private suspK: number; private suspC: number;
   private armForce: number;
@@ -106,6 +107,8 @@ export class Dozer {
   private segLen = 0.4;
   private belt = [0, 0];
   private beltCmd = [0, 0];
+  private beltTarget = [0, 0];
+  private pl = [0, 0];
   private beltHold = [0, 0];
   private beltTravel = [0, 0];
   readonly slip = [0, 0];
@@ -137,9 +140,10 @@ export class Dozer {
     const mass = S.frameMass + S.bladeMass + S.hull.reduce((m, h) => m + h.mass, 0);
     // Hydraulic/power-shift travel per track; the belt's stiffness and inertia scale with the machine.
     this.TRAVEL = {
-      ...S.travel, ramp: 1.1,
+      // Heavy: it gathers speed slowly and stops short (the hydrostatic drive brakes as the lever comes back).
+      ...S.travel, ramp: 0.8, decel: 3.5,
       brakeForce: S.travel.motorForce * 1.6, stiffness: mass * 28, hold: mass * 19, beltMass: mass * 0.08,
-      internal: 0.035, lateral: 0.8,
+      internal: 0.035, lateral: 1.0,
     };
     this.suspK = mass * SUSP_K_PER_KG; this.suspC = mass * SUSP_C_PER_KG;
     const y = terrain.heightAt(x, z) + D.ride + 0.25;
@@ -296,12 +300,9 @@ export class Dozer {
   // ------------------------------------------------------------------ tracks
 
   private tracks(dt: number, input: ExcavatorInput) {
-    const target = [
-      THREE.MathUtils.clamp(input.throttle * this.TRAVEL.maxSpeed + input.steer * this.TRAVEL.turnSpeed, -this.TRAVEL.maxSpeed, this.TRAVEL.maxSpeed),
-      THREE.MathUtils.clamp(input.throttle * this.TRAVEL.maxSpeed - input.steer * this.TRAVEL.turnSpeed, -this.TRAVEL.maxSpeed, this.TRAVEL.maxSpeed),
-    ];
+    const target = beltTargets(input, this.TRAVEL.maxSpeed, this.TRAVEL.turnSpeed, this.beltTarget);
     const travelling = Math.abs(input.throttle) > 0.02 || Math.abs(input.steer) > 0.02;
-    for (let s = 0; s < 2; s++) this.beltCmd[s] += THREE.MathUtils.clamp(target[s] - this.beltCmd[s], -this.TRAVEL.ramp * dt, this.TRAVEL.ramp * dt);
+    rampBelts(target, this.beltCmd, this.belt, this.TRAVEL.ramp, this.TRAVEL.decel, dt);
 
     const t = this.body.translation(), r = this.body.rotation();
     const pos = new THREE.Vector3(t.x, t.y, t.z);
@@ -357,6 +358,7 @@ export class Dozer {
             if (lim > 1) { fl /= lim; ft /= lim; }
           }
         }
+        if (c.ct.bottom) { plough(c.normal, slipL, slipT, this.pl); fl += this.pl[0]; ft += this.pl[1]; }
         c.fl += fl / SUB; c.ft += ft / SUB;
         ground[si] += fl;
       }
@@ -383,7 +385,10 @@ export class Dozer {
       slipSum[si] += slipSpeed / Math.max(Math.abs(vb), Math.abs(c.vf), 0.1);
       slipN[si]++;
       if (!c.ct.bottom) continue;
-      if (Math.abs(c.vf) > 0.05 || Math.abs(vb) > 0.05) this.terrain.trample(c.point.x, c.point.z);
+      if (Math.abs(c.vf) > 0.05 || Math.abs(vb) > 0.05) {
+        this.terrain.trample(c.point.x, c.point.z);
+        if (c.soil.loose <= 0.06) rutGround(this.terrain, c.point, c.tan, this.D.shoeW, this.segLen, c.normal, dt);
+      }
       this.workGround(c.point, c.soil, slipSpeed, vb - c.vf, fwd, right, c.normal, area, dt);
     }
     for (let si = 0; si < 2; si++) this.slip[si] = slipN[si] ? Math.min(1, slipSum[si] / slipN[si]) : 0;

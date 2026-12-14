@@ -14,6 +14,7 @@ import { initGpu } from './gpu/device';
 import { Excavator, ExcavatorInput } from './excavator';
 import { Input, type Action } from './input';
 import { Hud } from './hud';
+import { Welcome } from './welcome';
 import { SoundSystem, type Voice } from './audio';
 import { loadExcavatorRig, ExcavatorRig } from './excavatorModel';
 import { loadLoaderRig } from './loaderModel';
@@ -64,6 +65,10 @@ const WALKER_SPEC = {
   mass: 100000, armMass: 12000, armForce: 640000, swingTorque: 480000, bucketOpen: 65,
 };
 const SUN_OFFSET = new THREE.Vector3(-55, 48, 38);
+/** Card pictures look at a machine from this far round from its heading (its front quarter). */
+const SHOT_YAW = 0.75;
+/** Actions dropped while the garage is open (they would act on a machine nobody is driving). */
+const GARAGE_IGNORES: Action[] = ['reset', 'switch', 'seat', 'gear1', 'gear2', 'gear3', 'gear4', 'gearUp', 'gearDown', 'cruise'];
 
 async function main() {
   await RAPIER.init();
@@ -253,6 +258,14 @@ async function main() {
   const input = new Input(renderer.gl.domElement);
   const hud = new Hud();
   hud.onSimToggle = () => toggleSim();
+  // The welcome screen (and, from Esc, the garage): picking a machine shows it; Drive hands it over.
+  const welcome = new Welcome(machines, excavator);
+  let driving: Machine = excavator;
+  hud.setGarage(true);
+  welcome.onSelect = (m) => { active = m as Machine; };
+  welcome.onDrive = (m) => { active = driving = m as Machine; hud.setGarage(false); };
+  welcome.onResume = () => { active = driving; hud.setGarage(false); };
+  welcome.onOpen = () => hud.setGarage(true);
   // Each machine's voice: which idle recording and how fast its engine fires (bigger engines fire slower).
   const voiceOf = (m: Machine): Voice =>
     m === walker ? { idle: 'idle', base: 36, legs: true, level: 1.15 }
@@ -307,6 +320,7 @@ async function main() {
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
     excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, gearOf: (m: Machine) => gearOf(m), terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
+    welcome,
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -366,11 +380,14 @@ async function main() {
   function physicsStep() {
     input.read(ctl);
     if (game.overrideInput) Object.assign(ctl, game.overrideInput);
+    // In the garage the machines stand idle (tests driving through overrideInput still drive).
+    const playing = !welcome.open || !!game.overrideInput;
+    if (!playing) for (const a of GARAGE_IGNORES) input.consume(a);
     applyGear(active, ctl);
     if (input.consume('reset')) resetMachine();
-    if (input.consume('switch') && machines.length > 1) active = machines[(machines.indexOf(active) + 1) % machines.length];
+    if (input.consume('switch') && machines.length > 1) active = driving = machines[(machines.indexOf(active) + 1) % machines.length];
     if (input.consume('seat') && 'toggleSeat' in active) active.toggleSeat();
-    for (const m of machines) m.step(PHYSICS_DT, m === active ? ctl : idle);
+    for (const m of machines) m.step(PHYSICS_DT, playing && m === active ? ctl : idle);
     // The earth in motion: grains in and around the buckets, under gravity and friction.
     grains.step(PHYSICS_DT);
     forest.beforeStep(treeHitters);
@@ -392,6 +409,40 @@ async function main() {
     m.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     m.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     m.resetContacts();
+  }
+
+  // Card pictures: the machine alone (the others hidden for a moment), from its front quarter, taken
+  // from the game's own canvas straight after drawing, before the frame's real view replaces it.
+  const snapCam = new THREE.PerspectiveCamera(26, 1, 0.5, 900);
+  const sizes = new Map<Machine, number>();
+  let framesDrawn = 0;
+  function sizeOf(m: Machine) {
+    let r = sizes.get(m);
+    if (r === undefined) { r = new THREE.Box3().setFromObject(m.root).getSize(new THREE.Vector3()).length() / 2; sizes.set(m, r); }
+    return r;
+  }
+  function shoot(m: Machine, canvas: HTMLCanvasElement) {
+    const box = new THREE.Box3().setFromObject(m.root);
+    const c = box.getCenter(new THREE.Vector3());
+    const r = box.getSize(new THREE.Vector3()).length() / 2;
+    const el = renderer.gl.domElement, W = el.width, H = el.height;
+    const a = canvas.width / canvas.height;
+    let ch = H, cw = H * a;
+    if (cw > W) { cw = W; ch = W / a; }
+    snapCam.aspect = W / H;
+    snapCam.updateProjectionMatrix();
+    const halfV = THREE.MathUtils.degToRad(snapCam.fov / 2) * (ch / H);
+    const d = (r * 0.72) / Math.sin(halfV);
+    const yaw = new THREE.Euler().setFromQuaternion(m.root.quaternion, 'YXZ').y + SHOT_YAW, pitch = 0.42;
+    snapCam.position.set(c.x + Math.sin(yaw) * Math.cos(pitch) * d, c.y + Math.sin(pitch) * d, c.z + Math.cos(yaw) * Math.cos(pitch) * d);
+    snapCam.lookAt(c);
+    const shown = machines.map((o) => o.root.visible);
+    for (const o of machines) o.root.visible = o === m;
+    sun.target.position.copy(c); sun.position.copy(c).add(SUN_OFFSET); sun.target.updateMatrixWorld();
+    renderer.render(scene, snapCam);
+    const g = canvas.getContext('2d');
+    g?.drawImage(el, (W - cw) / 2, (H - ch) / 2, cw, ch, 0, 0, canvas.width, canvas.height);
+    machines.forEach((o, i) => { o.root.visible = shown[i]; });
   }
 
   function frame(now: number) {
@@ -424,7 +475,16 @@ async function main() {
     water.focus.copy(cam.target);
     water.update(dt, machines, grains);
 
-    // Camera
+    // Machine pictures for the welcome screen's cards: one a frame, once the valley has drawn.
+    if (welcome.toShoot.length && ++framesDrawn > 20) { const s = welcome.toShoot.shift()!; shoot(s.m as Machine, s.canvas); }
+
+    // Camera (in the garage it circles the chosen machine slowly)
+    if (welcome.open) {
+      const k = 1 - Math.exp(-dt * 1.5);
+      cam.yaw += dt * 0.12;
+      cam.dist += (THREE.MathUtils.clamp(sizeOf(active) * 2.3, 9, 45) - cam.dist) * k;
+      cam.pitch += (0.3 - cam.pitch) * k;
+    }
     const o = input.orbit();
     cam.yaw -= o.dx * 0.005;
     cam.pitch = THREE.MathUtils.clamp(cam.pitch + o.dy * 0.004, 0.05, 1.35);
