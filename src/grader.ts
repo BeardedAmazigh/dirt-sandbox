@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { tyreGround } from './tracks';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { GranularSim, Bucket } from './granular';
 import { Terrain } from './terrain';
@@ -382,7 +383,10 @@ export class MotorGrader {
       if (s.normal <= 0) continue;
       const f = up.clone().multiplyScalar(s.normal).addScaledVector(s.fwd, s.fl).addScaledVector(s.right, s.ft);
       this.body.applyImpulseAtPoint(f.multiplyScalar(dt), s.point, true);
-      if (Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) this.terrain.trample(s.point.x, s.point.z);
+      if (Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) {
+        this.terrain.trample(s.point.x, s.point.z);
+        tyreGround(this.terrain, `${this.body.handle}:${s.i ?? 0}`, s.point, s.fwd, w.width, w.r, s.normal, dt);
+      }
     }
   }
 

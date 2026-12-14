@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { traces } from './traces';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Renderer } from './render';
 import { Terrain, HALF, CELL } from './terrain';
@@ -91,6 +92,8 @@ async function main() {
 
   const terrain = new Terrain(world);
   scene.add(terrain.mesh);
+  traces.attach(terrain);
+  scene.add(traces.group);
   const river = new River(scene);
   // Where the soil and water are simulated: on the processor's cores (worker threads) unless the
   // player chose the GPU (the switch in the corner, remembered), or ?sim=cpu / gpu / main in the
@@ -473,6 +476,7 @@ async function main() {
 
     terrain.setView(cam.target);
     terrain.update(dt);
+    traces.update(dt);
     grass.update(dt, cam.target);
     rubble.update(dt, cam.target);
     river.update(dt);

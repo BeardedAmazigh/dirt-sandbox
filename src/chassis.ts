@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { tyreGround } from './tracks';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Terrain } from './terrain';
 import { GROUPS } from './groups';
@@ -98,6 +99,17 @@ export interface ChassisSpec {
   plough: [number, number];
   /** Sideways pull (g) the driver will corner at: what keeps the machine on its wheels and gripping. */
   cornerG?: number;
+  /**
+   * Road tyres (the cars): the carcass's side stiffness (m, smaller is stiffer) and relaxation
+   * length (m), for the steady cornering stiffness of a car tyre rather than a truck's.
+   */
+  tyreKT?: number; relax?: number;
+  /** Side grip of the rear tyres relative to the front's (a car is set up to understeer: > 1). */
+  rearGrip?: number;
+  /** Share of the braking on the front axle (weight comes forward under braking). */
+  brakeFront?: number;
+  /** Traction control: the drive eases off a driven wheel that starts to spin. */
+  traction?: boolean;
 }
 
 /** A wheel as the rig gives it. */
@@ -247,8 +259,10 @@ export abstract class TruckChassis {
     else this.holdPedal = Math.max(0, this.holdPedal - dt / (thr !== 0 ? Math.max(0.2, D.spool * 0.5) : 0.1));
     this.brakePedal = Math.max(against ? Math.abs(thr) : 0, this.holdPedal);
     const want = against || thr === 0 ? 0 : Math.abs(thr);
-    this.torque += (want - this.torque) * Math.min(1, dt / D.spool);
-    const dirn = thr !== 0 ? Math.sign(thr) : Math.sign(vf);
+    // On the brake the drive is off at once (the driver's foot has left the accelerator): the
+    // leftover torque must not turn the driven wheels backwards against the motion.
+    this.torque = against ? 0 : this.torque + (want - this.torque) * Math.min(1, dt / D.spool);
+    const dirn = thr !== 0 && !against ? Math.sign(thr) : Math.sign(vf);
     const top = (dirn >= 0 ? D.maxSpeed : D.maxReverse) * this.speedLimit;
     // The engine turns the driven wheels: its power and its governor go by how fast they turn, so
     // a wheel spinning on a slick patch runs out of power and revs rather than racing away.
@@ -302,7 +316,10 @@ export abstract class TruckChassis {
     for (const s of st) s.w.n = s.normal;
 
     const SUB = 8, h = dt / SUB;
-    const brakeMax = this.brakePedal * D.brake / st.length;
+    const KT = this.spec.tyreKT ?? TYRE_KT, RLX = this.spec.relax ?? RELAX, rearGrip = this.spec.rearGrip ?? 1;
+    const nFront = st.filter((s) => s.w.front).length, nRear = st.length - nFront;
+    const bf = this.spec.brakeFront ?? nFront / st.length;
+    const brakeOf = (front: boolean) => this.brakePedal * D.brake * (front ? bf / Math.max(1, nFront) : (1 - bf) / Math.max(1, nRear));
     const driven = D.allWheel ? st : st.filter((s) => !s.w.front);
     for (let sub = 0; sub < SUB; sub++) {
       // The driven wheels' mean speed, each scaled to where it runs in the turn: the diff locks
@@ -316,10 +333,11 @@ export abstract class TruckChassis {
         let fl = 0, ft = 0;
         if (s.normal > 0) {
           const fmax = s.normal * s.soil.mu, K = s.soil.K;
+          const lat = LATERAL * (w.front ? 1 : rearGrip);
           const slipL = w.w - s.vf, slipT = -s.vl;
           w.jl += slipL * h;
-          w.jt += (slipT - (Math.abs(s.vf) * w.jt) / RELAX) * h;
-          const ml = w.jl / K, mt = w.jt / TYRE_KT;
+          w.jt += (slipT - (Math.abs(s.vf) * w.jt) / RLX) * h;
+          const ml = w.jl / K, mt = w.jt / KT;
           // Anti-lock: ease this wheel's brake off while its tyre is near sliding, back on as it grips.
           w.abs = Math.abs(ml) > ABS_SHEAR && Math.abs(s.vf) > 0.5 ? Math.max(0.15, w.abs - 12 * h) : Math.min(1, w.abs + 4 * h);
           let m = Math.hypot(ml, mt);
@@ -327,10 +345,10 @@ export abstract class TruckChassis {
           if (m > 1e-9) {
             const mag = fmax * (1 - Math.exp(-m));
             fl = (mag * (w.jl / K)) / m;
-            ft = (LATERAL * mag * (w.jt / TYRE_KT)) / m;
+            ft = (lat * mag * (w.jt / KT)) / m;
             if (m < SHEAR_SAT) {
-              fl += ((0.1 * fmax) / K) * slipL; ft += LATERAL * ((0.1 * fmax) / TYRE_KT) * slipT;
-              const lim = Math.hypot(fl, ft / LATERAL) / fmax;
+              fl += ((0.1 * fmax) / K) * slipL; ft += lat * ((0.1 * fmax) / KT) * slipT;
+              const lim = Math.hypot(fl, ft / lat) / fmax;
               if (lim > 1) { fl /= lim; ft /= lim; }
             }
           }
@@ -344,11 +362,17 @@ export abstract class TruckChassis {
           // the tandem's scrub call for, and only bites when one starts to run away (spinning in mud).
           const dw = mean * ratios[s.i] - w.w, slack = 0.15 + 0.04 * Math.abs(mean);
           const lockF = THREE.MathUtils.clamp(D.lock * Math.sign(dw) * Math.max(0, Math.abs(dw) - slack), -D.force / nd, D.force / nd);
-          motor = (tract + engineBrake) / nd + lockF;
+          // Traction control: a driven wheel running ahead of the ground gets less of the drive.
+          let tc = 1;
+          if (this.spec.traction && tract !== 0) {
+            const spin = (w.w - s.vf) * Math.sign(tract), allow = 0.35 + 0.08 * Math.abs(s.vf);
+            tc = THREE.MathUtils.clamp(1 - (spin - allow) / allow, 0.15, 1);
+          }
+          motor = (tract * tc + engineBrake) / nd + lockF;
         }
         if (braking) {
           // The brake holds the wheel still up to its force (stiff, so it doesn't creep).
-          const e = -w.w, bm = brakeMax * w.abs;
+          const e = -w.w, bm = brakeOf(w.front) * w.abs;
           w.hold = THREE.MathUtils.clamp(w.hold + e * h, -bm / D.hold, bm / D.hold);
           motor += THREE.MathUtils.clamp(D.stiffness * e + D.hold * w.hold, -bm, bm);
         } else w.hold = 0;
@@ -363,7 +387,10 @@ export abstract class TruckChassis {
       if (s.normal <= 0) continue;
       const f = up.clone().multiplyScalar(s.normal).addScaledVector(s.fwd, s.fl).addScaledVector(s.right, s.ft);
       this.body.applyImpulseAtPoint(f.multiplyScalar(dt), s.point, true);
-      if (Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) this.terrain.trample(s.point.x, s.point.z);
+      if (Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) {
+        this.terrain.trample(s.point.x, s.point.z);
+        tyreGround(this.terrain, `${this.body.handle}:${s.i ?? 0}`, s.point, s.fwd, w.width, w.r, s.normal, dt);
+      }
     }
     this.plough(pos, rot, up);
   }

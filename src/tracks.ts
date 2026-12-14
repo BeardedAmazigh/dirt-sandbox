@@ -1,4 +1,5 @@
 import type { Terrain } from './terrain';
+import { traces } from './traces';
 import { travelSteer } from './excavator';
 
 /**
@@ -83,12 +84,37 @@ const RUT_DEPTH = 0.07, RUT_RATE = 0.12;
  * load, that water runs down and other machines feel.
  */
 export function rutGround(T: Terrain, p: { x: number; z: number }, fwd: { x: number; z: number },
-                          shoeW: number, segLen: number, normal: number, dt: number) {
+                          shoeW: number, segLen: number, normal: number, dt: number, maxDepth = RUT_DEPTH) {
   const pressure = normal / (shoeW * segLen);
-  const depth = RUT_DEPTH * Math.min(1, pressure / RUT_PRESSURE);
+  const depth = maxDepth * Math.min(1, pressure / RUT_PRESSURE);
   if (depth < 0.01) return;
   const fl = Math.hypot(fwd.x, fwd.z);
   if (fl < 1e-3) return;
   const fx = fwd.x / fl, fz = fwd.z / fl;
   T.press(p.x, p.z, fx, fz, shoeW / 2, segLen / 2, depth, RUT_RATE * dt);
+}
+
+/** Deepest a tyre presses native soil (m): a tyre's patch is short, so it ruts less than a track. */
+const TYRE_RUT = 0.045;
+
+/**
+ * A rolling tyre's mark on the ground: its tread printed along the path it takes, and on native
+ * soil a shallow rut as deep as its load presses (none on bare rock). `key` names the tyre.
+ */
+export function tyreGround(T: Terrain, key: string, p: { x: number; z: number }, fwd: { x: number; z: number },
+                           width: number, radius: number, normal: number, dt: number) {
+  const ix = Math.round(T.toGrid(p.x)), iz = Math.round(T.toGrid(p.z));
+  if (!T.inBounds(p.x, p.z, 1)) return;
+  const i = T.index(ix, iz), loose = T.loose[i] ?? 0, soil = T.soil[i] ?? 0;
+  if (loose + soil < 0.03) return;
+  traces.touch(key, 'tyre', p.x, p.z, width);
+  if (loose <= 0.06) rutGround(T, p, fwd, width, radius * 0.5, normal, dt, TYRE_RUT);
+}
+
+/** A crawler track's print: `key` names the track, (x, z) the middle of its bearing length. */
+export function trackPrint(T: Terrain, key: string, x: number, z: number, shoeW: number) {
+  if (!T.inBounds(x, z, 1)) return;
+  const i = T.index(Math.round(T.toGrid(x)), Math.round(T.toGrid(z)));
+  if ((T.loose[i] ?? 0) + (T.soil[i] ?? 0) < 0.03) return;
+  traces.touch(key, 'track', x, z, shoeW);
 }

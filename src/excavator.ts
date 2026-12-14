@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { beltTargets, rampBelts, plough, rutGround } from './tracks';
+import { beltTargets, rampBelts, plough, rutGround, trackPrint } from './tracks';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { GranularSim, Bucket } from './granular';
 import { Terrain } from './terrain';
@@ -651,6 +651,8 @@ export class Excavator {
 
     // 3. Push the machine, and let the tracks work the ground.
     const slipSum = [0, 0], slipN = [0, 0];
+    // Each track's print, laid from the middle of its bearing length.
+    const px = [0, 0], pz = [0, 0], pn = [0, 0];
     for (const c of st) {
       if (c.normal <= 0) continue;
       const si = c.ct.side > 0 ? 0 : 1;
@@ -663,11 +665,13 @@ export class Excavator {
       if (!c.ct.bottom) continue;
       if (Math.abs(c.vf) > 0.05 || Math.abs(vb) > 0.05) {
         this.terrain.trample(c.point.x, c.point.z);
+        px[si] += c.point.x; pz[si] += c.point.z; pn[si]++;
         if (c.soil.loose <= 0.06) rutGround(this.terrain, c.point, c.tan, this.shoeWidth, this.segLen, c.normal, dt);
       }
       this.workGround(c.point, c.soil, slipSpeed, vb - c.vf, fwd, right, c.normal, area, dt);
     }
     for (let si = 0; si < 2; si++) this.slip[si] = slipN[si] ? Math.min(1, slipSum[si] / slipN[si]) : 0;
+    for (let si = 0; si < 2; si++) if (pn[si]) trackPrint(this.terrain, `${this.body.handle}:t${si}`, px[si] / pn[si], pz[si] / pn[si], this.shoeWidth);
     this.belly(pos, rot, fwd, right, up);
   }
 
