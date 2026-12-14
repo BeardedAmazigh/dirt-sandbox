@@ -173,6 +173,39 @@ It is marked **SPECIAL** in the panel. Special machines are meant to be unlocked
 Stack: TypeScript, Vite, three.js (WebGL2), Rapier (WASM).
 
 - **Walking excavator** (`src/legs.ts`, `src/walkerModel.ts`): a massive 100 t excavator on four legs instead of tracks, built at 1.5 times the size it was first fitted at (`WALKER_SCALE` = 1.5 in `src/walkerModel.ts` scales the model, its colliders and its gait together): its body stands over 4 m up, its feet span about 12 m, and its arm reaches about 14 m with an 11.8 m³ bucket; the house, arm, digging and machine contacts are the excavator's, scaled to its bucket: what the rams cut and shove before they slow or stall goes up with the bucket's size (on its much stronger rams), so it takes a full bite and curls through the ground as readily as the small machine. Its deep bucket opens to 65° past the stick line (the excavator's 12°), so it dumps clean. Each leg is a hip, thigh, shin and foot posed by two-bone IK. A planted foot is a vertical spring-damper actuator that holds its hip at standing height within the leg's reach, and it pushes the body sideways by grip on the ground (friction-limited, so a foot overloaded sideways slides). It walks with a crawl gait, one leg at a time (back left, front left, back right, front right), and before each step it sways the body so the whole machine's centre of mass, arm and load included, sits inside the triangle of the three feet that stay down. Swinging feet lift on an arc and land where the stride will need them, on the ground they find; landing presses loose fill down. It turns on the spot, steps over trenches and up ledges (the smaller first version managed a 1.1 m trench and a 0.6 m ledge; its stride and step height have grown with it), climbs 30° slopes and walks into and out of a pit.
+## Windows desktop version (installable EXE)
+
+`desktop/` wraps the same game in Electron and packs it into a per-user Windows
+installer (`DirtSandbox-Setup-<version>.exe`, 64-bit, no admin rights needed). It
+installs to `%LOCALAPPDATA%\Programs\Dirt Sandbox`, adds desktop and Start-menu
+shortcuts and an entry in *Apps & features* for uninstalling.
+
+What the desktop build unlocks compared with a browser tab:
+
+- **GPU**: asks Windows for the high-performance GPU on laptops with two, ignores
+  the browser GPU blocklist and turns WebGPU on (D3D12/Vulkan), so the optional GPU
+  grain solver (P) is available.
+- **CPU**: the page is cross-origin isolated (served from its own `app://`
+  scheme with COOP/COEP headers), and the soil solver uses every core but one
+  (up to 32 threads) instead of leaving two free.
+- **RAM**: the JavaScript heap limit is raised to half the PC's memory
+  (between 4 and 16 GB).
+- No frame-rate throttling when the window is in the background; F11 toggles
+  fullscreen.
+
+Build it (Node 20+):
+
+```
+cd desktop
+npm install
+npm run dist          # on Windows, needs NSIS (makensis) on PATH
+npm run dist:linux-host   # same, from Linux/macOS with makensis installed
+```
+
+`npm start` runs the desktop build without packing it. The installer is not
+code-signed, so Windows SmartScreen shows "Windows protected your PC" the first
+time: *More info* → *Run anyway*.
+
 ## Simulation: CPU threads by default, GPU optional
 
 By default the soil and the water are simulated on the processor, spread over its cores, and the graphics card only draws. The **SIMULATION GPU / CPU** switch under the stats in the top-right corner (or the **P** key) moves both to the graphics card and back while playing, carrying on from the earth and water as they are; the choice is remembered. The HUD's top-right corner says where each runs and how many threads the soil uses.

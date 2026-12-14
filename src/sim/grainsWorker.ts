@@ -21,7 +21,9 @@ export function grainThreads() {
   const asked = typeof location !== 'undefined' ? Number(new URLSearchParams(location.search).get('threads')) : 0;
   if (asked >= 1) return Math.min(16, Math.floor(asked));
   const hc = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4;
-  return Math.max(1, Math.min(16, hc - 2));
+  // The desktop app has no browser to leave a core for: every core but the game's own.
+  const desktop = typeof window !== 'undefined' && !!(window as unknown as { dirtDesktop?: unknown }).dirtDesktop;
+  return Math.max(1, Math.min(desktop ? 32 : 16, hc - (desktop ? 1 : 2)));
 }
 
 /** Can this browser run the solver on worker threads? */

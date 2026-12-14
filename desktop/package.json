@@ -1,0 +1,46 @@
+{
+  "name": "dirt-sandbox-desktop",
+  "productName": "Dirt Sandbox",
+  "version": "0.1.0",
+  "description": "Dirt Sandbox: a construction sandbox (desktop build)",
+  "author": "Dirt Sandbox",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "web": "cd .. && npx vite build --outDir desktop/app --emptyOutDir",
+    "start": "npm run web && electron .",
+    "pack": "npm run web && electron-builder --win dir --x64",
+    "dist": "npm run pack && makensis -DVERSION=%npm_package_version% installer.nsi",
+    "dist:linux-host": "npm run pack && makensis -DVERSION=$npm_package_version installer.nsi"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "games.dirtsandbox.desktop",
+    "productName": "Dirt Sandbox",
+    "asar": false,
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "app/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    }
+  }
+}
