@@ -10,12 +10,13 @@ import * as THREE from 'three';
  */
 export const waterUniforms = {
   uTime: { value: 0 },
-  uSkyTop: { value: new THREE.Color('#4a82c8') },
-  uSkyHorizon: { value: new THREE.Color('#9dbfd8') },
+  uSkyTop: { value: new THREE.Color('#3f74c0') },
+  uSkyHorizon: { value: new THREE.Color('#b4cfdf') },
+  uSunDir: { value: new THREE.Vector3(-55, 48, 38).normalize() },
 };
 
 const PARS = /* glsl */ `
-  uniform float uTime; uniform vec3 uSkyTop; uniform vec3 uSkyHorizon;
+  uniform float uTime; uniform vec3 uSkyTop; uniform vec3 uSkyHorizon; uniform vec3 uSunDir;
   varying vec3 vWp;
   vec2 wVel = vec2(0.0); float wFoam = 0.0;
   float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -56,17 +57,22 @@ const ROUGH = /* glsl */ `
   roughnessFactor = mix(mix(0.07, 0.3, wFlowing(wVel)), 0.9, wFoam);
 `;
 
-/** The sky in the water, strongest at grazing angles (Fresnel), in two flat bands for the game's look. */
+/**
+ * The sky in the water, strongest at grazing angles (Fresnel), and the sun's glitter: a sharp,
+ * broken streak of light on the ripples towards the sun.
+ */
 const REFLECT = /* glsl */ `
   {
     vec3 Vv = normalize(vViewPosition);
     float ndv = clamp(dot(normal, Vv), 0.0, 1.0);
-    float fr = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+    float fr = 0.03 + 0.97 * pow(1.0 - ndv, 4.0);
     vec3 rW = (vec4(reflect(-Vv, normal), 0.0) * viewMatrix).xyz;
-    vec3 sky = mix(uSkyHorizon, uSkyTop, smoothstep(0.15, 0.6, rW.y));
-    float amt = fr * (1.0 - wFoam) * 0.3;
+    vec3 sky = mix(uSkyHorizon, uSkyTop, smoothstep(0.05, 0.55, rW.y));
+    float amt = fr * (1.0 - wFoam) * 0.45;
     outgoingLight = mix(outgoingLight, sky, amt);
-    diffuseColor.a = mix(diffuseColor.a, 1.0, amt * 0.7);
+    float glint = pow(max(dot(normalize(rW), uSunDir), 0.0), 600.0) * step(0.45, vn(vWp.xz * 7.0 + uTime * 0.8));
+    outgoingLight += vec3(1.0, 0.93, 0.8) * glint * 2.5 * (1.0 - wFoam);
+    diffuseColor.a = mix(diffuseColor.a, 1.0, amt * 0.7 + glint);
   }
 `;
 

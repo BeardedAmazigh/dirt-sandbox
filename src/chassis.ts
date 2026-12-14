@@ -110,6 +110,9 @@ export interface ChassisSpec {
   brakeFront?: number;
   /** Traction control: the drive eases off a driven wheel that starts to spin. */
   traction?: boolean;
+  /** How fast (1/s) the anti-lock puts a released brake back on, and the tyre shear it lets the
+   * brake reach before easing off: a road car's works quicker and closer to the tyre's peak grip. */
+  absRecover?: number; absShear?: number;
 }
 
 /** A wheel as the rig gives it. */
@@ -316,7 +319,7 @@ export abstract class TruckChassis {
     for (const s of st) s.w.n = s.normal;
 
     const SUB = 8, h = dt / SUB;
-    const KT = this.spec.tyreKT ?? TYRE_KT, RLX = this.spec.relax ?? RELAX, rearGrip = this.spec.rearGrip ?? 1;
+    const absUp = this.spec.absRecover ?? 4, absAt = this.spec.absShear ?? ABS_SHEAR, KT = this.spec.tyreKT ?? TYRE_KT, RLX = this.spec.relax ?? RELAX, rearGrip = this.spec.rearGrip ?? 1;
     const nFront = st.filter((s) => s.w.front).length, nRear = st.length - nFront;
     const bf = this.spec.brakeFront ?? nFront / st.length;
     const brakeOf = (front: boolean) => this.brakePedal * D.brake * (front ? bf / Math.max(1, nFront) : (1 - bf) / Math.max(1, nRear));
@@ -339,7 +342,7 @@ export abstract class TruckChassis {
           w.jt += (slipT - (Math.abs(s.vf) * w.jt) / RLX) * h;
           const ml = w.jl / K, mt = w.jt / KT;
           // Anti-lock: ease this wheel's brake off while its tyre is near sliding, back on as it grips.
-          w.abs = Math.abs(ml) > ABS_SHEAR && Math.abs(s.vf) > 0.5 ? Math.max(0.15, w.abs - 12 * h) : Math.min(1, w.abs + 4 * h);
+          w.abs = Math.abs(ml) > absAt && Math.abs(s.vf) > 0.5 ? Math.max(0.15, w.abs - 12 * h) : Math.min(1, w.abs + absUp * h);
           let m = Math.hypot(ml, mt);
           if (m > SHEAR_SAT) { const k = SHEAR_SAT / m; w.jl *= k; w.jt *= k; m = SHEAR_SAT; }
           if (m > 1e-9) {

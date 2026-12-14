@@ -30,7 +30,21 @@ export interface RepaintOptions {
   dirtHeight?: number;
   /** Extra per-vertex colour factor (a material's base colour), linear. */
   tint?: THREE.Color;
+  /**
+   * The paint to move the model's paint onto (sRGB HSV), for a machine outside the fleet's
+   * ochre (the cars). Defaults to the fleet's paint.
+   */
+  target?: { h: number; s: number; v: number };
+  /** Factor on the unpainted parts (sRGB), e.g. to warm a white body into the scene's light. */
+  greyTint?: [number, number, number];
 }
+
+/**
+ * The fleet's look, applied to every machine: no unpainted part brighter than this (sRGB value)
+ * so whites read as weathered paint in the same light as the ochre, nor more saturated than
+ * GREY_SAT (lamps, decals and chrome keep a hint of colour without shouting).
+ */
+const GREY_MAX = 0.8, GREY_SAT = 0.45;
 
 const toS = (c: number) => (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
 const toL = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
@@ -70,6 +84,7 @@ export function repaint(g: THREE.BufferGeometry, o: RepaintOptions) {
   }
   const tint = o.tint ?? new THREE.Color(1, 1, 1);
   const [h0, h1] = o.paintHue, sMin = o.paintSat ?? 0.35, greyK = o.greyScale ?? 1, dirtH = o.dirtHeight ?? 1.0;
+  const T = o.target ?? { h: PAINT_H, s: PAINT_S, v: PAINT_V }, gt = o.greyTint ?? [1, 1, 1];
   const rgb = [0, 0, 0];
   // Colour per face, from its average, so the facets read as flat painted panels like the baked models.
   for (let i = 0; i + 2 < n; i += 3) {
@@ -88,15 +103,22 @@ export function repaint(g: THREE.BufferGeometry, o: RepaintOptions) {
     // Grime: broad patches of wear and a finer mottle, as the blurred texture bake left on the loader.
     const grime = 1 + 0.09 * noise3(x * 1.3, y * 1.3, z * 1.3) + 0.04 * noise3(x * 5 + 17, y * 5, z * 5);
     if (s >= sMin && h >= h0 && h <= h1) {
-      const v = clamp01(PAINT_V * Math.pow(mx / o.paintV, 0.8) * grime);
-      const ps = clamp01(PAINT_S + 0.06 * noise3(x * 2 + 5, y * 2, z * 2) - 0.1 * Math.max(0, v - PAINT_V));
-      hsv2rgb(PAINT_H + 3 * noise3(x * 0.8, y * 0.8 + 9, z * 0.8), ps, v, rgb);
+      const v = clamp01(T.v * Math.pow(mx / o.paintV, 0.8) * grime);
+      const ps = clamp01(T.s + 0.06 * noise3(x * 2 + 5, y * 2, z * 2) - 0.1 * Math.max(0, v - T.v));
+      hsv2rgb(T.h + 3 * noise3(x * 0.8, y * 0.8 + 9, z * 0.8), ps, v, rgb);
     } else {
       // Metal, rubber and glass: darker, with a little of the paint's warmth worked into it.
       const k = greyK * grime;
       rgb[0] = r * k; rgb[1] = gg * k; rgb[2] = b * k;
       const l = (rgb[0] + rgb[1] + rgb[2]) / 3;
       rgb[0] += (l * 1.08 - rgb[0]) * 0.15; rgb[1] += (l * 1.0 - rgb[1]) * 0.15; rgb[2] += (l * 0.86 - rgb[2]) * 0.15;
+      for (let c = 0; c < 3; c++) rgb[c] *= gt[c];
+      // The fleet's limits: no bright white, no loud colour.
+      const gm = Math.max(rgb[0], rgb[1], rgb[2]), gn = Math.min(rgb[0], rgb[1], rgb[2]);
+      if (gm > 0) {
+        const gs = (gm - gn) / gm, sk = gs > GREY_SAT ? GREY_SAT / gs : 1, vk = gm > GREY_MAX ? GREY_MAX / gm : 1;
+        for (let c = 0; c < 3; c++) rgb[c] = (gm - (gm - rgb[c]) * sk) * vk;
+      }
     }
     // Soil thrown up onto the lower parts, patchy.
     const low = clamp01((o.groundY + dirtH - y) / dirtH);

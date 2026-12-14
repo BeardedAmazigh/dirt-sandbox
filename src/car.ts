@@ -35,7 +35,7 @@ export const SITE_CAR: CarSpec = {
       power: 95000, // W at the wheels
       spool: 0.45,
       engineBrake: 450,
-      brake: 24000, // ~0.8 g through the anti-lock, front-biased
+      brake: 19000, // ~0.85 g, front-biased
       lock: 9000,
       stiffness: 40000, hold: 30000, wheelMass: 80,
     },
@@ -45,7 +45,7 @@ export const SITE_CAR: CarSpec = {
     // Road tyres: stiff sidewalls that answer the wheel without the long lazy slide of a truck
     // tyre, a touch more grip at the rear so the car understeers at the limit, brakes biased to
     // the front and traction control on the drive.
-    tyreKT: 0.035, relax: 0.3, rearGrip: 1.15, brakeFront: 0.68, traction: true,
+    tyreKT: 0.035, relax: 0.3, rearGrip: 1.15, brakeFront: 0.65, traction: true, absRecover: 14, absShear: 2.4,
   },
   // Sills ~0.2 m off the ground, bonnet, windscreen, roof and the square tail; the bumpers sit
   // high enough for ~25° of approach and ~20° of departure, so it noses into a bank rather than
@@ -71,7 +71,7 @@ export const CREW_WAGON: CarSpec = {
       power: 80000,
       spool: 0.6,
       engineBrake: 550,
-      brake: 25000,
+      brake: 20000,
       lock: 10000,
       stiffness: 40000, hold: 30000, wheelMass: 75,
       allWheel: true,
@@ -82,7 +82,7 @@ export const CREW_WAGON: CarSpec = {
     // Road tyres: stiff sidewalls that answer the wheel without the long lazy slide of a truck
     // tyre, a touch more grip at the rear so the car understeers at the limit, brakes biased to
     // the front and traction control on the drive.
-    tyreKT: 0.035, relax: 0.3, rearGrip: 1.15, brakeFront: 0.68, traction: true,
+    tyreKT: 0.035, relax: 0.3, rearGrip: 1.15, brakeFront: 0.65, traction: true, absRecover: 14, absShear: 2.4,
   },
   // Sills ~0.3 m off the ground, the long bonnet, windscreen, a flat roof to the square tail
   // (~25° of approach, ~20° of departure).

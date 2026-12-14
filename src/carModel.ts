@@ -26,16 +26,25 @@ export interface CarGeometry {
   wheels: { x: number; front: number; rear: number; radius: number; width: number; kingpin: number };
   /** Scale on its unpainted (grey) parts, and how high the soil is thrown up its sides (m). */
   greyScale: number; dirtHeight: number;
+  /** Its paint: which hues, their average value, and the colour they become (see paint.ts). */
+  paint?: { hue: [number, number]; v: number; target: { h: number; s: number; v: number } };
+  /** Warmth on its unpainted body (sRGB factor). */
+  greyTint?: [number, number, number];
 }
 /** The site car: white, on 0.8 m tyres. */
 export const CAR_SC4: CarGeometry = {
   axleY: 0.407, wheels: { x: 0.825, front: 1.914, rear: -1.314, radius: 0.4015, width: 0.3, kingpin: 0.7 },
   greyScale: 0.9, dirtHeight: 0.9,
+  // A weathered off-white in the same warm light as the fleet's ochre, not a showroom white.
+  greyTint: [0.98, 0.94, 0.85],
 };
 /** The crew wagon: two-tone, on smaller 0.66 m tyres. */
 export const CAR_CW: CarGeometry = {
   axleY: 0.335, wheels: { x: 0.891, front: 1.552, rear: -1.551, radius: 0.331, width: 0.23, kingpin: 0.76 },
   greyScale: 0.95, dirtHeight: 0.75,
+  // Its orange faded to a terracotta that sits beside the fleet's ochre; the cream stays cream.
+  paint: { hue: [0, 32], v: 0.66, target: { h: 16, s: 0.55, v: 0.52 } },
+  greyTint: [0.98, 0.94, 0.86],
 };
 
 export async function loadCarRig(url: string, geo: CarGeometry = CAR_SC4): Promise<CarRig> {
@@ -54,8 +63,13 @@ export async function loadCarRig(url: string, geo: CarGeometry = CAR_SC4): Promi
     g.applyMatrix4(G);
     if (g.index) g = g.toNonIndexed();
     const glass = name === 'glass';
-    // Its own paint, faded and dusty: no paint hue is swapped, only grime near the ground.
-    if (!glass) repaint(g, { paintHue: [400, 401], paintV: 0.9, greyScale: geo.greyScale, groundY: -AXLE_Y, dirtHeight: geo.dirtHeight });
+    // Its own paint, faded and dusty, in the fleet's palette (paint.ts).
+    if (!glass) {
+      repaint(g, {
+        paintHue: geo.paint?.hue ?? [400, 401], paintV: geo.paint?.v ?? 0.9, target: geo.paint?.target,
+        greyScale: geo.greyScale, greyTint: geo.greyTint, groundY: -AXLE_Y, dirtHeight: geo.dirtHeight,
+      });
+    }
     g.translate(-origin.x, -origin.y, -origin.z);
     g.computeVertexNormals();
     const m = new THREE.Mesh(g, glass ? glassMat : paint);

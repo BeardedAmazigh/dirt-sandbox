@@ -145,7 +145,7 @@ export const CRANE_TC16: CraneGeometry = {
   houseBox: { centre: [0, 3.83, -4.5], half: [1.6, 1.25, 2.4] },
   boomBox: { centre: [0, 4.65, 3.7], half: [0.42, 0.32, 6.4] },
   // The fleet's worn ochre in place of the file's yellow; the red warning bands stay red.
-  paint: { hue: [22, 70], v: 0.7, grey: 0.6 },
+  paint: { hue: [22, 70], v: 0.7, grey: 0.8 },
   crane: {
     name: 'TRUCK CRANE', model: 'TC-16',
     // Frame rails under the deck, swept up at the back; the deck with the outrigger boxes; and

@@ -69,7 +69,7 @@ export interface TruckGeometry {
    * one that rides with the body pin to the one that stays at the frame pin. */
   ram: { base: V3; end: V3; stages: readonly string[] };
   bed: BedSpec; // model coordinates (the rig makes it relative to the hinge)
-  paint: { hue: [number, number]; v: number; tint?: THREE.Color };
+  paint: { hue: [number, number]; v: number; tint?: THREE.Color; grey?: number };
   truck: {
     name: string; model: string;
     /** kg: frame and running gear, cab and engine, body. */
@@ -101,7 +101,7 @@ export const TRUCK_DT25: TruckGeometry = {
     halfW: 1.4, zTail: -4.6, zRamp: -3.98, zFront: 0.33,
     floorY: 2.33, lipY: 2.52, bottomY: 2.21, wallTop: 3.3, frontTop: 3.5, wall: 0.06,
   },
-  paint: { hue: [0, 30], v: 0.8 },
+  paint: { hue: [0, 30], v: 0.8, grey: 1.5 },
   truck: {
     name: 'DUMP TRUCK', model: 'DT-25',
     mass: { frame: 3800, front: 4300, body: 3600 },
@@ -132,7 +132,7 @@ export const TRUCK_HT30: TruckGeometry = {
     halfW: 1.55, zTail: -5.85, zRamp: -3.48, zFront: -0.45,
     floorY: 1.80, lipY: 2.30, bottomY: 1.68, wallTop: 3.48, frontTop: 3.95, wall: 0.06,
   },
-  paint: { hue: [0, 30], v: 0.86, tint: new THREE.Color(1.0, 0.93, 0.82) },
+  paint: { hue: [0, 30], v: 0.7, tint: new THREE.Color(1.0, 0.93, 0.82) },
   truck: {
     name: 'HAUL TRUCK', model: 'HT-30',
     mass: { frame: 4600, front: 5200, body: 4800 },
@@ -166,7 +166,7 @@ export async function loadTruckRig(url: string, G0: TruckGeometry = TRUCK_DT25):
     if (g.index) g = g.toNonIndexed();
     // The fleet's worn ochre finish (see paint.ts) in place of the file's orange, soil on the
     // wheels and underside. Done in the machine frame, before the part is moved to its pivot.
-    if (name !== 'glass') repaint(g, { paintHue: G0.paint.hue, paintV: G0.paint.v, tint: G0.paint.tint, groundY: G0.groundY - AXLE_Y, dirtHeight: 1.2 });
+    if (name !== 'glass') repaint(g, { paintHue: G0.paint.hue, paintV: G0.paint.v, tint: G0.paint.tint, greyScale: G0.paint.grey, groundY: G0.groundY - AXLE_Y, dirtHeight: 1.2 });
     g.translate(-origin.x, -origin.y, -origin.z);
     g.computeVertexNormals();
     return g;

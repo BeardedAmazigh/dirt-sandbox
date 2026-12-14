@@ -143,7 +143,7 @@ export async function loadWalkerRig(url: string): Promise<WalkerRig> {
     for (const a of Object.keys(g.attributes)) if (!['position', 'color'].includes(a)) g.deleteAttribute(a);
     const flat = g.index ? g.toNonIndexed() : g;
     flat.computeVertexNormals();
-    repaint(flat, { paintHue: [25, 65], paintV: 0.5, greyScale: 0.75, groundY: soleY, dirtHeight: 1.6 });
+    repaint(flat, { paintHue: [25, 65], paintV: 0.6, greyScale: 0.75, groundY: soleY, dirtHeight: 1.6 });
     flat.translate(-pivot.x, -pivot.y, -pivot.z);
     if (joint) {
       const pa = flat.attributes.position as THREE.BufferAttribute;

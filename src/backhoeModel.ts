@@ -134,7 +134,7 @@ export async function loadBackhoeRig(url: string): Promise<BackhoeRig> {
     g.applyMatrix4(m.matrixWorld);
     for (const a of Object.keys(g.attributes)) if (!['position', 'color'].includes(a)) g.deleteAttribute(a);
     if (g.index) g = g.toNonIndexed();
-    if (name !== 'glass') repaint(g, { paintHue: [22, 66], paintV: 0.53, greyScale: 0.8, groundY: 0, dirtHeight: 0.9 });
+    if (name !== 'glass') repaint(g, { paintHue: [22, 66], paintV: 0.63, greyScale: 0.8, groundY: 0, dirtHeight: 0.9 });
     g.translate(-origin.x, -OY - origin.y, -origin.z);
     const s = toCreasedNormals(g, CREASE);
     s.computeBoundingSphere();

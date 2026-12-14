@@ -20,6 +20,8 @@ export interface DozerSpec {
   model: string;
   /** Track contacts' rest length (m), and the model's z at the middle of the tracks. */
   ride: number; zMid: number;
+  /** Its paint (hues and their average value), moved onto the fleet's ochre; the tracks stay steel. */
+  paint: { hue: [number, number]; v: number };
   halfSpan: number; shoeW: number;
   /** Front idler and rear wheel (sprocket or idler): centre height, z and radius. */
   idler: { y: number; z: number; r: number };
@@ -42,6 +44,7 @@ export interface DozerSpec {
 export const DOZER_BZ24: DozerSpec = {
   name: 'BULLDOZER', model: 'BZ-24',
   ride: 0.6, zMid: 0,
+  paint: { hue: [8, 60], v: 0.27 },
   halfSpan: 1.12, shoeW: 0.6,
   idler: { y: 0.45, z: 1.6, r: 0.42 },
   sprocket: { y: 0.45, z: -1.66, r: 0.42 },
@@ -65,6 +68,7 @@ export const DOZER_BZ24: DozerSpec = {
 export const DOZER_CZ7: DozerSpec = {
   name: 'CRAWLER DOZER', model: 'CZ-7',
   ride: 0.45, zMid: -0.2,
+  paint: { hue: [18, 62], v: 0.45 },
   halfSpan: 0.755, shoeW: 0.42,
   idler: { y: 0.45, z: 1.12, r: 0.33 },
   sprocket: { y: 0.5, z: -1.55, r: 0.33 },
@@ -234,8 +238,14 @@ export async function loadDozerRig(url: string, spec: DozerSpec): Promise<DozerR
     g.translate(0, -spec.ride, -spec.zMid);
     if (g.index) g = g.toNonIndexed();
     const glass = name === 'glass';
-    // Its own paint, worn: no hue swapped, grime and soil towards the ground.
-    if (!glass) repaint(g, { paintHue: [400, 401], paintV: 0.9, greyScale: 0.9, groundY: -spec.ride, dirtHeight: name === 'moldboard' ? 1.6 : 0.9 });
+    // The fleet's worn ochre (paint.ts) on its panels; the track gear stays steel. Grime and soil towards the ground.
+    const steel = name === 'tracks';
+    if (!glass) {
+      repaint(g, {
+        paintHue: steel ? [400, 401] : spec.paint.hue, paintV: spec.paint.v, greyScale: 0.9,
+        groundY: -spec.ride, dirtHeight: name === 'moldboard' ? 1.6 : 0.9,
+      });
+    }
     g.translate(-origin.x, -origin.y, -origin.z);
     g.computeVertexNormals();
     const m = new THREE.Mesh(g, glass ? glassMat : paint);

@@ -561,7 +561,7 @@ export class Dashes {
       this.q.setFromAxisAngle(UP, Math.atan2(-vz, vx));
       this.m.compose(this.pos.set(x, f.y + 0.02, z), this.q, this.sc.set(L, 1, this.w[n]));
       this.mesh.setMatrixAt(n, this.m);
-      this.mesh.setColorAt(n, this.col.setScalar(fade * 0.8));
+      this.mesh.setColorAt(n, this.col.setScalar(fade * 0.26));
       n++;
     }
     this.n = n;
@@ -575,7 +575,7 @@ const MAXK = 4000;
 /** The breeze that drifts the slashes on still water (m/s). */
 const WIND_X = 0.12, WIND_Z = 0.05;
 /** Places tried for a new slash per water tile (8 m square) per second. */
-const SPAWN = 70;
+const SPAWN = 30;
 
 interface DrawTile { mesh: THREE.Mesh; pos: Float32Array; wa: Float32Array; foam: Float32Array }
 
@@ -588,7 +588,7 @@ export class WaterView {
   private calmAcc = 0;
   flecksAt(x: number, z: number) { this.flecks.add(x, z, true); }
   constructor(private scene: THREE.Scene, private sim: WaterSim, private splash: Splashes, private flecks: Dashes) {
-    const mat = new THREE.MeshStandardMaterial({ color: '#2f7f84', roughness: 0.3, metalness: 0, transparent: true, opacity: 1 });
+    const mat = new THREE.MeshStandardMaterial({ color: '#2a7480', roughness: 0.3, metalness: 0, transparent: true, opacity: 1 });
     mat.onBeforeCompile = (sh) => waterShader(sh,
       'attribute vec4 wa; attribute float foam; varying vec4 vWa; varying float vFoam;',
       'vWa = wa; vFoam = foam;',

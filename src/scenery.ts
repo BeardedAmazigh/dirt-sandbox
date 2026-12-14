@@ -13,51 +13,80 @@ import { waterShader, waterUniforms } from './watershade';
 
 export function createSky(scene: THREE.Scene) {
   const geo = new THREE.SphereGeometry(1400, 48, 24);
+  const uniforms = {
+    top: { value: new THREE.Color(SKY.top) },
+    horizon: { value: new THREE.Color(SKY.horizon) },
+    sunDir: { value: SKY.sunDir.clone() },
+    time: { value: 0 },
+  };
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
-    uniforms: {
-      top: { value: new THREE.Color('#3d78c9') },
-      horizon: { value: new THREE.Color('#d3e2ec') },
-      sunDir: { value: new THREE.Vector3(-55, 48, 38).normalize() },
-    },
+    uniforms,
     vertexShader: `varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDir; varying vec3 vP;
+    fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDir; uniform float time; varying vec3 vP;
       float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
       float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += vn(p) * a; p = p * 2.03 + 17.1; a *= 0.5; } return s; }
       void main(){
         vec3 d = normalize(vP);
-        float t = pow(clamp(d.y, 0.0, 1.0), 0.5);
-        vec3 col = mix(horizon, top, t);
+        float y = d.y, t = pow(clamp(y, 0.0, 1.0), 0.45);
         float sd = max(dot(d, sunDir), 0.0);
-        col += vec3(1.0, 0.9, 0.7) * (pow(sd, 8.0) * 0.18 + pow(sd, 90.0) * 0.5) + vec3(1.0, 0.97, 0.9) * smoothstep(0.9993, 0.9997, sd) * 2.0;
-        // Fair-weather cumulus on a flat layer: fluffy tops lit by the sun, greyer bases, thinning at the horizon.
-        if (d.y > 0.0) {
-          vec2 p = d.xz / (d.y + 0.08) * 1.6;
-          float n = fbm(p * 0.9 + vec2(3.0, 1.0));
-          float c = smoothstep(0.5, 0.7, n) * smoothstep(0.0, 0.18, d.y);
-          float shade = smoothstep(0.5, 0.85, fbm(p * 0.9 + vec2(3.0, 1.0) + sunDir.xz * 0.12));
-          vec3 cloud = mix(vec3(1.0, 0.99, 0.96), vec3(0.72, 0.76, 0.82), shade * 0.8);
-          cloud = mix(cloud, horizon, 1.0 - smoothstep(0.02, 0.25, d.y));
-          col = mix(col, cloud, c * 0.92);
+        const vec3 warm = vec3(1.0, 0.85, 0.64);
+        // A deep blue overhead fading to a pale haze at the horizon, warmer round the sun.
+        vec3 col = mix(horizon, top, t);
+        col = mix(col, col * 0.55 + warm * 0.5, pow(sd, 5.0) * 0.4 * (1.0 - t * 0.5));
+        col += warm * (pow(sd, 40.0) * 0.22 + pow(sd, 350.0) * 0.7);
+        col += vec3(1.0, 0.97, 0.9) * smoothstep(0.9993, 0.9996, sd) * 3.0;
+        if (y < 0.0) col = mix(horizon, horizon * 0.9, clamp(-y * 4.0, 0.0, 1.0));
+        if (y > 0.0) {
+          float fadeH = smoothstep(0.0, 0.2, y);
+          // Thin cirrus streaks high up, drifting.
+          vec2 pc = d.xz / (y + 0.06) * 0.45 + vec2(time * 0.006, time * 0.002);
+          float ci = smoothstep(0.56, 0.86, fbm(pc * vec2(0.5, 2.6) + 3.3)) * 0.3 * smoothstep(0.08, 0.35, y);
+          col = mix(col, vec3(1.0, 0.99, 0.97), ci);
+          // Fair-weather cumulus on a flat layer drifting with the wind: billowy (a warped field),
+          // bright where they face the sun, grey-blue on their shaded sides and bases, silver-edged
+          // round the sun, thinning into the haze at the horizon.
+          vec2 p = d.xz / (y + 0.1) * 1.3 + vec2(time * 0.01, time * 0.004);
+          vec2 w = vec2(fbm(p * 0.55 + 1.7), fbm(p * 0.55 + 9.2));
+          float n = fbm(p * 0.9 + w * 1.1);
+          float dens = smoothstep(0.52, 0.68, n);
+          if (dens > 0.0) {
+            float ns = fbm((p + sunDir.xz * 0.22) * 0.9 + w * 1.1);
+            float shade = clamp((ns - n) * 5.0 + 0.45, 0.0, 1.0);
+            float core = smoothstep(0.6, 0.85, n);
+            vec3 cloud = mix(vec3(1.0, 0.985, 0.95), vec3(0.6, 0.66, 0.76), clamp(shade * 0.7 + core * 0.25, 0.0, 1.0));
+            cloud += warm * pow(sd, 6.0) * (1.0 - core) * 0.5;
+            cloud = mix(horizon * 1.03, cloud, fadeH);
+            col = mix(col, cloud, dens * 0.96 * mix(0.6, 1.0, fadeH));
+          }
         }
         gl_FragColor = vec4(col, 1.0);
       }`,
   });
   const sky = new THREE.Mesh(geo, mat);
   sky.frustumCulled = false;
+  sky.onBeforeRender = () => { uniforms.time.value = performance.now() / 1000; };
   scene.add(sky);
-  scene.fog = new THREE.Fog(new THREE.Color('#c8d9e4'), 70, 950);
+  scene.fog = new THREE.Fog(new THREE.Color(SKY.fog), 80, 950);
   return sky;
 }
 
+/** The sky's colours, shared with the water that reflects it. */
+export const SKY = {
+  top: '#336bbd', horizon: '#cfdee8', fog: '#c9d9e3',
+  sunDir: new THREE.Vector3(-55, 48, 38).normalize(),
+};
+
 export function createLights(scene: THREE.Scene) {
-  const hemi = new THREE.HemisphereLight('#bcd8ff', '#5a6b3a', 1.1);
+  // Sky fill: blue from above, the meadow's green-brown bounced from below.
+  const hemi = new THREE.HemisphereLight('#b9d3f2', '#6a6744', 1.0);
   scene.add(hemi);
-  const sun = new THREE.DirectionalLight('#fff1d6', 3.2);
+  // A warm afternoon sun.
+  const sun = new THREE.DirectionalLight('#ffe7c2', 3.5);
   sun.position.set(-40, 70, 30);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);

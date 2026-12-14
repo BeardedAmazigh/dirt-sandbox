@@ -77,9 +77,14 @@ void main() {
   col = mix(col, col * 0.08, edge * 0.85);
 
   // --- Tone map + light grade ---
-  col = aces(col * 1.05);
+  col = aces(col * 1.08);
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(l), col, 0.97); // a touch less saturated: natural, not candy
+  // Afternoon grade: shadows lean cool (sky-lit), highlights warm (sun-lit), and a gentle S-curve
+  // for depth without crushing the darks.
+  col *= mix(vec3(0.95, 0.99, 1.05), vec3(1.035, 1.0, 0.95), smoothstep(0.15, 0.75, l));
+  col = clamp(col, 0.0, 1.0);
+  col = mix(col, col * col * (3.0 - 2.0 * col), 0.18);
   vec2 q = vUv - 0.5;
   col *= 1.0 - dot(q, q) * 0.35; // soft vignette
   gl_FragColor = vec4(toSRGB(clamp(col, 0.0, 1.0)), 1.0);
