@@ -8,8 +8,8 @@ import type { CraneRig, CranePose } from './craneModel';
 import type { ExcavatorInput } from './excavator';
 
 /**
- * Wheeled cranes: the truck crane on a six-wheeled chassis, ~21 t, rated 16 t on its outriggers,
- * and the mobile crane, a ~33 t lattice-boom crane on its own two-axle carrier, rated 25 t (their
+ * Wheeled cranes: the truck crane on a six-wheeled chassis, ~26 t, rated 16 t on its outriggers,
+ * and the mobile crane, a ~76 t lattice-boom crane on its own two-axle carrier, rated 60 t (their
  * measurements and ratings are in craneModel.ts).
  *
  * The chassis drives as the dump truck does (TruckChassis). On it the house slews about its
@@ -52,11 +52,11 @@ const OUTRIGGER = {
 };
 /**
  * Rating. The boom and winch: their own limit and load moment (with the crane's measurements:
- * 16 t and 50 t·m for the truck crane). Stability: no more than a share of the load that would
- * tip the crane over the edge of what it stands on, the margins rating rules ask for: 75% on
+ * 16 t and 70 t·m for the truck crane). Stability: no more than a share of the load that would
+ * tip the crane over the edge of what it stands on, the margins rating rules ask for: 85% on
  * outriggers, and less on tyres (they give, and the body rolls on its springs towards the load).
  */
-const RATING = { outriggers: 0.75, tyres: 0.6 };
+const RATING = { outriggers: 0.85, tyres: 0.6 };
 const GRAB_RADIUS = 0.55;
 
 interface Leg {
@@ -296,10 +296,19 @@ export class TruckCrane extends TruckChassis {
     });
     if (!best) return;
     const { body, p } = best as { body: RAPIER.RigidBody; d: number; p: THREE.Vector3 };
+    // Slung over its balance point, as riggers would: the sling goes on straight above the centre
+    // of mass (at the height the hook found it) when that is within reach of the hook, so the load
+    // hangs level instead of by a corner.
+    const com = body.worldCom();
+    const top = new THREE.Vector3(com.x, Math.max(p.y, com.y), com.z);
+    if (top.distanceTo(throat) < 1.6) p.copy(top);
+    // Both ends of the sling start where they are (no snap that would fling the load): on the
+    // hook, the point's place in the hook block's frame.
     const t = body.translation(), r = body.rotation();
-    const at = p.sub(new THREE.Vector3(t.x, t.y, t.z)).applyQuaternion(new THREE.Quaternion(r.x, r.y, r.z, r.w).invert());
-    this.sling = this.world.createImpulseJoint(
-      RAPIER.JointData.spherical({ x: 0, y: this.rig.hookThroat, z: 0 }, at), this.hook, body, true);
+    const at = p.clone().sub(new THREE.Vector3(t.x, t.y, t.z)).applyQuaternion(new THREE.Quaternion(r.x, r.y, r.z, r.w).invert());
+    const ht = this.hook.translation(), hr = this.hook.rotation();
+    const onHook = p.clone().sub(new THREE.Vector3(ht.x, ht.y, ht.z)).applyQuaternion(new THREE.Quaternion(hr.x, hr.y, hr.z, hr.w).invert());
+    this.sling = this.world.createImpulseJoint(RAPIER.JointData.spherical(onHook, at), this.hook, body, true);
     this.sling.setContactsEnabled(false);
     this.load_ = body;
     body.wakeUp();

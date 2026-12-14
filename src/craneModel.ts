@@ -115,7 +115,7 @@ export interface CraneGeometry {
   };
 }
 
-/** The truck crane on the six-wheeled truck chassis: ~21 t, rated 16 t. */
+/** The truck crane on the six-wheeled truck chassis: ~26 t, rated 16 t. */
 export const CRANE_TC16: CraneGeometry = {
   // The source is drawn a little larger than the dump truck from the same chassis: scaled so the
   // two stand on the same tyres.
@@ -156,20 +156,21 @@ export const CRANE_TC16: CraneGeometry = {
       { hull: box(0, 1.0, 0.45, 1.5, 0.22, 2.9), mass: 1600 },
       { hull: sides(1.4, [[0.0, 4.5], [0.0, 7.3], [0.4, 7.9], [2.5, 7.7], [2.5, 4.5]]), mass: 3600 },
     ],
-    house: 9000, boom: 1800, hookMass: 320,
+    // The house carries a 5 t counterweight slab at its back.
+    house: 14000, boom: 1800, hookMass: 320,
     // Heavier on its springs than the empty dump truck: ~6 cm static deflection.
-    tyre: { front: { k: 650000, c: 66000 }, rear: { k: 820000, c: 86000 } },
+    tyre: { front: { k: 750000, c: 76000 }, rear: { k: 1000000, c: 100000 } },
     drive: { maxSpeed: 11, maxReverse: 2.5, force: 125000, power: 125000, spool: 1.2, engineBrake: 2200, brake: 150000, lock: 50000, wheelMass: 450 },
     frameBottom: -0.2, plough: [-2.4, 6.4],
     luffMax: 72 * DEG, luffClear: 7 * DEG,
     hoistMax: 26,
-    rating: { max: 16, moment: 50 },
+    rating: { max: 16, moment: 70 },
   },
 };
 
 /**
  * The mobile crane: a lattice-boom crane on its own two-axle carrier with twin tyres all round,
- * driven from the cab on the house; ~33 t, rated 25 t. Its 22 m boom travels lowered forward
+ * driven from the cab on the house; ~76 t with its counterweight, rated 60 t. Its 22 m boom travels lowered forward
  * onto its rest, far out over the front of the carrier. (Source in metres, already turned to face
  * +z and put on the ground by tools/prep-crane2.mjs.)
  */
@@ -190,24 +191,26 @@ export const CRANE_MC25: CraneGeometry = {
     hook: [0, 17.84, 6.58],
   },
   hook: { top: 17.7, throat: 16.5 },
-  out: { x: 1.655, y: 0.75, z: { front: 2.12, rear: -1.95 }, stroke: 0.9, beamY: [0.9, 1.4], beamW: 0.3 },
+  out: { x: 1.655, y: 0.75, z: { front: 2.12, rear: -1.95 }, stroke: 1.25, beamY: [0.9, 1.4], beamW: 0.3 },
   houseBox: { centre: [0.07, 2.83, -1.41], half: [1.65, 1.42, 2.6] },
   boomBox: { centre: [0, 2.64, 12.0], half: [0.6, 0.4, 11.0] },
   paint: { hue: [22, 70], v: 0.7, grey: 0.6 },
   crane: {
-    name: 'MOBILE CRANE', model: 'MC-25',
+    name: 'MOBILE CRANE', model: 'MC-60',
     // The carrier: one deep frame between the wheels, its underside ~0.45 m off the ground.
     bodies: [
       { hull: sides(1.7, [[-0.25, -1.0], [-0.25, 6.2], [0.0, 6.9], [0.83, 6.9], [0.83, -1.0]]), mass: 10500 },
     ],
-    house: 17000, boom: 3200, hookMass: 450,
-    // ~33 t on eight tyres: ~6 cm static deflection.
-    tyre: { front: { k: 1.3e6, c: 110000 }, rear: { k: 1.4e6, c: 120000 } },
-    drive: { maxSpeed: 5.5, maxReverse: 2, force: 170000, power: 110000, spool: 1.3, engineBrake: 5000, brake: 230000, lock: 70000, wheelMass: 500, allWheel: true },
+    // The house carries 45 t of counterweight slabs behind the slewing ring: what lets it hang a
+    // dozer off the hook.
+    house: 62000, boom: 3200, hookMass: 650,
+    // ~76 t on eight tyres: ~6 cm static deflection.
+    tyre: { front: { k: 3.2e6, c: 260000 }, rear: { k: 3.4e6, c: 280000 } },
+    drive: { maxSpeed: 5.5, maxReverse: 2, force: 330000, power: 210000, spool: 1.3, engineBrake: 9000, brake: 450000, lock: 130000, wheelMass: 700, allWheel: true },
     frameBottom: -0.25, plough: [-0.9, 5.8],
     luffMax: 72 * DEG, luffClear: 2 * DEG,
     hoistMax: 24,
-    rating: { max: 25, moment: 100 },
+    rating: { max: 60, moment: 330 },
   },
 };
 

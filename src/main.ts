@@ -258,7 +258,9 @@ async function main() {
   }
   const machines: Machine[] = [excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker].filter((m): m is Machine => !!m);
   // The crane's hook takes hold of loose things, not of the other machines.
-  for (const c of [crane, crane2]) if (c) for (const m of machines) c.noLift.add(m.body.handle);
+  // The truck crane is for rocks, logs and yard kit; the mobile crane lifts machines too (its
+  // limiter says which: a car or a dozer, not the walking excavator).
+  if (crane) for (const m of machines) crane.noLift.add(m.body.handle);
   let active: Machine = excavator;
 
   const input = new Input(renderer.gl.domElement);
