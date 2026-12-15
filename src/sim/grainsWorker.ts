@@ -1,5 +1,6 @@
 import { Terrain, N } from '../terrain';
-import { GpuParams, GrainBackend, Snapshot, StepInput } from './grainLayout';
+import { GpuParams, GrainBackend, Snapshot, StepInput, OP, OP_ADD, REC } from './grainLayout';
+import { TileTracker } from './groundTiles';
 
 /**
  * Steps in the threads' queue at most: one being solved and the next waiting. More would not solve
@@ -51,8 +52,13 @@ export class WorkerGrains implements GrainBackend {
   private seq = 0;
   private snap: Snapshot | null = null;
   private newest = 0;
-  private heights: Float32Array;
+  /** The whole map's heights as the threads hold them (not kept when every thread holds tiles: ?core=rust). */
+  private heights: Float32Array | null = null;
   private readonly V = N + 1;
+  /** The ground window (stage 4.1): which tiles of the ground the Rust slabs hold. */
+  private tiles: TileTracker | null = null;
+  /** The newest grain positions back from the threads, for choosing the tiles. */
+  private lastX: Float32Array | null = null; private lastN = 0;
   dropped = 0;
   lost = false;
   /** Threads the last step was shared among (fewer grains, fewer threads). */
@@ -71,8 +77,14 @@ export class WorkerGrains implements GrainBackend {
       vMax: cfg.vMax, vFresh: cfg.vFresh, dvMax: cfg.dvMax, damp: cfg.damp, plate: cfg.plate, underFloor: cfg.underFloor, iters: cfg.iters,
       tN: N, tV: this.V, tCell: terrain.cellSize, tHalf: terrain.half,
     };
-    this.heights = new Float32Array(this.V * this.V);
-    for (let i = 0; i < this.heights.length; i++) this.heights[i] = terrain.height(i);
+    // ?core=rust: every thread holds tiles of the ground round the grains (no whole-map copies);
+    // ?core=check: the TypeScript kernel the whole map and the Rust one tiles, compared.
+    const tiled = this.coreAsked !== 'js';
+    if (this.coreAsked !== 'rust') {
+      this.heights = new Float32Array(this.V * this.V);
+      for (let i = 0; i < this.heights.length; i++) this.heights[i] = terrain.height(i);
+    }
+    if (tiled) this.tiles = new TileTracker(N, terrain.cellSize, terrain.half, (i) => terrain.height(i));
     terrain.takeGpuRect(); // the threads start from the ground as it is now
     for (let k = 0; k < threads; k++) {
       const w = new Worker(new URL('./grainWorker.ts', import.meta.url), { type: 'module', name: `grains-${k}` });
@@ -89,12 +101,12 @@ export class WorkerGrains implements GrainBackend {
       }
     }
     this.workers.forEach((w, k) => {
-      w.postMessage({ t: 'init', id: k, K: threads, prm, H: this.heights, ports: ports[k], core: this.coreAsked }, ports[k].map((p) => p[1]));
+      w.postMessage({ t: 'init', id: k, K: threads, prm, H: this.heights, tiled, ports: ports[k], core: this.coreAsked }, ports[k].map((p) => p[1]));
     });
   }
 
   /** Thread 0's timing of the last step (ms): all of it, cutting into slabs, solving its slab, waiting on halos. */
-  stats = { total: 0, split: 0, solve: 0, wait: 0, nb: 0, m: 0, g: 0, n: 0, sub: 0 };
+  stats = { total: 0, split: 0, solve: 0, wait: 0, nb: 0, m: 0, g: 0, n: 0, sub: 0, groundMisses: 0, tilesLoaded: 0 };
   private onMessage(m: { t: string; seq: number; n: number; x: Float32Array; v: Float32Array; threads?: number; message?: string; stats?: WorkerGrains['stats'] }) {
     if (m.t === 'error') { console.error('grain thread error:', m.message); this.lost = true; return; }
     const r = m as unknown as { t: string; id: number; mode: string; note: string; passes: number; diffs: number; first: string };
@@ -112,6 +124,7 @@ export class WorkerGrains implements GrainBackend {
       this.snap = { seq: m.seq, n: m.n, x: m.x, v: m.v };
       if (m.threads) this.threadsUsed = m.threads;
       if (m.stats) this.stats = m.stats;
+      this.lastX = m.x; this.lastN = m.n;
     }
     if (this.behind <= 0) { const w = this.waiters; this.waiters = []; for (const f of w) f(); }
   }
@@ -135,26 +148,46 @@ export class WorkerGrains implements GrainBackend {
     this.workers[0]?.postMessage({ t: 'shapes', F: data });
   }
 
-  /** Ground that changed since the last step: whole rows of the rectangle, to every thread. */
-  private groundRows() {
+  /**
+   * Ground for this step, to every thread: whole rows of the rectangle that changed (for threads
+   * holding the whole map), and/or the tiles round the grains and solids (stage 4.1): new ones,
+   * ones the ground changed in, and ones to drop.
+   */
+  private ground(o: StepInput) {
     const r = this.terrain.takeGpuRect();
-    if (!r) return [];
-    const V = this.V, T = this.terrain;
-    const z0 = Math.max(0, r[1]), z1 = Math.min(V - 1, r[3]);
-    const x0 = Math.max(0, r[0]), x1 = Math.min(V - 1, r[2]);
-    const h = this.heights;
-    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) { const i = z * V + x; h[i] = T.height(i); }
-    return [{ z0, rows: h.slice(z0 * V, (z1 + 1) * V) }];
+    const rows: { z0: number; rows: Float32Array }[] = [];
+    const V = this.V, T = this.terrain, h = this.heights;
+    if (r && h) {
+      const z0 = Math.max(0, r[1]), z1 = Math.min(V - 1, r[3]);
+      const x0 = Math.max(0, r[0]), x1 = Math.min(V - 1, r[2]);
+      for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) { const i = z * V + x; h[i] = T.height(i); }
+      rows.push({ z0, rows: h.slice(z0 * V, (z1 + 1) * V) });
+    }
+    const tr = this.tiles;
+    if (!tr) return { rows, tiles: null };
+    // Round the grains (as of the newest snapshot), the grains this step adds, and every bucket and bed.
+    if (this.lastX && this.lastX.length >= this.lastN * 4) tr.markGrains(this.lastX, Math.min(this.lastN, o.n));
+    const D = o.data;
+    for (let k = 0; k < o.nOps; k++) {
+      const q = o.opsOff + k * OP;
+      if (D[q] === OP_ADD) tr.mark(D[q + 4], D[q + 6]);
+    }
+    const recs = o.substeps * (o.nB + o.nBed);
+    for (let k = 0; k < recs; k++) { const q = o.bkOff + k * REC; tr.mark(D[q + 48], D[q + 50], D[q + 51]); }
+    return { rows, tiles: tr.update(r) };
   }
 
   step(o: StepInput): number {
     if (this.busy || this.lost) { this.dropped++; return -1; }
     const seq = ++this.seq;
+    const ground = this.ground(o);
     const D = o.data.slice(0, o.len);
+    const moved: Transferable[] = [D.buffer];
+    for (const t of ground.tiles?.tiles ?? []) moved.push(t.d.buffer);
     this.workers[0].postMessage({
       t: 'step', seq, n: o.n, h: o.h, sub: o.substeps, nB: o.nB, nBed: o.nBed, nOps: o.nOps,
-      bkOff: o.bkOff, bedOff: o.bedOff, bedHOff: o.bedHOff, opsOff: o.opsOff, D, ground: this.groundRows(),
-    }, [D.buffer]);
+      bkOff: o.bkOff, bedOff: o.bedOff, bedHOff: o.bedHOff, opsOff: o.opsOff, D, ground,
+    }, moved);
     this.behind++;
     return seq;
   }

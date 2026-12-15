@@ -3,7 +3,7 @@
 // some grains as ghosts) and compares every array bit for bit after every pass; then times each
 // on its own, from the same settled pile. Exits 1 if they differ. Run through run.sh.
 import { readFileSync } from 'node:fs';
-import { Slab, RustSlab, instantiateCore } from './kernels.mjs';
+import { Slab, RustSlab, instantiateCore, TileTracker } from './kernels.mjs';
 /* global process */
 const REC = 68, tN = 2048, tV = 2049, tCell = 0.25, tHalf = 256;
 const prm = { R: 0.08, cellS: 0.19, gy: -9.81, muS: 0.85, muK: 0.55, muG: 0.9, omega: 1, vMax: 6, vFresh: 2, dvMax: 0.5,
@@ -74,34 +74,54 @@ const n = Number(process.argv[2] ?? 3000), steps = Number(process.argv[3] ?? 300
 const core = await instantiateCore(readFileSync(process.argv[5]), false);
 const sub = 2, h = 1 / 60 / sub;
 
-// 1. Lock-step comparison.
-const A = new Slab(prm, H.slice()), B = new RustSlab(core, prm, H);
-A.F = F; B.F = F;
-seedGrains(A, n, gFrac); copyState(A, B);
+// 1. Lock-step comparison: A TypeScript, B Rust with the whole map, C Rust with tiles of the ground
+// (stage 4.1) chosen each step by the game's TileTracker round the grains and solids.
+const A = new Slab(prm, H.slice()), B = new RustSlab(core, prm, H), C = new RustSlab(core, prm, null);
+A.F = F; B.F = F; C.F = F;
+seedGrains(A, n, gFrac); copyState(A, B); copyState(A, C);
+const tracker = new TileTracker(tN, tCell, tHalf, (i) => H[i]);
+let maxTiles = 0;
+function feedTiles(rect) {
+  tracker.markGrains(A.X, A.m + A.g);
+  const u = tracker.update(rect);
+  for (const t of u.tiles) C.setTile(t.k, t.d);
+  for (const k of u.drop) C.dropTile(k);
+  if (u.coarse) C.setCoarse(u.coarse.vals, u.coarse.idx ?? undefined);
+  maxTiles = Math.max(maxTiles, C.tilesLoaded);
+}
+function dig(st) { // a pit under the pile, as a bucket would cut: the same heights in every copy
+  const x0 = 1018, x1 = 1030, z0 = 1012, z1 = 1022;
+  for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) { const v = H[z * tV + x] - 0.002 * st; H[z * tV + x] = v; A.H[z * tV + x] = v; B.H[z * tV + x] = v; }
+  return [x0, z0, x1, z1];
+}
 let bad = null, passes = 0, pairs = 0;
 const check = (what) => { passes++; const L = (A.m + A.g) * 4;
   bad ??= same(A.X, B.X, L, what + ' X') ?? same(A.P, B.P, L, what + ' P') ?? same(A.V, B.V, L, what + ' V');
+  bad ??= same(A.X, C.X, L, what + ' tiles X') ?? same(A.P, C.P, L, what + ' tiles P') ?? same(A.V, C.V, L, what + ' tiles V');
   if (bad) throw new Error(bad); };
 try {
   for (let st = 0; st < steps; st++) {
     const r = records(st, sub);
-    for (const S of [A, B]) { S.D = r.D; S.nB = r.nB; S.nBed = r.nBed; S.bkOff = r.bkOff; S.bedOff = r.bedOff; S.bedHOff = r.bedHOff; }
+    feedTiles(st >= steps / 2 && st % 10 === 0 ? dig(st) : null);
+    for (let b = 0; b < 2; b++) tracker.mark(r.D[b === 0 ? r.bkOff + 48 : r.bedOff + 48], r.D[b === 0 ? r.bkOff + 50 : r.bedOff + 50], r.D[(b === 0 ? r.bkOff : r.bedOff) + 51]);
+    for (const S of [A, B, C]) { S.D = r.D; S.nB = r.nB; S.nBed = r.nBed; S.bkOff = r.bkOff; S.bedOff = r.bedOff; S.bedHOff = r.bedHOff; }
     for (let s = 0; s < sub; s++) {
-      A.predict(h); B.predict(h); check(`step ${st} sub ${s} predict`);
-      A.buildHash(); B.buildHash();
-      A.gatherNeighbours(0.03); B.gatherNeighbours(0.03);
-      if (A.np !== B.np) throw new Error(`step ${st} pairs js ${A.np} rust ${B.np}`);
+      A.predict(h); B.predict(h); C.predict(h); check(`step ${st} sub ${s} predict`);
+      A.buildHash(); B.buildHash(); C.buildHash();
+      A.gatherNeighbours(0.03); B.gatherNeighbours(0.03); C.gatherNeighbours(0.03);
+      if (A.np !== B.np || A.np !== C.np) throw new Error(`step ${st} pairs js ${A.np} rust ${B.np} tiles ${C.np}`);
       pairs += A.np;
       for (let it = 0; it < prm.iters; it++) {
-        A.contacts(); B.contacts(); check(`step ${st} sub ${s} it ${it} contacts`);
-        A.boundary(s); B.boundary(s); check(`step ${st} sub ${s} it ${it} boundary`);
+        A.contacts(); B.contacts(); C.contacts(); check(`step ${st} sub ${s} it ${it} contacts`);
+        A.boundary(s); B.boundary(s); C.boundary(s); check(`step ${st} sub ${s} it ${it} boundary`);
       }
-      A.finish(h); B.finish(h); check(`step ${st} sub ${s} finish`);
+      A.finish(h); B.finish(h); C.finish(h); check(`step ${st} sub ${s} finish`);
     }
   }
 } catch (e) { bad = e.message; }
 // How far the pile got (so the test is not of grains at rest only).
 let lo = 1e9, hi = -1e9, inBed = 0, nan = 0; for (let i = 0; i < A.m; i++) { const y = A.X[i * 4 + 1]; if (Number.isNaN(y)) nan++; lo = Math.min(lo, y); hi = Math.max(hi, y); if (A.X[i * 4] > 2.5 && Math.abs(A.X[i * 4 + 2]) < 1.5 && y > 1.2) inBed++; }
+console.log(JSON.stringify({ tilesLoadedMax: maxTiles, tileMB: +(maxTiles * 65 * 65 * 4 / 1048576).toFixed(2), wholeMapMB: +(tV * tV * 4 / 1048576).toFixed(1), groundMisses: C.groundMisses }));
 console.log(JSON.stringify({ n, steps, passes, avgPairsPerGrain: +(pairs / (steps * sub) / A.m).toFixed(2), identical: !bad, firstDifference: bad, pileY: [+lo.toFixed(2), +hi.toFixed(2)], grainsOnBed: inBed, nan }));
 
 // 2. Timing, each alone, from the same start (a settled pile from step 1, the bucket keeps moving).
@@ -132,10 +152,13 @@ const runs = [];
 for (let rep = 0; rep < 3; rep++) {
   const J = new Slab(prm, H.slice()); J.F = F; copyState(start, J);
   const Rr = new RustSlab(core, prm, H); Rr.F = F; copyState(start, Rr);
-  runs.push(time(J, 'js'), time(Rr, 'rust'));
+  const Rt = new RustSlab(core, prm, null); Rt.F = F; copyState(start, Rt);
+  const tt = new TileTracker(tN, tCell, tHalf, (i) => H[i]); tt.mark(0, 0, 20);
+  const u = tt.update(null); for (const t of u.tiles) Rt.setTile(t.k, t.d); Rt.setCoarse(u.coarse.vals);
+  runs.push(time(J, 'js'), time(Rr, 'rust'), time(Rt, 'rust-tiles'));
 }
 const best = (l) => runs.filter((r) => r.label === l).sort((a, b) => a.msPerStep - b.msPerStep)[0];
-const j = best('js'), r = best('rust');
-console.log(JSON.stringify(j)); console.log(JSON.stringify(r));
-console.log(`speed-up ${(j.msPerStep / r.msPerStep).toFixed(2)}x`);
-if (bad) process.exit(1);
+const j = best('js'), r = best('rust'), rt = best('rust-tiles');
+console.log(JSON.stringify(j)); console.log(JSON.stringify(r)); console.log(JSON.stringify(rt));
+console.log(`speed-up ${(j.msPerStep / r.msPerStep).toFixed(2)}x (whole map), ${(j.msPerStep / rt.msPerStep).toFixed(2)}x (tiles)`);
+if (bad || C.groundMisses) process.exit(1);

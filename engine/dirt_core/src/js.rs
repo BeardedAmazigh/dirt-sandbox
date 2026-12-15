@@ -71,3 +71,39 @@ pub fn or1(v: f64) -> f64 {
         v
     }
 }
+
+/// `Math.hypot(...v)` as V8 computes it (Chrome, Edge, Electron): the values scaled by the largest,
+/// their squares summed with Kahan compensation, the square root scaled back. Other engines round
+/// differently in the last bit; the game's own reference is V8.
+pub fn hypot(v: &[f64]) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let mut max = 0.0f64;
+    let mut nan = false;
+    for &x in v {
+        if x.is_nan() {
+            nan = true;
+        } else if x.abs() > max {
+            max = x.abs();
+        }
+    }
+    if max == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    if nan {
+        return f64::NAN;
+    }
+    if max == 0.0 {
+        return 0.0;
+    }
+    let (mut sum, mut comp) = (0.0f64, 0.0f64);
+    for &x in v {
+        let n = if x.is_nan() { 0.0 } else { x.abs() } / max;
+        let summand = n * n - comp;
+        let pre = sum + summand;
+        comp = (pre - sum) - summand;
+        sum = pre;
+    }
+    sum.sqrt() * max
+}

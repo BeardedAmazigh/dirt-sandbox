@@ -3,6 +3,7 @@ import { Slab, SlabParams } from './grainSlab';
 import { OP, OP_ADD, OP_MOVE, OP_SETV, OP_SPILL, REC } from './grainLayout';
 import { RustSlab } from './rustSlab';
 import { loadCore } from './coreWasm';
+import type { TileUpdate } from './groundTiles';
 
 /**
  * One thread of the soil grains' CPU solver (see grainsWorker.ts for the game's side).
@@ -28,16 +29,23 @@ import { loadCore } from './coreWasm';
 /** Which slab kernel: the TypeScript one, the Rust core's, or both compared. */
 export type CoreMode = 'js' | 'rust' | 'check';
 
+/**
+ * The ground's changes for a step: whole rows of the map (for slabs holding the whole map) and/or
+ * tiles (for Rust slabs holding only the ground round the grains: stage 4.1, groundTiles.ts).
+ */
+interface GroundMsg { rows: { z0: number; rows: Float32Array }[]; tiles: TileUpdate | null }
+const hasGround = (g: GroundMsg) => g.rows.length > 0 || !!g.tiles && (g.tiles.tiles.length > 0 || g.tiles.drop.length > 0 || !!g.tiles.coarse);
+
 interface StepMsg {
   t: 'step'; seq: number; n: number; h: number; sub: number;
   nB: number; nBed: number; nOps: number; bkOff: number; bedOff: number; bedHOff: number; opsOff: number;
-  D: Float32Array; ground: { z0: number; rows: Float32Array }[];
+  D: Float32Array; ground: GroundMsg;
 }
 /** A slab's work for one step, from thread 0 to a thread (and to itself). */
 interface SlabMsg {
   t: 'slab'; seq: number; h: number; sub: number;
   nB: number; nBed: number; bkOff: number; bedOff: number; bedHOff: number;
-  D: Float32Array; ground: { z0: number; rows: Float32Array }[];
+  D: Float32Array; ground: GroundMsg;
   /** Own grains then ghosts: x, y, z, age, vx, vy, vz, 0 each. */
   m: number; g: number; state: Float32Array;
   /** Ghost blocks: from thread `from`, `count` grains, in the order that thread sends them. */
@@ -69,6 +77,8 @@ const ports: MessagePort[] = [];
 /** Halo messages that came before they were waited for, by "from:seq:tag". */
 const inbox = new Map<string, Float32Array>();
 const waiting = new Map<string, (d: Float32Array) => void>();
+/** Thread 0: each thread's ground misses and tiles loaded, as of its last slab. */
+const peerGround: { miss: number; tiles: number }[] = [];
 /** Thread 0: slab results awaited, by thread. */
 const results = new Map<number, (d: Float32Array) => void>();
 
@@ -85,8 +95,8 @@ function receive(key: string): Promise<Float32Array> {
 function onPeer(from: number, e: MessageEvent) {
   const m = e.data;
   if (m.t === 'halo') deliver(`${from}:${m.seq}:${m.tag}`, m.d);
-  else if (m.t === 'slab') queue.push(() => solveSlab(m as SlabMsg).then((out) => ports[0].postMessage({ t: 'res', seq: m.seq, d: out }, [out.buffer])));
-  else if (m.t === 'res') { const r = results.get(from); results.delete(from); r?.(m.d); }
+  else if (m.t === 'slab') queue.push(() => solveSlab(m as SlabMsg).then((out) => ports[0].postMessage({ t: 'res', seq: m.seq, d: out, miss: groundMisses(), tiles: tilesLoaded() }, [out.buffer])));
+  else if (m.t === 'res') { peerGround[from] = { miss: m.miss, tiles: m.tiles }; const r = results.get(from); results.delete(from); r?.(m.d); }
   else if (m.t === 'shapes') withSlab(() => setShapes(m.F));
   pump();
 }
@@ -108,12 +118,24 @@ async function pump() {
   running = false;
 }
 
-function applyGround(ground: { z0: number; rows: Float32Array }[]) {
-  for (const g of ground) {
-    slab!.H.set(g.rows, g.z0 * prm.tV);
-    shadow?.H.set(g.rows, g.z0 * prm.tV);
+function applyGround(ground: GroundMsg) {
+  for (const k of [slab, shadow]) {
+    if (!k) continue;
+    if (k instanceof RustSlab && k.tiled) {
+      const t = ground.tiles;
+      if (!t) continue;
+      for (const d of t.drop) k.dropTile(d);
+      for (const x of t.tiles) k.setTile(x.k, x.d);
+      if (t.coarse) k.setCoarse(t.coarse.vals, t.coarse.idx ?? undefined);
+    } else {
+      const H = k.H;
+      for (const g of ground.rows) H.set(g.rows, g.z0 * prm.tV);
+    }
   }
 }
+/** Ground reads on this thread that found no tile loaded (they used the coarse grid): should stay 0. */
+function groundMisses() { return slab instanceof RustSlab && slab.tiled ? slab.groundMisses : shadow?.tiled ? shadow.groundMisses : 0; }
+function tilesLoaded() { return slab instanceof RustSlab && slab.tiled ? slab.tilesLoaded : shadow?.tiled ? shadow.tilesLoaded : 0; }
 function setShapes(F: Float32Array) {
   slab!.F = F;
   if (shadow) shadow.F = F;
@@ -157,10 +179,13 @@ async function solveSlab(s: SlabMsg): Promise<Float32Array> {
   S.ensure(L);
   S.m = s.m; S.g = s.g;
   const st = s.state;
-  for (let i = 0; i < L; i++) {
-    const a = i * 8, o = i * 4;
-    S.X[o] = st[a]; S.X[o + 1] = st[a + 1]; S.X[o + 2] = st[a + 2]; S.X[o + 3] = st[a + 3];
-    S.V[o] = st[a + 4]; S.V[o + 1] = st[a + 5]; S.V[o + 2] = st[a + 6]; S.V[o + 3] = 0;
+  {
+    const X = S.X, V = S.V;
+    for (let i = 0; i < L; i++) {
+      const a = i * 8, o = i * 4;
+      X[o] = st[a]; X[o + 1] = st[a + 1]; X[o + 2] = st[a + 2]; X[o + 3] = st[a + 3];
+      V[o] = st[a + 4]; V[o + 1] = st[a + 5]; V[o + 2] = st[a + 6]; V[o + 3] = 0;
+    }
   }
   if (shadow) {
     const R = shadow;
@@ -182,11 +207,11 @@ async function solveSlab(s: SlabMsg): Promise<Float32Array> {
       if (!s.send.length && !s.recv.length) continue;
       const tag = sub * prm.iters + it;
       for (const snd of s.send) {
-        const d = new Float32Array(snd.idx.length * 6);
+        const d = new Float32Array(snd.idx.length * 6), X = S.X, P = S.P;
         for (let k = 0; k < snd.idx.length; k++) {
           const o = snd.idx[k] * 4, q = k * 6;
-          d[q] = S.X[o]; d[q + 1] = S.X[o + 1]; d[q + 2] = S.X[o + 2];
-          d[q + 3] = S.P[o]; d[q + 4] = S.P[o + 1]; d[q + 5] = S.P[o + 2];
+          d[q] = X[o]; d[q + 1] = X[o + 1]; d[q + 2] = X[o + 2];
+          d[q + 3] = P[o]; d[q + 4] = P[o + 1]; d[q + 5] = P[o + 2];
         }
         const msg = { t: 'halo', seq: s.seq, tag, d };
         if (snd.to === id) deliver(`${id}:${s.seq}:${tag}`, d); else ports[snd.to].postMessage(msg, [d.buffer]);
@@ -195,11 +220,11 @@ async function solveSlab(s: SlabMsg): Promise<Float32Array> {
       const got = await Promise.all(s.recv.map((r) => receive(`${r.from}:${s.seq}:${tag}`)));
       wait += performance.now() - tw;
       got.forEach((d, b) => {
-        const base = recvAt[b];
+        const base = recvAt[b], X = S.X, P = S.P;
         for (let k = 0; k < s.recv[b].count; k++) {
           const o = (base + k) * 4, q = k * 6;
-          S.X[o] = d[q]; S.X[o + 1] = d[q + 1]; S.X[o + 2] = d[q + 2];
-          S.P[o] = d[q + 3]; S.P[o + 1] = d[q + 4]; S.P[o + 2] = d[q + 5];
+          X[o] = d[q]; X[o + 1] = d[q + 1]; X[o + 2] = d[q + 2];
+          P[o] = d[q + 3]; P[o + 1] = d[q + 4]; P[o + 2] = d[q + 5];
         }
       });
       // The shadow takes the same ghosts.
@@ -212,11 +237,11 @@ async function solveSlab(s: SlabMsg): Promise<Float32Array> {
     ctx.postMessage({ t: 'check', id, ...check });
   }
   lastWait = wait; lastSolve = performance.now() - t0 - wait; lastNb = s.m ? S.np / s.m : 0;
-  const out = new Float32Array(s.m * 8);
+  const out = new Float32Array(s.m * 8), X = S.X, V = S.V;
   for (let i = 0; i < s.m; i++) {
     const a = i * 8, o = i * 4;
-    out[a] = S.X[o]; out[a + 1] = S.X[o + 1]; out[a + 2] = S.X[o + 2]; out[a + 3] = S.X[o + 3];
-    out[a + 4] = S.V[o]; out[a + 5] = S.V[o + 1]; out[a + 6] = S.V[o + 2];
+    out[a] = X[o]; out[a + 1] = X[o + 1]; out[a + 2] = X[o + 2]; out[a + 3] = X[o + 3];
+    out[a + 4] = V[o]; out[a + 5] = V[o + 1]; out[a + 6] = V[o + 2];
   }
   return out;
 }
@@ -286,7 +311,7 @@ async function coordinate(m: StepMsg) {
   const n = m.n;
   if (n === 0) {
     applyGround(m.ground);
-    for (let k = 1; k < K; k++) ports[k].postMessage({ t: 'slab-ground', ground: m.ground });
+    if (hasGround(m.ground)) for (let k = 1; k < K; k++) ports[k].postMessage({ t: 'slab-ground', ground: m.ground });
     ctx.postMessage({ t: 'snap', seq: m.seq, n: 0, x: new Float32Array(0), v: new Float32Array(0) });
     return;
   }
@@ -386,7 +411,7 @@ async function coordinate(m: StepMsg) {
     });
   }
   // Threads not used this step still take the ground's changes.
-  for (let k = T; k < K; k++) if (m.ground.length) ports[k].postMessage({ t: 'slab-ground', ground: m.ground });
+  for (let k = T; k < K; k++) if (hasGround(m.ground)) ports[k].postMessage({ t: 'slab-ground', ground: m.ground });
   const pending: Promise<Float32Array>[] = [];
   for (let k = 1; k < T; k++) {
     pending.push(new Promise((r) => results.set(k, r)));
@@ -404,7 +429,8 @@ async function coordinate(m: StepMsg) {
     }
   });
   const x = MX.slice(0, n * 4), v = MV.slice(0, n * 4);
-  const stats = { total: performance.now() - tStart, split: tSplit, solve: lastSolve, wait: lastWait, nb: lastNb, m: msgs[0].m, g: msgs[0].g, margin, reachTop, solid: sTr, sub: m.sub, n, core: coreMode };
+  const stats = { total: performance.now() - tStart, split: tSplit, solve: lastSolve, wait: lastWait, nb: lastNb, m: msgs[0].m, g: msgs[0].g, margin, reachTop, solid: sTr, sub: m.sub, n, core: coreMode,
+    groundMisses: groundMisses() + peerGround.reduce((a, p) => a + (p?.miss ?? 0), 0), tilesLoaded: tilesLoaded() };
   ctx.postMessage({ t: 'snap', seq: m.seq, n, x, v, threads: T, stats }, [x.buffer, v.buffer]);
 }
 
@@ -413,22 +439,27 @@ ctx.onmessage = (e: MessageEvent) => {
   if (m.t === 'init') {
     id = m.id; K = m.K; prm = m.prm;
     const want: CoreMode = m.core === 'rust' || m.core === 'check' ? m.core : 'js';
-    const H: Float32Array = m.H;
+    // The whole map's heights (null when the Rust slab is to hold tiles of the ground only), and
+    // whether the Rust slab holds tiles (stage 4.1).
+    const H: Float32Array | null = m.H;
+    const tiled = !!m.tiled;
     // First in the queue: everything after it finds the slab ready.
     queue.push(async () => {
       if (want !== 'js') {
         try {
           const core = await loadCore();
-          if (want === 'rust') slab = new RustSlab(core, prm, H);
-          else { slab = new Slab(prm, H); shadow = new RustSlab(core, prm, H); }
+          if (want === 'rust') slab = new RustSlab(core, prm, tiled ? null : H);
+          else { slab = new Slab(prm, H!); shadow = new RustSlab(core, prm, tiled ? null : H); }
           coreMode = want;
         } catch (err) {
-          // No WebAssembly here (or it failed to start): the TypeScript kernel, which computes the same.
+          // No WebAssembly here (or it failed to start): the TypeScript kernel, which computes the same,
+          // if this thread was given the whole map; if not, the game solves the grains itself.
           coreNote = String(err);
           console.warn('grain thread', id, 'Rust core unavailable, using the TypeScript kernel:', err);
+          if (!H) throw new Error(`grain thread ${id}: the Rust core did not start and there are no heights for the TypeScript kernel (${coreNote})`);
         }
       }
-      slab ??= new Slab(prm, H);
+      slab ??= new Slab(prm, H!);
       ctx.postMessage({ t: 'core', id, mode: coreMode, note: coreNote });
     });
     pump();

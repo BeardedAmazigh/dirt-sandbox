@@ -9,6 +9,7 @@
 //! and Rust differ (Math.min/max/sign with NaN or -0, `| 0`, out-of-range typed-array reads) the
 //! helpers in `js.rs` give JavaScript's answer.
 
+use crate::ground::Ground;
 use crate::js;
 
 /// Floats per bucket or bed record in the step data (src/sim/grainLayout.ts REC).
@@ -86,7 +87,9 @@ pub struct Slab {
     /// Bucket shapes, this step's records, ground heights.
     pub f: Vec<f32>,
     pub d: Vec<f32>,
+    /// The whole map's heights (vertices a side squared), or empty: then `ground`'s tiles.
     pub h: Vec<f32>,
+    pub ground: Ground,
     pub n_b: usize,
     pub n_bed: usize,
     pub bk_off: usize,
@@ -129,6 +132,7 @@ impl Slab {
             f: vec![0.0; 16],
             d: vec![0.0; 16],
             h: Vec::new(),
+            ground: Ground::new(prm.t_n as usize),
             n_b: 0,
             n_bed: 0,
             bk_off: 0,
@@ -483,6 +487,18 @@ impl Slab {
         let fz = gz - iz;
         let i = iz * t_v as f64 + ix;
         let tv = t_v as f64;
+        // Tiles round the grains (stage 4.1): the same vertices, from the tile that holds the cell.
+        if h.is_empty() && !gx.is_nan() && !gz.is_nan() {
+            return match self.ground.quad(ix as usize, iz as usize) {
+                Some([a, b, c, d]) => {
+                    (a as f64 * (1.0 - fx) + b as f64 * fx) * (1.0 - fz) + (c as f64 * (1.0 - fx) + d as f64 * fx) * fz
+                }
+                None => {
+                    self.ground.misses.set(self.ground.misses.get() + 1);
+                    self.ground.coarse_at(gx, gz)
+                }
+            };
+        }
         // Clamped to the grid, (ix, iz) and (ix + 1, iz + 1) are vertices: read them directly.
         if !gx.is_nan() && !gz.is_nan() && t_v as f64 == t_n + 1.0 && h.len() >= t_v * t_v {
             let i = i as usize;
