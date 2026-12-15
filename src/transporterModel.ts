@@ -42,6 +42,12 @@ export interface TransporterSpec {
  * ground at about 18°, which machines drive up.
  */
 const RAMP_STRETCH = 1.5;
+/**
+ * The model's ramps are 0.84 m boards at 0.72–1.56 m either side: narrow-tracked machines (the crawler
+ * dozer) ride them on their tracks' outer edges and roll off. Widened inwards to 0.32 m, every
+ * machine's wheels or tracks bear on them squarely.
+ */
+const RAMP_OUTER = 1.56, RAMP_INNER = 0.32, RAMP_WIDEN = (RAMP_OUTER - RAMP_INNER) / 0.84;
 
 export const TRANSPORTER_TL60: TransporterSpec = {
   name: 'TRANSPORTER', model: 'TL-60',
@@ -51,7 +57,7 @@ export const TRANSPORTER_TL60: TransporterSpec = {
   trailer: { frame: 11500, axles: 3600 },
   hitch: [0, 0.74, -1.85],
   deck: { y: 1.176, zFront: -3.30, zBack: -13.30, halfW: 1.5 },
-  ramp: { y: 0.92, z: -13.59, length: 2.15 * RAMP_STRETCH, thick: 0.17, x: 1.14, halfW: 0.42 },
+  ramp: { y: 0.92, z: -13.59, length: 2.15 * RAMP_STRETCH, thick: 0.17, x: (RAMP_OUTER + RAMP_INNER) / 2, halfW: (RAMP_OUTER - RAMP_INNER) / 2 },
   rating: 60,
 };
 
@@ -168,6 +174,10 @@ export async function loadTransporterRig(url: string, spec = TRANSPORTER_TL60): 
     // Stretched along their length from the model's (see RAMP_STRETCH).
     const m = mesh(geo(n, g.position));
     m.scale.y = RAMP_STRETCH;
+    // and widened inwards (see RAMP_WIDEN), their outer edge kept.
+    const side = n === 'rampL' ? 1 : -1;
+    m.scale.x = RAMP_WIDEN;
+    m.position.x = side * RAMP_OUTER * (1 - RAMP_WIDEN);
     g.add(m);
     trailer.add(g);
     return g;
