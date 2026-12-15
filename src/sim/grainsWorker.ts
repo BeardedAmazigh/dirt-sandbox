@@ -106,7 +106,7 @@ export class WorkerGrains implements GrainBackend {
   }
 
   /** Thread 0's timing of the last step (ms): all of it, cutting into slabs, solving its slab, waiting on halos. */
-  stats = { total: 0, split: 0, solve: 0, wait: 0, nb: 0, m: 0, g: 0, n: 0, sub: 0, groundMisses: 0, tilesLoaded: 0 };
+  stats = { total: 0, split: 0, gather: 0, solve: 0, wait: 0, nb: 0, m: 0, g: 0, n: 0, sub: 0, groundMisses: 0, tilesLoaded: 0 };
   private onMessage(m: { t: string; seq: number; n: number; x: Float32Array; v: Float32Array; threads?: number; message?: string; stats?: WorkerGrains['stats'] }) {
     if (m.t === 'error') { console.error('grain thread error:', m.message); this.lost = true; return; }
     const r = m as unknown as { t: string; id: number; mode: string; note: string; passes: number; diffs: number; first: string };

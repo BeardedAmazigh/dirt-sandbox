@@ -271,3 +271,9 @@ pub unsafe extern "C" fn coord_figure(c: *mut Coordinator, which: u32) -> f64 {
         _ => (*c).solid,
     }
 }
+
+/// `Math.hypot` of the first n of (a, b, c), as the core computes it (for the equivalence check).
+#[no_mangle]
+pub extern "C" fn js_hypot(a: f64, b: f64, c: f64, n: u32) -> f64 {
+    dirt_core::js::hypot(&[a, b, c][..n.min(3) as usize])
+}

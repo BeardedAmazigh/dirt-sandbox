@@ -1,4 +1,5 @@
 import type { SlabParams } from './grainSlab';
+import type { Coordinator, CoordParams, Plan, PlanStep, SlabPlan } from './coordPlan';
 
 /**
  * The soil grains' slab solver from the Rust simulation core (engine/dirt_core, built to
@@ -41,6 +42,16 @@ interface CoreExports {
   slab_coarse_len(s: number): number;
   slab_ground_misses(s: number): number;
   slab_tiles_loaded(s: number): number;
+  coord_new(R: number, vMax: number, dvMax: number): number;
+  coord_d_buf(c: number, len: number): number;
+  coord_plan(c: number, n: number, h: number, sub: number, nB: number, nBed: number, bkOff: number, nOps: number, opsOff: number, threads: number): number;
+  coord_plan_ptr(c: number): number; coord_plan_len(c: number): number;
+  coord_state_ptr(c: number): number; coord_state_at(c: number, k: number): number;
+  coord_res_buf(c: number, len: number): number;
+  coord_take(c: number, k: number): void;
+  coord_mx(c: number): number; coord_mv(c: number): number;
+  coord_figure(c: number, which: number): number;
+  js_hypot(a: number, b: number, c: number, n: number): number;
 }
 
 export interface Core { exports: CoreExports; simd: boolean }
@@ -151,4 +162,65 @@ export class RustSlab {
   contacts() { this.e.slab_contacts(this.s); }
   boundary(sub: number) { this.e.slab_boundary(this.s, sub); }
   finish(h: number) { this.e.slab_finish(this.s, h); }
+}
+
+/**
+ * The soil threads' coordinator from the Rust core (engine/dirt_core/src/coord.rs, stage 4.2):
+ * the same plan as JsCoordinator (coordPlan.ts), bit for bit. Each step the step data goes into
+ * the module once; the plan comes back as integers and each slab's grains as one block.
+ */
+export class RustCoordinator implements Coordinator {
+  private e: CoreExports;
+  private c: number;
+  constructor(core: Core, prm: CoordParams) {
+    this.e = core.exports;
+    this.c = this.e.coord_new(prm.R, prm.vMax, prm.dvMax);
+  }
+
+  plan(s: PlanStep, threads: number): Plan | null {
+    const e = this.e, c = this.c;
+    const p = e.coord_d_buf(c, s.D.length);
+    new Float32Array(e.memory.buffer, p, s.D.length).set(s.D);
+    const T = e.coord_plan(c, s.n, s.h, s.sub, s.nB, s.nBed, s.bkOff, s.nOps, s.opsOff, threads);
+    if (T === 0) return null;
+    const b = e.memory.buffer;
+    const P = new Int32Array(b, e.coord_plan_ptr(c), e.coord_plan_len(c));
+    const S = new Float32Array(b, e.coord_state_ptr(c));
+    const slabs: SlabPlan[] = [];
+    let q = 1;
+    for (let k = 0; k < T; k++) {
+      const m = P[q++], g = P[q++];
+      const recv: SlabPlan['recv'] = [];
+      for (let r = P[q++]; r > 0; r--) { recv.push({ from: P[q], count: P[q + 1] }); q += 2; }
+      const send: SlabPlan['send'] = [];
+      for (let r = P[q++]; r > 0; r--) {
+        const to = P[q], cnt = P[q + 1];
+        send.push({ to, idx: P.slice(q + 2, q + 2 + cnt) });
+        q += 2 + cnt;
+      }
+      const at = e.coord_state_at(c, k);
+      slabs.push({ m, g, state: S.slice(at, at + (m + g) * 8), recv, send });
+    }
+    return { T, slabs, margin: e.coord_figure(c, 0), reachTop: e.coord_figure(c, 1), solid: e.coord_figure(c, 2) };
+  }
+
+  take(k: number, d: Float32Array) {
+    const p = this.e.coord_res_buf(this.c, d.length);
+    new Float32Array(this.e.memory.buffer, p, d.length).set(d);
+    this.e.coord_take(this.c, k);
+  }
+
+  snapshot(n: number) {
+    const b = this.e.memory.buffer;
+    return {
+      x: new Float32Array(b, this.e.coord_mx(this.c), n * 4).slice(),
+      v: new Float32Array(b, this.e.coord_mv(this.c), n * 4).slice(),
+    };
+  }
+
+  /** The master copy as it stands (for ?core=check). */
+  master(n: number) {
+    const b = this.e.memory.buffer;
+    return { x: new Float32Array(b, this.e.coord_mx(this.c), n * 4), v: new Float32Array(b, this.e.coord_mv(this.c), n * 4) };
+  }
 }

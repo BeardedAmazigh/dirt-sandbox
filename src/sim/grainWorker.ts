@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 import { Slab, SlabParams } from './grainSlab';
-import { OP, OP_ADD, OP_MOVE, OP_SETV, OP_SPILL, REC } from './grainLayout';
-import { RustSlab } from './rustSlab';
+import { RustCoordinator, RustSlab } from './rustSlab';
+import { JsCoordinator, type Coordinator, type Plan } from './coordPlan';
 import { loadCore } from './coreWasm';
 import type { TileUpdate } from './groundTiles';
 
@@ -248,168 +248,56 @@ async function solveSlab(s: SlabMsg): Promise<Float32Array> {
 
 // ---------------------------------------------------------------- thread 0: the coordinator
 
-/** Every grain: x, y, z, age | vx, vy, vz, 0. */
-let MX = new Float32Array(0), MV = new Float32Array(0);
-/** Fewest grains worth a thread of their own (fewer, and the messages cost more than they save). */
-const MIN_PER_THREAD = 400;
-const BINS = 2048;
-const hist = new Int32Array(BINS);
-const cum = new Int32Array(BINS + 1);
-/** A ghost's work, and a thread's syncing, against a solved grain's (for choosing how many threads). */
-const GHOST_COST = 0.3, SYNC_COST = 120;
-const binSlab = new Int32Array(BINS);
-/** Each grain's reach this step (m): how far it can move. */
-let reach = new Float32Array(0);
-function ensureReach(n: number) { if (reach.length < n) reach = new Float32Array(Math.max(n, reach.length * 2, 1024)); }
-
-function ensureMaster(n: number) {
-  if (MX.length >= n * 4) return;
-  const cap = Math.max(n, MX.length / 2, 1024) * 4;
-  const x = new Float32Array(cap), v = new Float32Array(cap);
-  x.set(MX); v.set(MV); MX = x; MV = v;
+/**
+ * Thread 0 keeps every grain and plans each step's slabs (coordPlan.ts): in TypeScript, or with
+ * ?core=rust in the Rust core (stage 4.2), which plans the same slabs bit for bit. ?core=check runs
+ * both and compares their plans and their copies of every grain.
+ */
+let C: Coordinator | null = null;
+let coordShadow: RustCoordinator | null = null;
+const sameBits = (a: Float32Array, b: Float32Array) => {
+  if (a.length !== b.length) return false;
+  const u = new Uint32Array(a.buffer, a.byteOffset, a.length), v = new Uint32Array(b.buffer, b.byteOffset, b.length);
+  for (let k = 0; k < u.length; k++) if (u[k] !== v[k] && !(Number.isNaN(a[k]) && Number.isNaN(b[k]))) return false;
+  return true;
+};
+function coordDiff(what: string) {
+  check.diffs++;
+  if (!check.first) check.first = `coordinator ${what}`;
 }
-
-function applyEdits(D: Float32Array, off: number, nOps: number) {
-  for (let k = 0; k < nOps; k++) {
-    const o = off + k * OP;
-    const t = D[o], i = D[o + 1] * 4, j = D[o + 2] * 4;
-    ensureMaster(Math.max(D[o + 1], D[o + 2]) + 1);
-    if (t === OP_ADD) {
-      MX[i] = D[o + 4]; MX[i + 1] = D[o + 5]; MX[i + 2] = D[o + 6]; MX[i + 3] = 0;
-      MV[i] = D[o + 8]; MV[i + 1] = D[o + 9]; MV[i + 2] = D[o + 10]; MV[i + 3] = 0;
-    } else if (t === OP_MOVE) {
-      for (let c = 0; c < 4; c++) { MX[i + c] = MX[j + c]; MV[i + c] = MV[j + c]; }
-    } else if (t === OP_SETV) {
-      MV[i] = D[o + 8]; MV[i + 1] = D[o + 9]; MV[i + 2] = D[o + 10];
-    } else if (t === OP_SPILL) {
-      const lim = D[o + 8], h = Math.hypot(MV[i], MV[i + 2]);
-      if (h > lim) { MV[i] *= lim / h; MV[i + 2] *= lim / h; }
-      if (MV[i + 1] > 0) MV[i + 1] = 0;
-    }
+/** ?core=check: are the two coordinators' plans the same? */
+function comparePlans(a: Plan | null, b: Plan | null, seq: number) {
+  check.passes++;
+  if (!a || !b) { if (a !== b) coordDiff(`step ${seq}: one plan is empty`); return; }
+  if (a.T !== b.T) return coordDiff(`step ${seq}: ${a.T} vs ${b.T} slabs`);
+  for (const f of ['margin', 'reachTop', 'solid'] as const) if (!Object.is(a[f], b[f])) return coordDiff(`step ${seq}: ${f} ${a[f]} vs ${b[f]}`);
+  for (let k = 0; k < a.T; k++) {
+    const x = a.slabs[k], y = b.slabs[k];
+    if (x.m !== y.m || x.g !== y.g) return coordDiff(`step ${seq} slab ${k}: ${x.m}+${x.g} vs ${y.m}+${y.g} grains`);
+    if (JSON.stringify(x.recv) !== JSON.stringify(y.recv)) return coordDiff(`step ${seq} slab ${k}: ghost blocks differ`);
+    if (x.send.length !== y.send.length || x.send.some((s, j) => s.to !== y.send[j].to || s.idx.length !== y.send[j].idx.length || s.idx.some((v, q) => v !== y.send[j].idx[q]))) return coordDiff(`step ${seq} slab ${k}: sends differ`);
+    if (!sameBits(x.state, y.state)) return coordDiff(`step ${seq} slab ${k}: grains differ`);
   }
-}
-
-/** How far the fastest point of any bucket or bed moves in the step (m): its centre, plus its turn times its reach. */
-function solidTravel(m: StepMsg) {
-  const D = m.D, recs = m.sub * (m.nB + m.nBed);
-  let most = 0;
-  for (let r = 0; r < recs; r++) {
-    const o = m.bkOff + r * REC; // bucket and bed records lie one after the other
-    let mv = Math.hypot(D[o + 12] - D[o + 28], D[o + 13] - D[o + 29], D[o + 14] - D[o + 30]);
-    let turn = 0;
-    for (let c = 0; c < 3; c++) turn = Math.max(turn, Math.hypot(D[o + c * 4] - D[o + 16 + c * 4], D[o + c * 4 + 1] - D[o + 17 + c * 4], D[o + c * 4 + 2] - D[o + 18 + c * 4]));
-    mv += turn * D[o + 51];
-    if (mv > most) most = mv;
-  }
-  return most * m.sub;
 }
 
 async function coordinate(m: StepMsg) {
   const tStart = performance.now();
-  ensureMaster(m.n);
-  applyEdits(m.D, m.opsOff, m.nOps);
+  const step = { n: m.n, h: m.h, sub: m.sub, nB: m.nB, nBed: m.nBed, bkOff: m.bkOff, nOps: m.nOps, opsOff: m.opsOff, D: m.D };
+  const plan = C!.plan(step, K);
+  if (coordShadow) comparePlans(plan, coordShadow.plan(step, K), m.seq);
   const n = m.n;
-  if (n === 0) {
+  if (!plan) {
     applyGround(m.ground);
     if (hasGround(m.ground)) for (let k = 1; k < K; k++) ports[k].postMessage({ t: 'slab-ground', ground: m.ground });
     ctx.postMessage({ t: 'snap', seq: m.seq, n: 0, x: new Float32Array(0), v: new Float32Array(0) });
     return;
   }
-  // Slabs along the axis the grains spread most on, cut where each holds n / T of them.
-  // Grains touch from 2R apart (pairs are gathered PAIR_MARGIN further), and in the step each moves
-  // at most its speed plus what it can gain per substep. A bucket pushing a grain moves it with the
-  // steel, faster than its (capped) velocity: so each grain may also move as far as the fastest point
-  // of a solid does in the step. Two grains on either side of a cut can meet if they are closer than
-  // the base distance plus both their reaches: so a grain is a ghost of the next slab if it is within
-  // its own reach plus the fastest grain's of the cut (one grain flying past does not widen every halo).
-  const T_step = m.h * m.sub, gain = prm.dvMax * m.sub, sTr = solidTravel(m);
-  ensureReach(n);
-  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, reachTop = 0, reachSum = 0;
-  for (let i = 0; i < n; i++) {
-    const x = MX[i * 4], z = MX[i * 4 + 2];
-    if (x < x0) x0 = x; if (x > x1) x1 = x; if (z < z0) z0 = z; if (z > z1) z1 = z;
-    const r = Math.min(prm.vMax, Math.hypot(MV[i * 4], MV[i * 4 + 1], MV[i * 4 + 2]) + gain) * T_step + sTr;
-    reach[i] = r; reachSum += r;
-    if (r > reachTop) reachTop = r;
-  }
-  const base = 2 * prm.R + PAIR_MARGIN + 0.01 + reachTop;
-  // For choosing the cuts, a typical grain's halo.
-  const margin = base + reachSum / n;
-  const ax = x1 - x0 >= z1 - z0 ? 0 : 2;
-  const lo = ax === 0 ? x0 : z0, span = Math.max(1e-3, (ax === 0 ? x1 - x0 : z1 - z0));
-  const bw = span / (BINS - 1);
-  hist.fill(0);
-  for (let i = 0; i < n; i++) hist[Math.min(BINS - 1, ((MX[i * 4 + ax] - lo) / bw) | 0)]++;
-  cum[0] = 0;
-  for (let b = 0; b < BINS; b++) cum[b + 1] = cum[b] + hist[b];
-  const binAt = (c: number) => Math.max(0, Math.min(BINS, Math.floor((c - lo) / bw)));
-  // Slab k covers bins [cut[k], cut[k + 1]).
-  const cutsFor = (T: number) => {
-    const cut = new Int32Array(T + 1);
-    let k = 1;
-    for (let b = 0; b < BINS && k < T; b++) while (k < T && cum[b + 1] >= (n * k) / T) cut[k++] = b + 1;
-    while (k < T) cut[k++] = BINS;
-    cut[T] = BINS;
-    return cut;
-  };
-  // As many threads as finish soonest: each thread's work is its own grains plus a little per
-  // ghost (copied, predicted and exchanged, but not solved), and every thread adds a sync.
-  let T = 1, cut = cutsFor(1), best = n;
-  for (let t = 2; t <= Math.min(K, Math.max(1, Math.floor(n / MIN_PER_THREAD))); t++) {
-    const c = cutsFor(t);
-    let worst = 0;
-    for (let k = 0; k < t; k++) {
-      const a = c[k], b = c[k + 1];
-      const own = cum[b] - cum[a];
-      const ghosts = (cum[a] - cum[binAt(lo + a * bw - margin)]) + (cum[Math.min(BINS, binAt(lo + b * bw + margin) + 1)] - cum[b]);
-      worst = Math.max(worst, own + GHOST_COST * ghosts);
-    }
-    const cost = worst + SYNC_COST * t;
-    if (cost < best) { best = cost; T = t; cut = c; }
-  }
-  for (let k2 = 0; k2 < T; k2++) for (let b = cut[k2]; b < cut[k2 + 1]; b++) binSlab[b] = k2;
-  const slabLo = (k: number) => lo + cut[k] * bw, slabHi = (k: number) => lo + cut[k + 1] * bw;
-  const owner = new Int32Array(n), local = new Int32Array(n);
-  const own: number[][] = Array.from({ length: T }, () => []);
-  for (let i = 0; i < n; i++) {
-    const k = binSlab[Math.min(BINS - 1, ((MX[i * 4 + ax] - lo) / bw) | 0)];
-    owner[i] = k; local[i] = own[k].length; own[k].push(i);
-  }
-  // ghosts[k][src]: grains of slab src that slab k needs.
-  const ghosts: number[][][] = Array.from({ length: T }, () => Array.from({ length: T }, () => []));
-  if (T > 1) {
-    for (let i = 0; i < n; i++) {
-      const c = MX[i * 4 + ax], o = owner[i], mg = base + reach[i];
-      for (let k = o - 1; k >= 0 && c - mg < slabHi(k); k--) ghosts[k][o].push(i);
-      for (let k = o + 1; k < T && c + mg >= slabLo(k); k++) ghosts[k][o].push(i);
-    }
-  }
-  const msgs: SlabMsg[] = [];
-  for (let k = 0; k < T; k++) {
-    const recv: { from: number; count: number }[] = [];
-    let g = 0;
-    for (let src = 0; src < T; src++) if (ghosts[k][src].length) { recv.push({ from: src, count: ghosts[k][src].length }); g += ghosts[k][src].length; }
-    const send: { to: number; idx: Int32Array }[] = [];
-    for (let to = 0; to < T; to++) {
-      const l = ghosts[to][k];
-      if (l.length) send.push({ to, idx: Int32Array.from(l, (i) => local[i]) });
-    }
-    const M = own[k].length;
-    const state = new Float32Array((M + g) * 8);
-    let w = 0;
-    const put = (i: number) => {
-      const a = w * 8, o = i * 4;
-      state[a] = MX[o]; state[a + 1] = MX[o + 1]; state[a + 2] = MX[o + 2]; state[a + 3] = MX[o + 3];
-      state[a + 4] = MV[o]; state[a + 5] = MV[o + 1]; state[a + 6] = MV[o + 2];
-      w++;
-    };
-    for (const i of own[k]) put(i);
-    for (const r of recv) for (const i of ghosts[k][r.from]) put(i);
-    msgs.push({
-      t: 'slab', seq: m.seq, h: m.h, sub: m.sub, nB: m.nB, nBed: m.nBed, bkOff: m.bkOff, bedOff: m.bedOff, bedHOff: m.bedHOff,
-      D: m.D, ground: m.ground, m: M, g, state, recv, send,
-    });
-  }
+  const T = plan.T;
+  const msgs: SlabMsg[] = plan.slabs.map((s) => ({
+    t: 'slab', seq: m.seq, h: m.h, sub: m.sub, nB: m.nB, nBed: m.nBed, bkOff: m.bkOff, bedOff: m.bedOff, bedHOff: m.bedHOff,
+    D: m.D, ground: m.ground, m: s.m, g: s.g, state: s.state, recv: s.recv, send: s.send,
+  }));
+  const m0 = msgs[0].m, g0 = msgs[0].g;
   // Threads not used this step still take the ground's changes.
   for (let k = T; k < K; k++) if (hasGround(m.ground)) ports[k].postMessage({ t: 'slab-ground', ground: m.ground });
   const pending: Promise<Float32Array>[] = [];
@@ -420,16 +308,18 @@ async function coordinate(m: StepMsg) {
   const tSplit = performance.now() - tStart;
   const mine = await solveSlab(msgs[0]);
   const outs = [mine, ...(await Promise.all(pending))];
-  outs.forEach((d, k) => {
-    const l = own[k];
-    for (let q = 0; q < l.length; q++) {
-      const a = q * 8, o = l[q] * 4;
-      MX[o] = d[a]; MX[o + 1] = d[a + 1]; MX[o + 2] = d[a + 2]; MX[o + 3] = d[a + 3];
-      MV[o] = d[a + 4]; MV[o + 1] = d[a + 5]; MV[o + 2] = d[a + 6]; MV[o + 3] = 0;
-    }
-  });
-  const x = MX.slice(0, n * 4), v = MV.slice(0, n * 4);
-  const stats = { total: performance.now() - tStart, split: tSplit, solve: lastSolve, wait: lastWait, nb: lastNb, m: msgs[0].m, g: msgs[0].g, margin, reachTop, solid: sTr, sub: m.sub, n, core: coreMode,
+  const tGather = performance.now();
+  outs.forEach((d, k) => { C!.take(k, d); coordShadow?.take(k, d); });
+  const { x, v } = C!.snapshot(n);
+  if (coordShadow) {
+    const r = coordShadow.master(n);
+    check.passes++;
+    if (!sameBits(x, r.x) || !sameBits(v, r.v)) coordDiff(`step ${m.seq}: copies of every grain differ after gathering`);
+  }
+  const gather = performance.now() - tGather;
+  const stats = { total: performance.now() - tStart, split: tSplit, gather, solve: lastSolve, wait: lastWait, nb: lastNb, m: m0, g: g0,
+    margin: plan.margin, reachTop: plan.reachTop, solid: plan.solid, sub: m.sub, n, core: coreMode,
+    coordinator: C instanceof RustCoordinator ? 'rust' : 'js',
     groundMisses: groundMisses() + peerGround.reduce((a, p) => a + (p?.miss ?? 0), 0), tilesLoaded: tilesLoaded() };
   ctx.postMessage({ t: 'snap', seq: m.seq, n, x, v, threads: T, stats }, [x.buffer, v.buffer]);
 }
@@ -450,6 +340,11 @@ ctx.onmessage = (e: MessageEvent) => {
           const core = await loadCore();
           if (want === 'rust') slab = new RustSlab(core, prm, tiled ? null : H);
           else { slab = new Slab(prm, H!); shadow = new RustSlab(core, prm, tiled ? null : H); }
+          // Thread 0's coordinator: the Rust core's, or in check mode the TypeScript one with the Rust beside it.
+          if (id === 0) {
+            if (want === 'rust') C = new RustCoordinator(core, prm);
+            else coordShadow = new RustCoordinator(core, prm);
+          }
           coreMode = want;
         } catch (err) {
           // No WebAssembly here (or it failed to start): the TypeScript kernel, which computes the same,
@@ -460,6 +355,7 @@ ctx.onmessage = (e: MessageEvent) => {
         }
       }
       slab ??= new Slab(prm, H!);
+      if (id === 0) C ??= new JsCoordinator(prm);
       ctx.postMessage({ t: 'core', id, mode: coreMode, note: coreNote });
     });
     pump();

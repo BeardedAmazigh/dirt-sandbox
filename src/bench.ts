@@ -29,7 +29,7 @@ export interface BenchHost {
   terrain: { take(ix: number, iz: number, depth: number): number; heightAt(x: number, z: number): number };
   grains: {
     count: number; backend: string; threadsUsed: number; threadsAvailable: number;
-    threadStats: { total: number; solve: number; wait: number; m: number; split?: number; groundMisses?: number; tilesLoaded?: number } | null;
+    threadStats: { total: number; solve: number; wait: number; m: number; split?: number; gather?: number; groundMisses?: number; tilesLoaded?: number } | null;
     /** The soil threads' slab kernel ('js', 'rust', 'check'). */
     core: string;
     coreCheck: { passes: number; diffs: number; first: string } | null;
@@ -171,7 +171,7 @@ export interface ScenarioResult {
   stepMs: Record<string, Stat>;
   gpuMs: Stat | null;
   grains: { avg: number; max: number; backend: string; threads: number; core: string };
-  soilThread0Ms: { total: number; solve: number; wait: number; solvePer1k: number; split: number; tilesMax: number; groundMisses: number } | null;
+  soilThread0Ms: { total: number; solve: number; wait: number; solvePer1k: number; split: number; gather: number; tilesMax: number; groundMisses: number } | null;
   /** ?core=check: kernel passes compared, how many differed (0: the Rust core matched the TypeScript bit for bit). */
   coreCheck: { passes: number; diffs: number; first: string } | null;
   waterThreadMs: number | null;
@@ -191,7 +191,7 @@ export class Bench {
   private stepsInFrame: number[] = [];
   private grainN: number[] = [];
   private awake: number[] = [];
-  private soil: { total: number; solve: number; wait: number; m: number; split: number; tiles: number; miss: number }[] = [];
+  private soil: { total: number; solve: number; wait: number; m: number; split: number; gather: number; tiles: number; miss: number }[] = [];
   private waterMs: number[] = [];
   private measuring = false;
   private frameSteps = 0;
@@ -254,7 +254,7 @@ export class Bench {
       this.stepsInFrame.push(this.frameSteps);
       this.grainN.push(this.h.grains.count);
       let n = 0; this.h.world.forEachActiveRigidBody(() => { n++; }); this.awake.push(n);
-      const st = this.h.grains.threadStats; if (st && this.h.grains.count) this.soil.push({ total: st.total, solve: st.solve, wait: st.wait, m: st.m, split: st.split ?? 0, tiles: st.tilesLoaded ?? 0, miss: st.groundMisses ?? 0 });
+      const st = this.h.grains.threadStats; if (st && this.h.grains.count) this.soil.push({ total: st.total, solve: st.solve, wait: st.wait, m: st.m, split: st.split ?? 0, gather: st.gather ?? 0, tiles: st.tilesLoaded ?? 0, miss: st.groundMisses ?? 0 });
       if (this.h.water.threadMs !== undefined) this.waterMs.push(this.h.water.threadMs);
     }
     this.frameSteps = 0;
@@ -309,7 +309,7 @@ export class Bench {
         // Solving time per 1000 of the thread's own grains: compares kernels whatever the grain count.
         solvePer1k: r2(avg(this.soil.filter((x) => x.m > 0).map((x) => (x.solve / x.m) * 1000))),
         // Thread 0's own work as coordinator: edits, cutting slabs, ghosts, packing (stage 4.2 moves it to Rust).
-        split: r2(avg(this.soil.map((x) => x.split))),
+        split: r2(avg(this.soil.map((x) => x.split))), gather: r2(avg(this.soil.map((x) => x.gather))),
         // Ground window (stage 4.1): tiles thread 0 held (most), and ground reads outside them (all threads, should be 0).
         tilesMax: Math.max(0, ...this.soil.map((x) => x.tiles)), groundMisses: Math.max(0, ...this.soil.map((x) => x.miss)),
       } : null,
