@@ -129,3 +129,12 @@ crawler.glb
   Changes: textures baked into blurred vertex colours (lettering and badges removed), blade
   assembly split into moldboard, push arms and lift cylinder and rigged for animation, mesh
   simplified.
+
+recovery.glb (in game: the RC-30 recovery crane)
+  Derived from "Military \"HDTT\" Goliath Transport" by Lwifff
+  Source: https://sketchfab.com/3d-models/military-hdtt-goliath-transport-55bda96d4c61471daa10ad78b0e71788
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: turned and scaled to metres, split into hull, running gear, slewing house, boom and two
+  hook blocks and rigged for animation; the falls, the deck gun, small specks and the track links
+  dropped (the game runs track belts of its own); painted in vertex colours (yellow, dark deck,
+  steel) after a colour study; mesh simplified to about 42k triangles.

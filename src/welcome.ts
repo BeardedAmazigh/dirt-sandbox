@@ -20,6 +20,7 @@ const ABOUT: Record<string, About> = {
   'HAUL TRUCK': { kind: 'HAUL', blurb: 'A bigger tipper for heavier loads and longer runs across the valley.' },
   'TRUCK CRANE': { kind: 'LIFT', blurb: 'A crane on a truck. Drive to the job, set the outriggers down, raise the boom and lift rocks, logs, pipes and yard kit on its hook.' },
   'MOBILE CRANE': { kind: 'LIFT', blurb: 'The heavy lifter: a long boom and 45 t of counterweight. Set the outriggers down and it lifts the other machines, even the bulldozer, with the boom raised steep.' },
+  'RECOVERY CRANE': { kind: 'LIFT · RECOVER', blurb: 'A crane on heavy tracks, with a house that turns right round and a stout boom with two hooks. It goes where trucks cannot, hooks onto stuck or toppled machines and lifts them out, level, from both hooks.' },
   'SITE CAR': { kind: 'DRIVE', blurb: 'A tough four-by-four for getting round the valley fast, over fields, through fords and up the tracks.' },
   'CREW WAGON': { kind: 'DRIVE', blurb: 'An old crew truck with a long bed. Slow, sturdy and happy off the road.' },
   'WALKING EXCAVATOR': { kind: 'DIG · SPECIAL', blurb: 'An excavator that walks on four hydraulic legs. It strides over ground no tracked machine could cross, and its huge bucket moves hillsides.' },

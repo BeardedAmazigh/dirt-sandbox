@@ -130,7 +130,7 @@ export interface DozerRig {
  * A track belt that runs round its loop: every piece of it (shoe, link, pin) is carried along
  * the loop by the belt's travel and turned with it, round the idler and sprocket.
  */
-class Belt {
+export class Belt {
   private y: Float64Array; private z: Float64Array; private ang: Float64Array; private cum: Float64Array;
   private len = 0;
   private piece: Int32Array; private a: Float32Array; private b: Float32Array;

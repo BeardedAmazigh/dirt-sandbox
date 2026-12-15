@@ -39,10 +39,12 @@ import { loadBackhoeRig } from './backhoeModel';
 import { BackhoeLoader } from './backhoe';
 import { Dozer } from './dozer';
 import { loadDozerRig, DOZER_BZ24, DOZER_CZ7 } from './dozerModel';
+import { RecoveryCrane } from './recovery';
+import { loadRecoveryRig } from './recoveryModel';
 import { Stones } from './stones';
 import type { TreeHitters } from './trees';
 
-type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader | Car | Dozer;
+type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader | Car | Dozer | RecoveryCrane;
 
 const PHYSICS_DT = 1 / 60;
 const CRANE_AT = { x: 24, z: 8, yaw: Math.PI * 0.5 };
@@ -56,6 +58,8 @@ const GEAR_SHARE = [0.25, 0.5, 0.75, 1];
 const DOZER_AT = { x: 30, z: -1.5, yaw: Math.PI * 0.25 }; // open meadow ahead of it to push in
 const CRAWLER_AT = { x: 33, z: -6, yaw: Math.PI * 0.25 }; // beside the bulldozer, its own strip of meadow ahead
 const WALKER_AT = { x: -4, z: -14, yaw: Math.PI * 0.15 };
+/** The recovery crane: on the track to the contractor's yard, facing it. */
+const RECOVERY_AT = { x: -28, z: 20, yaw: -Math.PI * 0.5 };
 /**
  * Special machines are not part of the standard fleet: later they will be unlocked through
  * missions or bought. Until there are missions and a shop, they are all unlocked.
@@ -251,6 +255,13 @@ async function main() {
   } catch (e) {
     console.warn('Crawler dozer model failed to load; it is not available.', e);
   }
+  let recovery: RecoveryCrane | null = null;
+  try {
+    const rrig = await loadRecoveryRig(`${import.meta.env.VITE_RECOVERY_URL || `${import.meta.env.BASE_URL}models/recovery.glb`}`);
+    recovery = new RecoveryCrane(scene, world, terrain, rrig, RECOVERY_AT.x, RECOVERY_AT.z, RECOVERY_AT.yaw);
+  } catch (e) {
+    console.warn('Recovery crane model failed to load; it is not available.', e);
+  }
   let walker: Excavator | null = null;
   if (SPECIALS_UNLOCKED) {
     try {
@@ -260,11 +271,17 @@ async function main() {
       console.warn('Walking excavator model failed to load; it is not available.', e);
     }
   }
-  const machines: Machine[] = [excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker].filter((m): m is Machine => !!m);
+  const machines: Machine[] = [excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, recovery, car, wagon, walker].filter((m): m is Machine => !!m);
   // The crane's hook takes hold of loose things, not of the other machines.
   // The truck crane is for rocks, logs and yard kit; the mobile crane lifts machines too (its
   // limiter says which: a car or a dozer, not the walking excavator).
   if (crane) for (const m of machines) crane.noLift.add(m.body.handle);
+  // The recovery crane is for getting machines out of trouble: it lifts any its limiter allows,
+  // but not the other cranes' hook blocks; theirs do not take hold of its hooks either.
+  if (recovery) {
+    for (const c of [crane, crane2]) if (c) recovery.noLift.add(c.hook.handle);
+    for (const h of recovery.hookBodies) { crane?.noLift.add(h.handle); crane2?.noLift.add(h.handle); }
+  }
   let active: Machine = excavator;
 
   const input = new Input(renderer.gl.domElement);
@@ -294,6 +311,7 @@ async function main() {
               : m === truck ? { idle: 'truck_idle', base: 40, truck: true, level: 1.05 }
                 : m === hauler ? { idle: 'truck_idle', base: 34, truck: true, level: 1.15 }
                   : m === crane2 ? { idle: 'idle_deep', base: 29, wheels: true, level: 1.1 }
+                  : m === recovery ? { idle: 'idle_deep', base: 27, tracks: true, level: 1.2 }
                     : m === car ? { idle: 'truck_idle', base: 58, wheels: true, level: 0.7 }
                     : m === wagon ? { idle: 'truck_idle', base: 50, wheels: true, level: 0.75 }
                   : { idle: 'truck_idle', base: 45, wheels: true };
@@ -393,7 +411,7 @@ async function main() {
   // Things at rest sleep (see Sleeper): the whole map starts asleep, as it was built resting.
   // (Not the walking excavator: its legs keep footing state that does not survive a sleep.)
   const restless = walker ? [walker] : [];
-  const sleeper = new Sleeper(world, PHYSICS_DT, new Set(machines.map((m) => m.body.handle)),
+  const sleeper = new Sleeper(world, PHYSICS_DT, new Set([...machines.map((m) => m.body.handle), ...(recovery ? recovery.hookBodies.map((b) => b.handle) : [])]),
     (x, z) => terrain.inBounds(x, z, 0) ? terrain.heightAt(x, z) : -Infinity);
   // (Ground edits made while building the map go into its collider first, and new bodies only take
   // to sleep once the physics has stepped them once.)
@@ -407,7 +425,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    THREE, scene, excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, gearOf: (m: Machine) => gearOf(m), terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
+    THREE, scene, excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, recovery, car, wagon, walker, machines, gearOf: (m: Machine) => gearOf(m), terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
     welcome, bar, sleeper, gpu, menu, applySettings: () => applySettings(menu.settings), get autoScale() { return autoScale; }, get preset() { return preset; },
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },

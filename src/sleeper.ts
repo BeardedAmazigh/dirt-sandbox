@@ -82,8 +82,10 @@ export class Sleeper {
       const vMax = far ? FAR_V : CALM_V, wMax = far ? FAR_W : CALM_W;
       if (sv > vMax * vMax || sw > wMax * wMax) { this.calm.delete(h); return; }
       const t = (this.calm.get(h) ?? 0) + add;
-      if (t < CALM_T) { this.calm.set(h, t); return; }
-      this.calm.delete(h);
+      // (Kept calm, not reset: bodies touching each other, or a machine and its hanging hooks, are
+      // not all calm from the same step, and only sleep once a pass finds them drowsy together.)
+      this.calm.set(h, Math.min(t, CALM_T));
+      if (t < CALM_T) return;
       this.drowsy.push(rb);
     });
     // The engine sleeps touching bodies together: a body put to sleep while one it touches is still
@@ -95,6 +97,7 @@ export class Sleeper {
       rb.setLinvel({ x: 0, y: 0, z: 0 }, false);
       rb.setAngvel({ x: 0, y: 0, z: 0 }, false);
       rb.sleep();
+      this.calm.delete(rb.handle);
       this.slept++;
     }
     for (const rb of this.lost) {
