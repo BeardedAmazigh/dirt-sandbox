@@ -6,10 +6,74 @@ Technical migration document. Each stage adds a section here; earlier sections a
 |---|---|
 | 1. Source audit | **Done** (this document, 2026-12-15) |
 | 2. Performance baseline | **Tooling done**; reference-machine numbers in; waiting for real-hardware reports |
-| 3. Rust core | **Done, behind a switch** (`?core=rust`): the grain kernel in Rust, bit-identical to the TypeScript, 1.3× faster per thread; waiting for approval to start Stage 4 |
-| 4. Progressive migration | Not started |
+| 3. Rust core | **Done, behind a switch** (`?core=rust`): the grain kernel in Rust, bit-identical to the TypeScript, 1.3× faster per thread |
+| 4. Progressive migration | **In progress.** 4.1 ground window and 4.2 coordinator done (behind `?core=rust`, bit-identical); 4.3–4.5 not started |
 | 5. Optimization | Not started |
 | 6. Final validation | Not started |
+
+---
+
+## Stage 4: Progressive migration
+
+Everything in this stage runs only with `?core=rust` (or the menu's SOIL SOLVER setting), like Stage 3. `?core=js` is unchanged and stays the default. `?core=check` runs the TypeScript and Rust paths side by side on the game's own steps and counts every difference.
+
+### 4.0 Order
+
+The Stage 1 plan listed the coordinator first and the ground window second. They were done the other way round:
+- the ground window is the larger measured gain (RAM, per thread), and it does not depend on the coordinator;
+- the coordinator could then be ported against a kernel that already held only tiles.
+
+The coordinator's Rust source (`coord.rs`, and `js::hypot`) was committed by mistake with 4.1 (4b26346), unused. 4.2 (0f7d0fd) wires it in and tests it. Both commits build and run on their own.
+
+### 4.1 Ground window (commit 4b26346)
+
+Before, every soil thread held a copy of the whole height map: 2,049 × 2,049 f32, 16.8 MB, plus the copy the thread pool keeps to send changes.
+
+Now, with the Rust core, a thread holds only **tiles** of 64 × 64 cells (65 × 65 vertices, 16.9 kB each) round the grains, plus a coarse grid (every 8th vertex) used if a read ever falls outside the tiles.
+- `src/sim/groundTiles.ts` (new): the pool decides which tiles each step needs (every grain, every grain being added, every bucket and bed, 6 m round each) and sends only new or changed tiles. A tile unused for 600 steps is dropped.
+- `engine/dirt_core/src/ground.rs` (new): the tiles inside the core. Every ground read that finds no tile is counted (`groundMisses` in the benchmark report). It must stay 0, because the coarse grid gives a different height.
+- If the Rust core fails to start without a full map, the game falls back to the main-thread solver, as it does when the threads fail.
+
+| Test | Result |
+|---|---|
+| `engine/check`, a third kernel on tiles, digs every 10 steps | identical to the TypeScript over 6,000 passes; 0 misses; at most 4 tiles (0.06 MB) |
+| In game, `?core=check` with the Rust shadow on tiles: dig, dozer, haul, 2 threads | 110,568 passes, **0 differences, 0 misses**; at most 17 / 21 / 46 tiles (0.3–0.8 MB) |
+| Memory, 6 threads, renderer process RSS | TypeScript 1,013 / 997 MB; Rust with tiles 798 / 801 MB: **about 205 MB less** |
+| Speed | tiles about 5 % slower than the whole map in the Node test; not measurable in game |
+
+### 4.2 Coordinator (commit 0f7d0fd)
+
+Thread 0 keeps every grain, applies the game's edits, cuts each step into slabs, finds the ghosts, packs the slabs and gathers the results. This now sits behind one interface (`src/sim/coordPlan.ts`):
+- `JsCoordinator`: the TypeScript, moved out of `grainWorker.ts` unchanged;
+- `RustCoordinator` (`src/sim/rustSlab.ts`, `engine/dirt_core/src/coord.rs`): the Rust port.
+
+`Math.hypot` decides the ghost margins, and V8's result can differ in the last bit from a plain square root. The core therefore carries a copy of V8's algorithm (`js::hypot`, Kahan-compensated).
+
+| Test | Result |
+|---|---|
+| `engine/check/coord.mjs`: `Math.hypot` against the core's | 1,000,000 random calls plus edge cases (NaN, ∞, −0, subnormals): **identical** |
+| `engine/check/coord.mjs`: 400 random steps (adds, removals, velocity sets, spills, a moving bucket and bed, 1–8 threads), every plan and the master copy compared | 1,698 slabs, 1.8 M ghosts: **identical** |
+| In game, `?core=check` (now also comparing the coordinators): dig, dozer, haul, 2 threads | 116,620 passes, **0 differences** |
+| Node, 12,000 grains, 6 threads, plan + gather per step | TypeScript 1.36 ms, Rust 0.95 ms (1.44×) |
+
+In game, reference machine, 2 threads, thread 0's time per step:
+
+| Scene | Split: TypeScript | Split: Rust | Soil total: TypeScript | Soil total: Rust | Grains avg / max: TypeScript | Grains avg / max: Rust |
+|---|---|---|---|---|---|---|
+| dig | 0.82 ms | 0.60 ms | 22.2 ms | 16.0 ms | 2,659 / 2,974 | 2,929 / 3,320 |
+| dozer | 0.92 ms | 0.71 ms | 23.5 ms | 15.3 ms | 2,513 / 2,648 | 2,968 / 3,217 |
+| haul | 5.88 ms | 0.88 ms | 33.0 ms | 16.4 ms | 2,494 / 2,498 | 3,024 / 3,371 |
+
+The soil totals include Stage 3's kernel. With Rust, the solver admits about 15–35 % more grains in the same scenes. Gathering costs 0.1 ms either way.
+
+### 4.3 What remains of Stage 4
+
+Each of these is its own commit, tested like the above:
+- **4.3 Grain bookkeeping** (`granular.ts`: settle, bake, membership) into a main-thread instance of the core.
+- **4.4 Terrain layers** into WebAssembly memory: `relax`, cuts and the blade in Rust, with the renderer and the Rapier tile builder reading views. This is the largest piece: the map is touched by every machine and by the renderer.
+- **4.5 Water**, only if the profiles justify it (Stage 2 measured the water thread at 7–11 ms, off the main thread).
+
+The halo exchange between threads stays in TypeScript, as messages, until Stage 5's shared-memory path.
 
 ---
 
