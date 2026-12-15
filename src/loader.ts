@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { tyreGround } from './tracks';
+import { pressProp, surfaceVel, onDeck } from './propLoad';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { GranularSim, Bucket } from './granular';
 import { Terrain } from './terrain';
@@ -282,6 +283,8 @@ export class WheelLoader {
       // The tyre's speed over the ground: the body's own velocity there (the ray's hit point jitters over the ground's facets).
       const bv = this.body.velocityAtPoint(point), pv = new THREE.Vector3(bv.x, bv.y, bv.z);
       w.prev = point.clone();
+      // Speed over what it stands on (a moving deck carries it).
+      if (hit) pv.sub(surfaceVel(hit.collider, point, new THREE.Vector3()));
       w.comp = TYRE.rayUp + w.r - dist;
       // The tyre's damping acts on how fast it is being squashed (not on the ground point's
       // motion, which barely moves vertically).
@@ -291,7 +294,7 @@ export class WheelLoader {
       const compRate = w.compRate;
       w.compPrev = hit ? w.comp : null;
       const normal = hit && w.comp > 0 ? Math.max(0, TYRE.k * w.comp + TYRE.c * compRate) : 0;
-      return { w, i, fwd, right, point, normal, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0, capL: 0, capT: 0 };
+      return { w, i, fwd, right, point, normal, prop: hit?.collider, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0, capL: 0, capT: 0 };
     });
     // Oscillating rear axle: the rear tyres share their load.
     const rear = st.filter((s) => !s.w.front);
@@ -348,8 +351,9 @@ export class WheelLoader {
       w.spin += (w.w * dt) / w.r;
       if (s.normal <= 0) continue;
       const f = up.clone().multiplyScalar(s.normal).addScaledVector(s.fwd, s.fl).addScaledVector(s.right, s.ft);
+      pressProp(s.prop, f, s.point);
       this.body.applyImpulseAtPoint(f.multiplyScalar(dt), s.point, true);
-      if (Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) {
+      if ((Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) && !onDeck(s.prop)) {
         this.terrain.trample(s.point.x, s.point.z);
         tyreGround(this.terrain, `${this.body.handle}:${s.i ?? 0}`, s.point, s.fwd, w.width, w.r, s.normal, dt);
       }

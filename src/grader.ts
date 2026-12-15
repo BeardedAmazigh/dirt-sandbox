@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { tyreGround } from './tracks';
+import { pressProp, surfaceVel, onDeck } from './propLoad';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { GranularSim, Bucket } from './granular';
 import { Terrain } from './terrain';
@@ -316,6 +317,8 @@ export class MotorGrader {
       const point = origin.clone().addScaledVector(down, dist);
       const pv = w.prev ? point.clone().sub(w.prev).divideScalar(dt) : new THREE.Vector3();
       w.prev = point.clone();
+      // Speed over what it stands on (a moving deck carries it).
+      if (hit) pv.sub(surfaceVel(hit.collider, point, new THREE.Vector3()));
       w.comp = TYRE.rayUp + w.r - dist;
       // The tyre's damping acts on how fast it is being squashed (not on the ground point's
       // motion, which barely moves vertically).
@@ -327,7 +330,7 @@ export class MotorGrader {
       // Spring force, unclamped (a tyre off the ground pulls nothing, but its pair's pivot needs the sum).
       const raw = TYRE.k * w.comp + TYRE.c * compRate;
       const normal = hit && w.comp > 0 ? Math.max(0, raw) : 0;
-      return { w, i, fwd, right, point, normal, raw, hit: !!hit, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0 };
+      return { w, i, fwd, right, point, normal, raw, hit: !!hit, prop: hit?.collider, vf: pv.dot(fwd), vl: pv.dot(right), soil: this.groundAt(point), fl: 0, ft: 0 };
     });
     // Oscillating front axle, and a tandem on each side rocking on its pivot: the pair turns about
     // its pivot to keep both tyres down (within its travel), so they share the load equally.
@@ -382,8 +385,9 @@ export class MotorGrader {
       w.spin += (w.w * dt) / w.r;
       if (s.normal <= 0) continue;
       const f = up.clone().multiplyScalar(s.normal).addScaledVector(s.fwd, s.fl).addScaledVector(s.right, s.ft);
+      pressProp(s.prop, f, s.point);
       this.body.applyImpulseAtPoint(f.multiplyScalar(dt), s.point, true);
-      if (Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) {
+      if ((Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) && !onDeck(s.prop)) {
         this.terrain.trample(s.point.x, s.point.z);
         tyreGround(this.terrain, `${this.body.handle}:${s.i ?? 0}`, s.point, s.fwd, w.width, w.r, s.normal, dt);
       }

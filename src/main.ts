@@ -41,10 +41,12 @@ import { Dozer } from './dozer';
 import { loadDozerRig, DOZER_BZ24, DOZER_CZ7 } from './dozerModel';
 import { RecoveryCrane } from './recovery';
 import { loadRecoveryRig } from './recoveryModel';
+import { Transporter } from './transporter';
+import { loadTransporterRig } from './transporterModel';
 import { Stones } from './stones';
 import type { TreeHitters } from './trees';
 
-type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader | Car | Dozer | RecoveryCrane;
+type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader | Car | Dozer | RecoveryCrane | Transporter;
 
 const PHYSICS_DT = 1 / 60;
 const CRANE_AT = { x: 24, z: 8, yaw: Math.PI * 0.5 };
@@ -60,6 +62,8 @@ const CRAWLER_AT = { x: 33, z: -6, yaw: Math.PI * 0.25 }; // beside the bulldoze
 const WALKER_AT = { x: -4, z: -14, yaw: Math.PI * 0.15 };
 /** The recovery crane: on the track to the contractor's yard, facing it. */
 const RECOVERY_AT = { x: -28, z: 20, yaw: -Math.PI * 0.5 };
+/** The transporter: on the road north of the yard, its trailer behind it, heading for the bridge. */
+const TRANSPORTER_AT = { x: -24.6, z: 57, yaw: 0.19 };
 /**
  * Special machines are not part of the standard fleet: later they will be unlocked through
  * missions or bought. Until there are missions and a shop, they are all unlocked.
@@ -262,6 +266,13 @@ async function main() {
   } catch (e) {
     console.warn('Recovery crane model failed to load; it is not available.', e);
   }
+  let transporter: Transporter | null = null;
+  try {
+    const trig = await loadTransporterRig(`${import.meta.env.VITE_TRANSPORTER_URL || `${import.meta.env.BASE_URL}models/transporter.glb`}`);
+    transporter = new Transporter(scene, world, terrain, trig, TRANSPORTER_AT.x, TRANSPORTER_AT.z, TRANSPORTER_AT.yaw);
+  } catch (e) {
+    console.warn('Transporter model failed to load; it is not available.', e);
+  }
   let walker: Excavator | null = null;
   if (SPECIALS_UNLOCKED) {
     try {
@@ -271,7 +282,7 @@ async function main() {
       console.warn('Walking excavator model failed to load; it is not available.', e);
     }
   }
-  const machines: Machine[] = [excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, recovery, car, wagon, walker].filter((m): m is Machine => !!m);
+  const machines: Machine[] = [excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, recovery, transporter, car, wagon, walker].filter((m): m is Machine => !!m);
   // The crane's hook takes hold of loose things, not of the other machines.
   // The truck crane is for rocks, logs and yard kit; the mobile crane lifts machines too (its
   // limiter says which: a car or a dozer, not the walking excavator).
@@ -312,6 +323,7 @@ async function main() {
                 : m === hauler ? { idle: 'truck_idle', base: 34, truck: true, level: 1.15 }
                   : m === crane2 ? { idle: 'idle_deep', base: 29, wheels: true, level: 1.1 }
                   : m === recovery ? { idle: 'idle_deep', base: 27, tracks: true, level: 1.2 }
+                  : m === transporter ? { idle: 'truck_idle', base: 30, truck: true, level: 1.25 }
                     : m === car ? { idle: 'truck_idle', base: 58, wheels: true, level: 0.7 }
                     : m === wagon ? { idle: 'truck_idle', base: 50, wheels: true, level: 0.75 }
                   : { idle: 'truck_idle', base: 45, wheels: true };
@@ -411,12 +423,14 @@ async function main() {
   // Things at rest sleep (see Sleeper): the whole map starts asleep, as it was built resting.
   // (Not the walking excavator: its legs keep footing state that does not survive a sleep.)
   const restless = walker ? [walker] : [];
-  const sleeper = new Sleeper(world, PHYSICS_DT, new Set([...machines.map((m) => m.body.handle), ...(recovery ? recovery.hookBodies.map((b) => b.handle) : [])]),
+  const sleeper = new Sleeper(world, PHYSICS_DT, new Set([...machines.map((m) => m.body.handle), ...(recovery ? recovery.hookBodies.map((b) => b.handle) : []), ...(transporter ? [transporter.trailer.handle] : [])]),
     (x, z) => terrain.inBounds(x, z, 0) ? terrain.heightAt(x, z) : -Infinity);
   // (Ground edits made while building the map go into its collider first, and new bodies only take
   // to sleep once the physics has stepped them once.)
   terrain.update(0);
   world.step();
+  if (transporter) sleeper.link([transporter.body.handle, transporter.trailer.handle]);
+  if (recovery) sleeper.link([recovery.body.handle, ...recovery.hookBodies.map((b) => b.handle)]);
   sleeper.settleAll();
   sleeperRef = sleeper;
   const keepAwake = new Set<number>();
@@ -425,7 +439,7 @@ async function main() {
 
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
-    THREE, scene, excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, recovery, car, wagon, walker, machines, gearOf: (m: Machine) => gearOf(m), terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
+    THREE, scene, excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, recovery, transporter, car, wagon, walker, machines, gearOf: (m: Machine) => gearOf(m), terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
     welcome, bar, sleeper, gpu, menu, applySettings: () => applySettings(menu.settings), get autoScale() { return autoScale; }, get preset() { return preset; },
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
@@ -495,6 +509,11 @@ async function main() {
     if (input.consume('seat') && 'toggleSeat' in active) active.toggleSeat();
     // Parked machines that have come to rest sleep (see Sleeper) and are not stepped until woken.
     if (active.body.isSleeping()) active.body.wakeUp();
+    // What rides on the transporter's deck: woken with it while it is driven (it moves under them).
+    if (transporter) {
+      transporter.updateCarried(machines.map((m) => m.body));
+      if (active === transporter && !transporter.trailer.isSleeping()) for (const b of transporter.carried) if (b.isSleeping()) b.wakeUp();
+    }
     for (const m of machines) {
       if (m !== active && m.body.isSleeping() && m !== walker) { dozing.add(m); continue; }
       // Woken (bumped, or moved): what it remembered of its contacts and footing is stale.
@@ -510,7 +529,7 @@ async function main() {
     forest.step(PHYSICS_DT, treeHitters);
     props.step(PHYSICS_DT, treeHitters);
     terrain.relax(4);
-    { keepAwake.clear(); keepAwake.add(active.body.handle); for (const m of restless) keepAwake.add(m.body.handle); const a = active.body.translation(); sleeper.step(keepAwake, cam.target.x, cam.target.z, a.x, a.z); }
+    { keepAwake.clear(); keepAwake.add(active.body.handle); for (const m of restless) keepAwake.add(m.body.handle); if (transporter && active === transporter) { keepAwake.add(transporter.trailer.handle); for (const b of transporter.carried) keepAwake.add(b.handle); } const a = active.body.translation(); sleeper.step(keepAwake, cam.target.x, cam.target.z, a.x, a.z); }
   }
 
 
@@ -523,6 +542,7 @@ async function main() {
     m.body.setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), true);
     m.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     m.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    if (m === transporter) transporter.bringTrailer();
     m.resetContacts();
   }
 

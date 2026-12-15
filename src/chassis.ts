@@ -5,7 +5,7 @@ import { Terrain } from './terrain';
 import { GROUPS } from './groups';
 import { beingPushed } from './machineContact';
 import type { ExcavatorInput } from './excavator';
-import { pressProp } from './propLoad';
+import { pressProp, surfaceVel, onDeck } from './propLoad';
 
 /**
  * The running gear shared by the wheeled road machines (the dump trucks, the cranes and the
@@ -190,7 +190,8 @@ export abstract class TruckChassis {
         w: 0, hold: 0, jl: 0, jt: 0, prev: null, spin: 0, comp: 0, abs: 1, compPrev: null, compRate: 0, n: 0, obj: w.obj, collider,
       });
     }
-    this.wheelbase = this.wheels.find((w) => w.front)!.local.z; // origin is between the tandem axles (or on the rear axle)
+    // Origin between the tandem axles (or on the rear axle); with two steered axles, the front one's.
+    this.wheelbase = Math.max(...this.wheels.filter((w) => w.front).map((w) => w.local.z));
   }
 
   /** Steering towards the wheel's lock (A/D), eased off with speed. */
@@ -201,18 +202,23 @@ export abstract class TruckChassis {
   }
 
   /** Front wheel angles for a centre steering angle: Ackermann, so both roll about one point. */
-  protected wheelAngles(g: number): [number, number] {
+  protected wheelAngles(g: number, z = this.wheelbase): [number, number] {
     if (Math.abs(g) < 1e-4) return [0, 0];
     const L = this.wheelbase, R = L / Math.tan(g), t = this.kingpinX;
-    return [Math.atan(L / (R - t)), Math.atan(L / (R + t))];
+    return [Math.atan(z / (R - t)), Math.atan(z / (R + t))];
+  }
+
+  /** A steered wheel's angle: an axle behind the front one turns less, about the same point. */
+  protected wheelAngle(w: Wheel) {
+    const [al, ar] = this.wheelAngles(this.steer, w.local.z);
+    return w.left ? al : ar;
   }
 
   protected updateWheelColliders() {
-    const [al, ar] = this.wheelAngles(this.steer);
     const tq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
     for (const w of this.wheels) {
       if (!w.front) continue;
-      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), w.left ? al : ar);
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.wheelAngle(w));
       w.collider.setTranslationWrtParent(this.wheelLocal(w, this.v3));
       w.collider.setRotationWrtParent(q.multiply(tq));
     }
@@ -222,8 +228,7 @@ export abstract class TruckChassis {
   protected wheelLocal(w: Wheel, out: THREE.Vector3) {
     out.copy(w.local);
     if (w.front) {
-      const [al, ar] = this.wheelAngles(this.steer);
-      const a = w.left ? al : ar, kx = w.left ? this.kingpinX : -this.kingpinX;
+      const a = this.wheelAngle(w), kx = w.left ? this.kingpinX : -this.kingpinX;
       const dx = out.x - kx;
       out.x = kx + dx * Math.cos(a);
       out.z = w.local.z - dx * Math.sin(a);
@@ -282,12 +287,11 @@ export abstract class TruckChassis {
     const t = this.body.translation(), r = this.body.rotation();
     const pos = new THREE.Vector3(t.x, t.y, t.z), rot = new THREE.Quaternion(r.x, r.y, r.z, r.w);
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(rot), down = up.clone().negate();
-    const [al, ar] = this.wheelAngles(this.steer);
     const ratios = this.turnRatios();
     const lp = new THREE.Vector3();
 
     const st = this.wheels.map((w, i) => {
-      const q = w.front ? rot.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), w.left ? al : ar)) : rot;
+      const q = w.front ? rot.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.wheelAngle(w))) : rot;
       const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
       const right = new THREE.Vector3(-1, 0, 0).applyQuaternion(q);
       const centre = this.wheelLocal(w, lp).applyQuaternion(rot).add(pos);
@@ -298,6 +302,8 @@ export abstract class TruckChassis {
       const point = origin.clone().addScaledVector(down, dist);
       const pv = w.prev ? point.clone().sub(w.prev).divideScalar(dt) : new THREE.Vector3();
       w.prev = point.clone();
+      // Speed over what it stands on (a moving deck carries it).
+      if (hit) pv.sub(surfaceVel(hit.collider, point, this.v3));
       w.comp = T.rayUp + w.r - dist;
       // Damping on how fast the tyre is being squashed, smoothed over the ground mesh's facets.
       const rawRate = hit && w.compPrev !== null ? (w.comp - w.compPrev) / dt : 0;
@@ -392,7 +398,7 @@ export abstract class TruckChassis {
       const f = up.clone().multiplyScalar(s.normal).addScaledVector(s.fwd, s.fl).addScaledVector(s.right, s.ft);
       pressProp(s.prop, f, s.point);
       this.body.applyImpulseAtPoint(f.multiplyScalar(dt), s.point, true);
-      if (Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) {
+      if ((Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) && !onDeck(s.prop)) {
         this.terrain.trample(s.point.x, s.point.z);
         tyreGround(this.terrain, `${this.body.handle}:${s.i ?? 0}`, s.point, s.fwd, w.width, w.r, s.normal, dt);
       }

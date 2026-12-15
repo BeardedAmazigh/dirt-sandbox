@@ -138,3 +138,13 @@ recovery.glb (in game: the RC-30 recovery crane)
   hook blocks and rigged for animation; the falls, the deck gun, small specks and the track links
   dropped (the game runs track belts of its own); painted in vertex colours (yellow, dark deck,
   steel) after a colour study; mesh simplified to about 42k triangles.
+
+transporter.glb (in game: the TL-60 transporter)
+  Derived from "STL56_ Trailer" by ALI1388
+  Source: https://sketchfab.com/3d-models/stl56--trailer-5caca764254440ddb5c43ed864528e41
+  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: turned and scaled to metres, the trailer set back on its drawbar, split into tractor,
+  trailer, ramps, wheels and axles and rigged for animation (steered wheels, folding ramps); the
+  ramps made half as long again; the ramp chains and small specks dropped; painted in vertex
+  colours (yellow, dark frame, timber deck, chevrons, glass) after a reference photo, the model
+  having none; mesh simplified to about 60k triangles.

@@ -5,7 +5,7 @@ import { GROUPS } from './groups';
 import type { ExcavatorInput } from './excavator';
 import { beltTargets, rampBelts, plough, rutGround, trackPrint } from './tracks';
 import { rng } from './noise';
-import { pressProp } from './propLoad';
+import { pressProp, surfaceVel, onDeck } from './propLoad';
 
 /**
  * A machine on two crawler tracks (the dozers, the recovery crane): its body, the tracks' contacts
@@ -180,6 +180,8 @@ export abstract class Crawler {
       const dist = Math.min(hitProp ? hitProp.timeOfImpact : RAY_LEN, dGround);
       const hit = dist < RAY_LEN;
       const point = origin.clone().addScaledVector(dir, dist);
+      // Speed over what it stands on (a moving deck carries it).
+      if (hitProp && hitProp.timeOfImpact <= dGround) pv.sub(surfaceVel(hitProp.collider, point, this.v3b));
       const compression = this.D.ride - dist;
       const k = ct.bottom ? 1 : ARC_STIFF;
       const normal = hit && compression > 0 ? Math.max(0, k * (this.suspK * compression + this.suspC * pv.dot(dir))) : 0;
@@ -242,7 +244,7 @@ export abstract class Crawler {
       const slipSpeed = Math.abs(vb - c.vf);
       slipSum[si] += slipSpeed / Math.max(Math.abs(vb), Math.abs(c.vf), 0.1);
       slipN[si]++;
-      if (!c.ct.bottom) continue;
+      if (!c.ct.bottom || onDeck(c.prop)) continue;
       if (Math.abs(c.vf) > 0.05 || Math.abs(vb) > 0.05) {
         this.terrain.trample(c.point.x, c.point.z);
         px[si] += c.point.x; pz[si] += c.point.z; pn[si]++;

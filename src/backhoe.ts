@@ -9,7 +9,7 @@ import { ToolPush, PushShape, contactMass } from './machineContact';
 import { actuate } from './loader';
 import type { BackhoeRig, BackhoePose } from './backhoeModel';
 import type { ExcavatorInput } from './excavator';
-import { pressProp } from './propLoad';
+import { pressProp, surfaceVel, onDeck } from './propLoad';
 
 /**
  * Backhoe loader, ~8.5 t: a loader bucket on the front, a backhoe on a swing post at the back, two
@@ -429,6 +429,8 @@ export class BackhoeLoader {
       // The tyre's speed over the ground: the body's own velocity there (the ray's hit point jitters over the ground's facets).
       const bv = this.body.velocityAtPoint(point), pv = new THREE.Vector3(bv.x, bv.y, bv.z);
       w.prev = point.clone();
+      // Speed over what it stands on (a moving deck carries it).
+      if (hit) pv.sub(surfaceVel(hit.collider, point, new THREE.Vector3()));
       w.comp = TYRE.rayUp + w.r - dist;
       const rawRate = hit && w.compPrev !== null ? (w.comp - w.compPrev) / dt : 0;
       w.compRate += (rawRate - w.compRate) * 0.35;
@@ -492,7 +494,7 @@ export class BackhoeLoader {
       const f = up.clone().multiplyScalar(s.normal).addScaledVector(s.fwd, s.fl).addScaledVector(s.right, s.ft);
       pressProp(s.prop, f, s.point);
       this.body.applyImpulseAtPoint(f.multiplyScalar(dt), s.point, true);
-      if (Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) {
+      if ((Math.abs(s.vf) > 0.05 || Math.abs(w.w) > 0.05) && !onDeck(s.prop)) {
         this.terrain.trample(s.point.x, s.point.z);
         tyreGround(this.terrain, `${this.body.handle}:${s.i ?? 0}`, s.point, s.fwd, w.r * 0.6, w.r, s.normal, dt);
       }

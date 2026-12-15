@@ -89,6 +89,11 @@ HELP['RECOVERY CRANE'] = `
           <kbd>I</kbd><kbd>K</kbd><span>boom up / down</span>
           <kbd>J</kbd><kbd>L</kbd><span>hoist up / lower both hooks</span>
           <kbd>U</kbd><kbd>O</kbd><span>hook on the load / release</span>`;
+HELP.TRANSPORTER = `
+          <kbd>W</kbd><kbd>S</kbd><span>drive forward / reverse</span>
+          <kbd>A</kbd><kbd>D</kbd><span>steer</span>
+          <kbd>K</kbd><span>lower the ramps</span>
+          <kbd>I</kbd><span>raise the ramps</span>`;
 HELP['CREW WAGON'] = HELP['SITE CAR'];
 HELP['CRAWLER DOZER'] = HELP.BULLDOZER;
 
@@ -131,7 +136,7 @@ export class Hud {
       </div>
       <div class="stats" data-k="stats"></div>
       <button class="simsw" data-k="simsw" title="Run the soil and water simulation on the graphics card (GPU) or the processor (CPU). Key: P"></button>
-      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck”, haul truck from “Magirus 290 dump truck”, truck crane from “Kraz 250 KS-4562” and mobile crane from “KS-5363 mobile crane”, all by Randonavt, CC BY 4.0 · site car from “1989 Chevrolet Suburban” by Randomness, CC BY 4.0 (markings removed) · crew wagon from “1970 Truck” by Raphael Escamilla, CC BY 4.0 · walking excavator from “Interplanetary Excavator” by Nordban, CC BY-NC 4.0 · backhoe loader from “JCB Backhoe loader” by sarvesh12, CC BY 4.0 (markings removed) · bulldozer from “Bulldozer” by semyon.kan, CC BY 4.0 · crawler dozer from “DT 75” by Stanz, CC BY 4.0 · recovery crane from “Military "HDTT" Goliath Transport” by Lwifff, CC BY 4.0 (repainted) · trees and plants from “Low Poly Forest” by mikeW, CC BY 4.0 (recoloured) · rocks from “Free Pack - Rocks Stylized” by PolyOne Studio, CC BY 4.0 (recoloured) · sounds from CC0 field recordings on Freesound by Ryding, cpark12, C-V, kyles, eZZin, MillennialGhost and others (full list in sounds/CREDITS.txt)</div>
+      <div class="credit">Models (Sketchfab): excavator “Excavator 1” by ✮Unforgettable Name✮, CC BY-NC 4.0 · wheel loader from “bulldozers” by wzah520, CC BY 4.0 · motor grader from “Caterpillar 140H Motor Grader” by Stanz, CC BY 4.0 · dump truck from “Kraz 250 dump truck”, haul truck from “Magirus 290 dump truck”, truck crane from “Kraz 250 KS-4562” and mobile crane from “KS-5363 mobile crane”, all by Randonavt, CC BY 4.0 · site car from “1989 Chevrolet Suburban” by Randomness, CC BY 4.0 (markings removed) · crew wagon from “1970 Truck” by Raphael Escamilla, CC BY 4.0 · walking excavator from “Interplanetary Excavator” by Nordban, CC BY-NC 4.0 · backhoe loader from “JCB Backhoe loader” by sarvesh12, CC BY 4.0 (markings removed) · bulldozer from “Bulldozer” by semyon.kan, CC BY 4.0 · crawler dozer from “DT 75” by Stanz, CC BY 4.0 · recovery crane from “Military "HDTT" Goliath Transport” by Lwifff, CC BY 4.0 (repainted) · transporter from “STL56_ Trailer” by ALI1388, CC BY 4.0 (painted) · trees and plants from “Low Poly Forest” by mikeW, CC BY 4.0 (recoloured) · rocks from “Free Pack - Rocks Stylized” by PolyOne Studio, CC BY 4.0 (recoloured) · sounds from CC0 field recordings on Freesound by Ryding, cpark12, C-V, kyles, eZZin, MillennialGhost and others (full list in sounds/CREDITS.txt)</div>
       <div class="panel help" data-k="help">
         <div class="title">CONTROLS</div>
         <div class="grid" data-k="keys"></div>

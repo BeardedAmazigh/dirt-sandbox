@@ -9,7 +9,7 @@ import { ToolPush, PushShape, capsulePose } from './machineContact';
 import type { ExcavatorRig } from './excavatorModel';
 import { WALKER_SCALE, type WalkerRig, type SelfHull, type ArmProbe } from './walkerModel';
 import { Legs } from './legs';
-import { pressProp } from './propLoad';
+import { pressProp, surfaceVel, onDeck } from './propLoad';
 
 const DEG = Math.PI / 180;
 
@@ -589,6 +589,8 @@ export class Excavator {
       const hit = this.world.castRay(new RAPIER.Ray(origin, dir), RAY_LEN, true, undefined, GROUPS.groundQuery, undefined, this.body);
       const dist = hit ? hit.timeOfImpact : RAY_LEN;
       const point = origin.clone().addScaledVector(dir, dist);
+      // Speed over what it stands on (a moving deck carries it).
+      if (hit) pv.sub(surfaceVel(hit.collider, point, new THREE.Vector3()));
       const compression = RIDE_HEIGHT - dist;
       // Round the idler and sprocket the track is backed by the wheel itself: stiffer.
       const k = ct.bottom ? 1 : ARC_STIFF;
@@ -664,7 +666,7 @@ export class Excavator {
       const slipSpeed = Math.abs(vb - c.vf);
       slipSum[si] += slipSpeed / Math.max(Math.abs(vb), Math.abs(c.vf), 0.1);
       slipN[si]++;
-      if (!c.ct.bottom) continue;
+      if (!c.ct.bottom || onDeck(c.prop)) continue;
       if (Math.abs(c.vf) > 0.05 || Math.abs(vb) > 0.05) {
         this.terrain.trample(c.point.x, c.point.z);
         px[si] += c.point.x; pz[si] += c.point.z; pn[si]++;

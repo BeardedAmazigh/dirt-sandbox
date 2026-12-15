@@ -28,6 +28,13 @@ export class Sleeper {
   /** Bodies put to sleep since the start (for tests). */
   slept = 0;
 
+  /**
+   * Bodies joined to each other (a tractor and its trailer): one only sleeps when all of its group
+   * are calm together, and they sleep together. Left alone, one asleep would hang off the other.
+   */
+  private links = new Map<number, number[]>();
+  link(handles: number[]) { for (const h of handles) this.links.set(h, handles); }
+
   /** Bodies found under the ground and put back on top (for tests). */
   rescued = 0;
 
@@ -94,6 +101,8 @@ export class Sleeper {
     const calmNow = new Set(this.drowsy.filter((rb) => !this.buried(rb)).map((rb) => rb.handle));
     for (const rb of this.drowsy) {
       if (this.buried(rb) || !this.restsAmongCalm(rb, calmNow)) continue;
+      const group = this.links.get(rb.handle);
+      if (group && !group.every((h) => calmNow.has(h) || this.world.getRigidBody(h)?.isSleeping())) continue;
       rb.setLinvel({ x: 0, y: 0, z: 0 }, false);
       rb.setAngvel({ x: 0, y: 0, z: 0 }, false);
       rb.sleep();
@@ -121,6 +130,9 @@ export class Sleeper {
     const wake = this.toWake;
     this.world.forEachActiveRigidBody((rb) => {
       if (!rb.isDynamic()) return;
+      // A body awake wakes the bodies joined to it, moving or not.
+      const group = this.links.get(rb.handle);
+      if (group) for (const h of group) { const ob = this.world.getRigidBody(h); if (ob && ob.isSleeping()) wake.push(ob); }
       // (One lying still does not: two calm neighbours would keep waking each other.)
       const v = rb.linvel(), w = rb.angvel();
       if (v.x * v.x + v.y * v.y + v.z * v.z < 0.0025 && w.x * w.x + w.y * w.y + w.z * w.z < 0.01) return;
