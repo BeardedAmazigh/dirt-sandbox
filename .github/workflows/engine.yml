@@ -29,4 +29,10 @@ jobs:
       - name: Same grains with the committed core
         run: engine/check/run.sh 3000 300 0.1 src/sim/wasm/dirt_core.wasm
       - name: The worker's base64 copy is the committed core
-        run: node -e 'const f=require("fs");const a=f.readFileSync("src/sim/wasm/dirt_core.wasm").toString("base64");const t=f.readFileSync("src/sim/wasm/dirtCore.ts","utf8");if(!t.includes("\""+a+"\"")){console.error("src/sim/wasm/dirtCore.ts is stale: run engine/build.sh");process.exit(1)}'
+        run: |
+          node -e '
+          const f = require("fs");
+          const a = f.readFileSync("src/sim/wasm/dirt_core.wasm").toString("base64");
+          const t = f.readFileSync("src/sim/wasm/dirtCore.ts", "utf8");
+          if (!t.includes("\"" + a + "\"")) { console.error("src/sim/wasm/dirtCore.ts is stale, run engine/build.sh"); process.exit(1); }
+          '
