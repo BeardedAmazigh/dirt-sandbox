@@ -215,6 +215,13 @@ export class Grass {
 
   /** Grass and flowers shown or hidden (a graphics setting). */
   setVisible(on: boolean) { this.mesh.visible = on; this.flowers.visible = on; }
+  /** Share of the tufts drawn (a graphics setting: fewer on slower computers). */
+  private density = 1;
+  setDensity(d: number) {
+    if (d === this.density) return;
+    this.density = d;
+    this.centre.set(1e9, 1e9); // re-seed at the next update
+  }
 
   constructor(scene: THREE.Scene, private terrain: Terrain, veg?: Vegetation | null, private cap = 26000) {
     const geo = veg?.geo.get('grass')?.clone().scale(1.5, 0.85, 1.5) ?? Grass.tuft();
@@ -309,6 +316,7 @@ export class Grass {
       for (let gx = gx0; gx <= gx1 && k < this.cap; gx++) {
         const h1 = hash2(gx, gz), h2 = hash2(gx + 7919, gz - 104729);
         if (h1 > 0.62) continue; // thin the grid so it never reads as rows
+        if (this.density < 1 && hash2(gx * 5 + 3, gz * 11 - 7) > this.density) continue;
         const x = (gx + h2 - 0.5) * sp, z = (gz + h1 * 1.6 - 0.5) * sp;
         if (!T.inBounds(x, z, 1)) continue;
         const ix = Math.round(T.toGrid(x)), iz = Math.round(T.toGrid(z)), i = iz * V + ix;
@@ -568,9 +576,21 @@ export class Boulders {
       for (let c = 0; c < n; c++) spots.push({ x: x + (r() - 0.5) * 3, z: z + (r() - 0.5) * 3, size: 0.3 + r() * r() * 1.1, v: Math.floor(r() * NV) });
     }
     const perVar = new Array(NV).fill(0);
+    // Each one seated on the ground already (its lowest point a little below the surface, as a stone
+    // bedded in the turf) and asleep: dropped from above, the map's couple of hundred boulders would
+    // take the physics a good ten seconds of rolling and trembling to come to rest.
+    const pt = new THREE.Vector3();
     for (const sp of spots) {
-      const y = terrain.heightAt(sp.x, sp.z) + sp.size * Math.max(0.75, far[sp.v] * 0.8);
-      const body = this.makeBody(sp.v, sp.size, sp.x, y, sp.z, this.q.setFromEuler(new THREE.Euler(r() * 3, r() * 3, r() * 3)));
+      const q = this.q.setFromEuler(new THREE.Euler(r() * 3, r() * 3, r() * 3)).clone();
+      const pos = this.geos[sp.v].getAttribute('position') as THREE.BufferAttribute;
+      let rise = 0;
+      for (let i = 0; i < pos.count; i++) {
+        pt.fromBufferAttribute(pos, i).multiplyScalar(sp.size).applyQuaternion(q);
+        rise = Math.max(rise, terrain.heightAt(sp.x + pt.x, sp.z + pt.z) - pt.y);
+      }
+      const y = rise - sp.size * 0.08;
+      const body = this.makeBody(sp.v, sp.size, sp.x, y, sp.z, q);
+      body.sleep();
       this.items.push({ body, variant: sp.v, slot: perVar[sp.v]++, size: sp.size });
     }
     // Room for the rocks a dozer turns up out of the ground.

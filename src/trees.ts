@@ -356,6 +356,14 @@ export class Forest {
     return out.compose(this.v.set(t.x, t.base - 0.12, t.z), this.q, this.sc);
   }
 
+  /** How far round the viewer trees cast shadows (m; a graphics setting). */
+  private shadowReach = SHADOW;
+  setShadowReach(m: number) {
+    if (m === this.shadowReach) return;
+    this.shadowReach = m;
+    this.lodAt.set(1e9, 0, 1e9); // redistribute at the next update
+  }
+
   /** Redistribute trees between the detailed and the distant meshes around the viewer. */
   private relod(view: THREE.Vector3) {
     this.lodAt.copy(view);
@@ -364,7 +372,7 @@ export class Forest {
     for (const t of this.trees) {
       const k = t.species * VARIANTS + t.variant;
       const d = Math.hypot(t.x - view.x, t.z - view.z);
-      const tier = d < SHADOW ? 0 : d < NEAR ? 1 : d < LO ? 2 : 3;
+      const tier = d < this.shadowReach ? 0 : d < NEAR ? 1 : d < LO ? 2 : 3;
       const im = tiers[tier][k];
       const slot = n[tier][k]++;
       im.setMatrixAt(slot, this.matrixOf(t, this.m));

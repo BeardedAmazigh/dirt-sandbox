@@ -2,8 +2,10 @@ import { layout, setLayout, layoutName, localize, onLayoutChange, type Layout } 
 
 /** The player's settings, kept in the browser between visits. */
 export interface Settings {
-  /** Render resolution and shadow detail. */
-  quality: 'low' | 'medium' | 'high';
+  /** Graphics level; 'auto' picks one for the graphics chip and lowers the resolution when it is slow. */
+  quality: 'auto' | 'low' | 'medium' | 'high';
+  /** Version of the graphics settings (older saves move to 'auto'). */
+  gfxVer: number;
   shadows: boolean;
   /** Grass tufts and wild flowers round the camera. */
   grass: boolean;
@@ -20,7 +22,7 @@ export interface Settings {
 
 const STORE = 'dirt-sandbox.settings';
 export const DEFAULTS: Settings = {
-  quality: 'high', shadows: true, grass: true, stats: true, sensitivity: 1, invertY: false,
+  quality: 'auto', gfxVer: 2, shadows: true, grass: true, stats: true, sensitivity: 1, invertY: false,
   master: 0.8, machines: 1, ambience: 0.8, muted: false,
   contours: true, contourStep: 1,
 };
@@ -28,7 +30,12 @@ export const DEFAULTS: Settings = {
 export function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(STORE);
-    if (raw) return { ...DEFAULTS, ...JSON.parse(raw) };
+    if (raw) {
+      const st: Settings = { ...DEFAULTS, ...JSON.parse(raw) };
+      // Saved before there was an automatic level (when HIGH was the default): automatic now.
+      if (st.gfxVer !== DEFAULTS.gfxVer) { st.quality = 'auto'; st.gfxVer = DEFAULTS.gfxVer; }
+      return st;
+    }
   } catch { /* storage blocked or corrupt: defaults */ }
   return { ...DEFAULTS };
 }
@@ -96,6 +103,8 @@ export class GameMenu {
   onChange: ((s: Settings) => void) | null = null;
   /** The simulation switch: whether it can run on the GPU, whether it does, and the switch. */
   sim: { available: () => boolean; onGpu: () => boolean; toggle: () => void } | null = null;
+  /** The level AUTO chose and its resolution (shown beside it), e.g. 'MEDIUM 90%'. */
+  autoLevel = '';
   /** The keys of the machine being driven (HTML grid rows), for the controls page. */
   machineKeys: (() => { name: string; html: string }) | null = null;
   private box: HTMLElement;
@@ -178,7 +187,7 @@ export class GameMenu {
     } else if (page === 'settings') {
       const sim = this.sim;
       html = head('SETTINGS', 'SAVED IN THIS BROWSER') + `
-        <div class="row"><span>GRAPHICS</span>${seg('quality', [['low', 'LOW'], ['medium', 'MEDIUM'], ['high', 'HIGH']], st.quality)}</div>
+        <div class="row"><span>GRAPHICS</span>${seg('quality', [['auto', `AUTO${st.quality === 'auto' && this.autoLevel ? ` · ${this.autoLevel}` : ''}`], ['low', 'LOW'], ['medium', 'MEDIUM'], ['high', 'HIGH']], st.quality)}</div>
         <div class="row"><span>SHADOWS</span>${onOff('shadows')}</div>
         <div class="row"><span>GRASS &amp; FLOWERS</span>${onOff('grass')}</div>
         <div class="row"><span>FPS / SIM LINE</span>${onOff('stats')}</div>
@@ -188,7 +197,7 @@ export class GameMenu {
         <div class="row"><span>INVERT CAMERA</span>${onOff('invertY')}</div>
         <div class="row"><span>KEYBOARD</span>${seg('layout', [['auto', `AUTO${layout() === 'auto' ? ` · ${layoutName()}` : ''}`], ['qwerty', 'QWERTY'], ['azerty', 'AZERTY']], layout())}</div>
         <div class="row"><span>SIMULATION</span>${seg('sim', [['cpu', 'CPU'], ['gpu', 'GPU']], sim?.onGpu() ? 'gpu' : 'cpu', !sim?.available())}</div>
-        <div class="note">Contour lines follow the ground as you dig, with a bolder line every five; <kbd>X</kbd> turns them on and off. Graphics LOW renders at a lower resolution with smaller shadows, for slower computers.${sim?.available() ? '' : ' The GPU simulation needs a browser with WebGPU.'}</div>
+        <div class="note">Contour lines follow the ground as you dig, with a bolder line every five; <kbd>X</kbd> turns them on and off. Graphics AUTO picks a level for your graphics chip and lowers the resolution while it can't keep up; LOW drops outlines, smoothing and most shadows for slower computers.${sim?.available() ? '' : ' The GPU simulation needs a browser with WebGPU.'}</div>
         ${back}`;
     } else if (page === 'audio') {
       html = head('AUDIO', st.muted ? 'MUTED' : '') + `

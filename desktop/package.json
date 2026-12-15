@@ -1,7 +1,7 @@
 {
   "name": "dirt-sandbox-desktop",
   "productName": "Dirt Sandbox",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Dirt Sandbox: a construction sandbox (desktop build)",
   "author": "Dirt Sandbox",
   "main": "main.cjs",

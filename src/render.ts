@@ -33,6 +33,7 @@ uniform vec2 texel;
 uniform float cameraNear;
 uniform float cameraFar;
 uniform float lineWidth;
+uniform float outlines;
 varying vec2 vUv;
 
 float linDepth(vec2 uv) {
@@ -56,6 +57,7 @@ void main() {
   vec4 c0 = texture2D(tNormal, vUv);
   float d0 = linDepth(vUv);
   float edge = 0.0;
+  if (outlines > 0.5) {
   vec2 offs[4];
   offs[0] = vec2(1.0, 0.0); offs[1] = vec2(-1.0, 0.0); offs[2] = vec2(0.0, 1.0); offs[3] = vec2(0.0, -1.0);
   for (int k = 0; k < 4; k++) {
@@ -71,6 +73,7 @@ void main() {
     float e = max(step(0.035, dd), step(0.55, nd));
     if (abs(c0.a - c1.a) > 0.01) e = 1.0;
     edge = max(edge, e);
+  }
   }
   // Fade lines with distance so far forests stay soft.
   edge *= 1.0 - smoothstep(60.0, 220.0, d0);
@@ -126,6 +129,7 @@ export class Renderer {
         cameraNear: { value: 0.1 },
         cameraFar: { value: 1000 },
         lineWidth: { value: 1 },
+        outlines: { value: 1 },
       },
       depthTest: false, depthWrite: false,
     });
@@ -134,20 +138,59 @@ export class Renderer {
     this.quadScene.add(quad);
   }
 
+  private w = 1; private h = 1;
+  /** Share of the screen's resolution the scene is drawn at (scaled up to the screen at the end). */
+  scale = 1;
+  /** Ink outlines round machines, trees and rocks (an extra pass over them). */
+  outlines = true;
+
   resize(w: number, h: number) {
+    this.w = w; this.h = h;
     this.gl.setSize(w, h);
-    const pr = this.gl.getPixelRatio();
-    this.colorRT.setSize(w * pr, h * pr);
-    this.normalRT.setSize(w * pr, h * pr);
-    this.composite.uniforms.texel.value.set(1 / (w * pr), 1 / (h * pr));
+    const pr = this.gl.getPixelRatio() * this.scale;
+    const W = Math.max(1, Math.round(w * pr)), H = Math.max(1, Math.round(h * pr));
+    this.colorRT.setSize(W, H);
+    this.normalRT.setSize(W, H);
+    this.composite.uniforms.texel.value.set(1 / W, 1 / H);
     this.composite.uniforms.lineWidth.value = Math.max(1, pr * 0.9);
+  }
+
+  /** Draw the scene at `s` of the screen's resolution. */
+  setScale(s: number) {
+    if (Math.abs(s - this.scale) < 1e-3) return;
+    this.scale = s;
+    this.resize(this.w, this.h);
+  }
+
+  /** Multisampling of the scene (0, 2 or 4 samples a pixel). */
+  setSamples(n: number) {
+    if (this.colorRT.samples === n) return;
+    this.colorRT.samples = n;
+    this.colorRT.dispose(); // rebuilt with the new sample count when next drawn to
   }
 
   render(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     const gl = this.gl;
-    const bg = scene.background;
 
+    this.composite.uniforms.outlines.value = this.outlines ? 1 : 0;
     // 1) Normal/flag/depth pass: terrain (flag 0.5) then outlined objects (flag 1).
+    if (this.outlines) this.outlinePass(scene, camera);
+
+    // 2) Lit colour pass.
+    gl.autoClear = true;
+    gl.setRenderTarget(this.colorRT);
+    gl.render(scene, camera);
+
+    // 3) Composite to screen.
+    this.composite.uniforms.cameraNear.value = camera.near;
+    this.composite.uniforms.cameraFar.value = camera.far;
+    gl.setRenderTarget(null);
+    gl.render(this.quadScene, this.quadCam);
+  }
+
+  private outlinePass(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+    const gl = this.gl;
+    const bg = scene.background;
     scene.background = null;
     scene.overrideMaterial = this.normalMat;
     gl.setRenderTarget(this.normalRT);
@@ -167,16 +210,5 @@ export class Renderer {
     scene.overrideMaterial = null;
     scene.background = bg;
     gl.shadowMap.autoUpdate = shadowAuto;
-
-    // 2) Lit colour pass.
-    gl.autoClear = true;
-    gl.setRenderTarget(this.colorRT);
-    gl.render(scene, camera);
-
-    // 3) Composite to screen.
-    this.composite.uniforms.cameraNear.value = camera.near;
-    this.composite.uniforms.cameraFar.value = camera.far;
-    gl.setRenderTarget(null);
-    gl.render(this.quadScene, this.quadCam);
   }
 }

@@ -173,6 +173,22 @@ It is marked **SPECIAL** in the panel. Special machines are meant to be unlocked
 Stack: TypeScript, Vite, three.js (WebGL2), Rapier (WASM).
 
 - **Walking excavator** (`src/legs.ts`, `src/walkerModel.ts`): a massive 100 t excavator on four legs instead of tracks, built at 1.5 times the size it was first fitted at (`WALKER_SCALE` = 1.5 in `src/walkerModel.ts` scales the model, its colliders and its gait together): its body stands over 4 m up, its feet span about 12 m, and its arm reaches about 14 m with an 11.8 m³ bucket; the house, arm, digging and machine contacts are the excavator's, scaled to its bucket: what the rams cut and shove before they slow or stall goes up with the bucket's size (on its much stronger rams), so it takes a full bite and curls through the ground as readily as the small machine. Its deep bucket opens to 65° past the stick line (the excavator's 12°), so it dumps clean. Each leg is a hip, thigh, shin and foot posed by two-bone IK. A planted foot is a vertical spring-damper actuator that holds its hip at standing height within the leg's reach, and it pushes the body sideways by grip on the ground (friction-limited, so a foot overloaded sideways slides). It walks with a crawl gait, one leg at a time (back left, front left, back right, front right), and before each step it sways the body so the whole machine's centre of mass, arm and load included, sits inside the triangle of the three feet that stay down. Swinging feet lift on an arc and land where the stride will need them, on the ground they find; landing presses loose fill down. It turns on the spot, steps over trenches and up ledges (the smaller first version managed a 1.1 m trench and a 0.6 m ledge; its stride and step height have grown with it), climbs 30° slopes and walks into and out of a pit.
+## Running well on slower computers
+
+- **Graphics AUTO** (the default) picks MEDIUM on a graphics chip built into the processor
+  (Intel HD/UHD/Iris, AMD Radeon Vega/“Radeon Graphics” APUs) and HIGH on a graphics card. It also
+  watches the frame time: when frames run late while the game's own code takes well under the
+  frame, the graphics chip is what's slow, and the scene is drawn at a lower resolution (down to
+  60%), climbing back when there's room. If the processor is what's slow, it leaves the resolution
+  alone. Settings → Graphics shows the level it chose and the resolution.
+- **LOW / MEDIUM / HIGH** set smoothing (none / 2× / 4×), the ink outlines (off on LOW), the
+  shadow map, how far trees and machines cast shadows, and grass density.
+- **Physics sleep.** Loose things that have come to rest (boulders, logs, the yard's blocks and
+  cabins, parked machines) are put to sleep and cost nothing until something touches them, the
+  ground under them is dug, or a woken neighbour moves. The map starts asleep. On a 4-core
+  processor this took the physics step at rest from ~12 ms to ~1 ms, and while digging from ~10 ms
+  to ~3–4 ms, which matters most: the game runs up to two physics steps a frame.
+
 ## Windows desktop version (installable EXE)
 
 `desktop/` wraps the same game in Electron and packs it into a per-user Windows

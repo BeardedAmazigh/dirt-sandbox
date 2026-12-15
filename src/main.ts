@@ -3,6 +3,8 @@ import { traces } from './traces';
 import { GameMenu, type Settings } from './menu';
 import { HELP } from './hud';
 import RAPIER from '@dimforge/rapier3d-compat';
+import { Sleeper } from './sleeper';
+import { AutoScale, gpuInfo, PRESETS, type Preset } from './quality';
 import { Renderer } from './render';
 import { Terrain, HALF, CELL, contours } from './terrain';
 import { createSky, createLights, createFarTerrain, Grass, Boulders, Bushes, Rocks, River } from './scenery';
@@ -147,6 +149,7 @@ async function main() {
   grains.onNativeCut = (x, y, z, vol, spread) => stones.fromBucket(x, y, z, vol, spread);
   new Rocks(scene, world, terrain, rockPack);
   const props = new Props(scene, world, terrain);
+  let sleeperRef: Sleeper | null = null;
   terrain.onSurfaceChanged = (x0, z0, x1, z1) => {
     grass.onSurfaceChanged(x0, z0, x1, z1);
     bushes.onSurfaceChanged(x0, z0, x1, z1);
@@ -155,6 +158,7 @@ async function main() {
     forest.onSurfaceChanged(x0, z0, x1, z1);
     water.onSurfaceChanged(x0, z0, x1, z1);
     props.onSurfaceChanged(x0, z0, x1, z1);
+    sleeperRef?.wakeArea(x0 * CELL - HALF, z0 * CELL - HALF, x1 * CELL - HALF, z1 * CELL - HALF);
   };
 
   // Invisible walls at the plot boundary.
@@ -302,10 +306,41 @@ async function main() {
   menu.onReset = () => resetMachine();
   menu.sim = { available: () => grains.gpuAvailable || water.gpuAvailable, onGpu: simOnGpu, toggle: () => toggleSim() };
   menu.machineKeys = () => ({ name: active.name, html: HELP[active.name] ?? '' });
+  // Graphics level: AUTO takes MEDIUM on a graphics chip built into the processor, HIGH otherwise,
+  // and lowers the resolution while the chip can't keep up (see AutoScale).
+  const gpu = gpuInfo(renderer.gl);
+  let preset: Preset = PRESETS.high, autoScale: AutoScale | null = null;
+  const machineMeshes = machines.map((m) => { const l: THREE.Object3D[] = []; m.root.traverse((o) => { if ((o as THREE.Mesh).isMesh && o.castShadow) l.push(o); }); return l; });
+  let shadowCheck = 0;
+  /** Machines far from the camera stop casting shadows (most of what is drawn in the shadow pass). */
+  const machineShadows = (dt: number) => {
+    if ((shadowCheck -= dt) > 0) return;
+    shadowCheck = 0.5;
+    const r2 = preset.machineShadows * preset.machineShadows;
+    machines.forEach((m, i) => {
+      const p = m.root.position, on = (p.x - cam.target.x) ** 2 + (p.z - cam.target.z) ** 2 < r2;
+      for (const o of machineMeshes[i]) o.castShadow = on;
+    });
+  };
   const applySettings = (st: Settings) => {
-    const pr = st.quality === 'low' ? 0.7 : st.quality === 'medium' ? 1 : Math.min(window.devicePixelRatio, 2);
+    const level = st.quality === 'auto' ? (gpu.integrated ? 'medium' : 'high') : st.quality;
+    preset = PRESETS[level];
+    if (st.quality === 'auto') {
+      const min = gpu.integrated ? 0.6 : 0.7;
+      if (!autoScale) autoScale = new AutoScale(min, preset.maxScale);
+      autoScale.min = min; autoScale.max = preset.maxScale; autoScale.scale = Math.min(autoScale.scale, preset.maxScale);
+    } else autoScale = null;
+    const scale = autoScale ? autoScale.scale : preset.maxScale;
+    menu.autoLevel = st.quality === 'auto' ? `${level.toUpperCase()}${scale < 1 ? ` ${Math.round(scale * 100)}%` : ''}` : '';
+    const pr = Math.min(window.devicePixelRatio, 2);
     if (renderer.gl.getPixelRatio() !== pr) { renderer.gl.setPixelRatio(pr); resize(); }
-    const map = st.quality === 'low' ? 1024 : 2048;
+    renderer.setScale(scale);
+    renderer.setSamples(preset.samples);
+    renderer.outlines = preset.outlines;
+    grass.setDensity(preset.grass);
+    forest.setShadowReach(preset.treeShadows);
+    shadowCheck = 0;
+    const map = preset.shadowMap;
     if (sun.castShadow !== st.shadows || sun.shadow.mapSize.x !== map) {
       sun.castShadow = st.shadows;
       sun.shadow.mapSize.set(map, map);
@@ -355,10 +390,25 @@ async function main() {
   const ctl: ExcavatorInput = { throttle: 0, steer: 0, swing: 0, boom: 0, stick: 0, bucket: 0, aux1: 0, aux2: 0 };
   const idle: ExcavatorInput = { throttle: 0, steer: 0, swing: 0, boom: 0, stick: 0, bucket: 0, aux1: 0, aux2: 0 };
 
+  // Things at rest sleep (see Sleeper): the whole map starts asleep, as it was built resting.
+  // (Not the walking excavator: its legs keep footing state that does not survive a sleep.)
+  const restless = walker ? [walker] : [];
+  const sleeper = new Sleeper(world, PHYSICS_DT, new Set(machines.map((m) => m.body.handle)),
+    (x, z) => terrain.inBounds(x, z, 0) ? terrain.heightAt(x, z) : -Infinity);
+  // (Ground edits made while building the map go into its collider first, and new bodies only take
+  // to sleep once the physics has stepped them once.)
+  terrain.update(0);
+  world.step();
+  sleeper.settleAll();
+  sleeperRef = sleeper;
+  const keepAwake = new Set<number>();
+  /** Parked machines asleep (not stepped). */
+  const dozing = new Set<Machine>();
+
   // Expose for automated tests / debugging.
   (window as unknown as { __game: unknown }).__game = {
     THREE, scene, excavator, loader, backhoe, dozer, crawler, grader, truck, hauler, crane, crane2, car, wagon, walker, machines, gearOf: (m: Machine) => gearOf(m), terrain, grains, rubble, boulders, stones, forest, props, water, audio, ctl, world, cam, renderer,
-    welcome, bar,
+    welcome, bar, sleeper, gpu, menu, applySettings: () => applySettings(menu.settings), get autoScale() { return autoScale; }, get preset() { return preset; },
     get active() { return active; },
     setActive: (m: Machine) => { active = m; },
     overrideInput: null as null | Partial<ExcavatorInput>,
@@ -425,7 +475,14 @@ async function main() {
     if (input.consume('reset')) resetMachine();
     if (input.consume('switch') && machines.length > 1) active = driving = machines[(machines.indexOf(active) + 1) % machines.length];
     if (input.consume('seat') && 'toggleSeat' in active) active.toggleSeat();
-    for (const m of machines) m.step(PHYSICS_DT, playing && m === active ? ctl : idle);
+    // Parked machines that have come to rest sleep (see Sleeper) and are not stepped until woken.
+    if (active.body.isSleeping()) active.body.wakeUp();
+    for (const m of machines) {
+      if (m !== active && m.body.isSleeping() && m !== walker) { dozing.add(m); continue; }
+      // Woken (bumped, or moved): what it remembered of its contacts and footing is stale.
+      if (dozing.delete(m)) m.resetContacts();
+      m.step(PHYSICS_DT, playing && m === active ? ctl : idle);
+    }
     // The earth in motion: grains in and around the buckets, under gravity and friction.
     grains.step(PHYSICS_DT);
     forest.beforeStep(treeHitters);
@@ -435,7 +492,9 @@ async function main() {
     forest.step(PHYSICS_DT, treeHitters);
     props.step(PHYSICS_DT, treeHitters);
     terrain.relax(4);
+    { keepAwake.clear(); keepAwake.add(active.body.handle); for (const m of restless) keepAwake.add(m.body.handle); const a = active.body.translation(); sleeper.step(keepAwake, cam.target.x, cam.target.z, a.x, a.z); }
   }
+
 
   function resetMachine() {
     const m = active;
@@ -486,8 +545,10 @@ async function main() {
   function frame(now: number) {
     // Tests can hold the game still (nothing simulated or drawn) while they step it themselves.
     if ((game as unknown as { paused?: boolean }).paused) { last = now; requestAnimationFrame(frame); return; }
-    const dt = Math.min(0.1, (now - last) / 1000);
+    const rawDt = (now - last) / 1000;
+    const dt = Math.min(0.1, rawDt);
     last = now;
+    const cpu0 = performance.now();
     fpsSmooth += (1 / Math.max(dt, 1e-3) - fpsSmooth) * 0.05;
 
     // The menu holds the game still: nothing is simulated, the scene is still drawn behind it.
@@ -559,7 +620,14 @@ async function main() {
     hud.setSim(simOnGpu(), grains.gpuAvailable || water.gpuAvailable);
     { const g = gearOf(active); hud.update(active, grains.count, fpsSmooth, audio.muted, { gear: g.gear, of: GEAR_SHARE.length, top: active.topSpeed * GEAR_SHARE[g.gear - 1], cruise: g.cruise }, simLabel()); }
 
+    machineShadows(dt);
     renderer.render(scene, camera);
+    // Automatic resolution (not while a menu or the garage is up: their frames say little).
+    if (autoScale && !welcome.open && rawDt < 0.5 && autoScale.update(rawDt, performance.now() - cpu0)) {
+      renderer.setScale(autoScale.scale);
+      const level = gpu.integrated ? 'MEDIUM' : 'HIGH';
+      menu.autoLevel = `${level}${autoScale.scale < 1 ? ` ${Math.round(autoScale.scale * 100)}%` : ''}`;
+    }
     requestAnimationFrame(frame);
   }
 
