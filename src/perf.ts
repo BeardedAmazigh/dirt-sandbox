@@ -16,15 +16,18 @@ export const FRAME_SECTIONS = ['sim', 'scene', 'render'] as const;
 
 class Laps {
   on = false;
-  private t = 0;
+  /** NaN until start(): a lap with no start is not counted. */
+  private t = NaN;
   /** This step's or frame's time per section (ms). */
   readonly acc: Float64Array;
   constructor(n: number) { this.acc = new Float64Array(n); }
   start() { if (this.on) { this.t = performance.now(); } }
+  /** Turns timing on from the next start(), with nothing carried over. */
+  arm() { this.on = true; this.t = NaN; this.acc.fill(0); }
   lap(i: number) {
     if (!this.on) return;
     const n = performance.now();
-    this.acc[i] += n - this.t;
+    if (this.t === this.t) this.acc[i] += n - this.t;
     this.t = n;
   }
   /** Hands this step's or frame's times to `into`, and clears them. */

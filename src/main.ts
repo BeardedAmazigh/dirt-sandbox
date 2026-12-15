@@ -420,6 +420,7 @@ async function main() {
   let bench: Bench | null = null;
   /** Automatic resolution held still (during a benchmark). */
   let scaleHeld = false;
+  let simOnlyFrames = 0;
   let last = performance.now();
   let fpsSmooth = 60;
   const totalAtStart = terrain.totalMaterial();
@@ -612,6 +613,7 @@ async function main() {
     let steps = 0;
     // At most two steps a frame: when a frame runs late, catching up in full makes the next one later
     // still (and the frame rate collapses); the simulation runs a little slow instead.
+    if (bench?.simOnly) { for (; steps < 8; steps++) physicsStep(); acc = 0; }
     while (acc >= PHYSICS_DT && steps < 2) {
       physicsStep();
       acc -= PHYSICS_DT;
@@ -678,9 +680,12 @@ async function main() {
 
     machineShadows(dt);
     frameLaps.lap(1);
-    bench?.gpu.begin();
-    renderer.render(scene, camera);
-    bench?.gpu.end();
+    // (The simulation-only benchmark draws one frame in twenty, to show where it is.)
+    if (!bench?.simOnly || ++simOnlyFrames % 20 === 0) {
+      bench?.gpu.begin();
+      renderer.render(scene, camera);
+      bench?.gpu.end();
+    }
     frameLaps.lap(2);
     // Automatic resolution (not while a menu or the garage is up: their frames say little).
     if (autoScale && !scaleHeld && !welcome.open && rawDt < 0.5 && autoScale.update(rawDt, performance.now() - cpu0)) {

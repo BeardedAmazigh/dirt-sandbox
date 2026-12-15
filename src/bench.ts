@@ -190,10 +190,19 @@ export class Bench {
   private waterMs: number[] = [];
   private measuring = false;
   private frameSteps = 0;
+  /** The benchmark's own work in this frame (scripted controls, pouring grains): taken out of 'sim'. */
+  private scriptMs = 0;
+  private scriptRec: number[] = [];
   readonly results: ScenarioResult[] = [];
   readonly gpu: GpuTimer;
   private panel: HTMLDivElement;
   done = false;
+  /**
+   * Simulation only (?benchmode=sim): eight physics steps a frame and one frame drawn in twenty.
+   * For machines without a real GPU (CI, the cloud): the step timings are exact, the frame rates
+   * mean nothing.
+   */
+  readonly simOnly = new URLSearchParams(location.search).get('benchmode') === 'sim';
 
   constructor(private h: BenchHost, names: string[]) {
     const all = names.includes('all') ? SCENARIOS : SCENARIOS.filter((s) => names.includes(s.name));
@@ -213,9 +222,10 @@ export class Bench {
   beforeStep() {
     const s = this.cur;
     if (!s) return;
+    const t0 = this.measuring ? performance.now() : 0;
     this.h.setInput(s.input(this.t, this.h));
     s.step?.(this.t, this.h);
-    stepLaps.on = frameLaps.on = this.measuring;
+    if (this.measuring) this.scriptMs += performance.now() - t0;
   }
 
   /** After the step: its section times, and the clock. */
@@ -234,6 +244,7 @@ export class Bench {
     if (!s) return;
     if (this.measuring) {
       frameLaps.take(this.frameRec);
+      this.scriptRec.push(this.scriptMs);
       this.frameMs.push(rawDtMs);
       this.stepsInFrame.push(this.frameSteps);
       this.grainN.push(this.h.grains.count);
@@ -242,6 +253,7 @@ export class Bench {
       if (this.h.water.threadMs !== undefined) this.waterMs.push(this.h.water.threadMs);
     }
     this.frameSteps = 0;
+    this.scriptMs = 0;
     if (!this.measuring && this.t >= s.warm) this.startMeasuring();
     else if (this.measuring && this.t >= s.warm + s.measure) { this.finish(s); this.next(); }
     else if (this.steps % 30 === 0) this.progress();
@@ -249,10 +261,12 @@ export class Bench {
 
   private startMeasuring() {
     this.measuring = true;
+    // On from the next step and the next frame: both start their clocks at their beginning.
+    stepLaps.arm(); frameLaps.arm();
     this.wall0 = performance.now();
     this.stepRec = STEP_SECTIONS.map(() => []);
     this.frameRec = FRAME_SECTIONS.map(() => []);
-    this.frameMs = []; this.stepsInFrame = []; this.grainN = []; this.awake = []; this.soil = []; this.waterMs = [];
+    this.frameMs = []; this.scriptRec = []; this.stepsInFrame = []; this.grainN = []; this.awake = []; this.soil = []; this.waterMs = [];
     this.gpu.done.length = 0;
     this.steps = 0;
   }
@@ -272,6 +286,7 @@ export class Bench {
     stepMs.total = stat(totals);
     const frameCpuMs: Record<string, number> = {};
     FRAME_SECTIONS.forEach((k, i) => { frameCpuMs[k] = r2(stat(this.frameRec[i]).avg); });
+    frameCpuMs.sim = r2(frameCpuMs.sim - stat(this.scriptRec).avg);
     const cpuPerFrame = FRAME_SECTIONS.reduce((a, k) => a + frameCpuMs[k], 0);
     const avgFrame = ft.reduce((a, b) => a + b, 0) / Math.max(1, ft.length);
     const avg = (a: number[]) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
@@ -327,7 +342,7 @@ export class Bench {
 
   private async report() {
     this.done = true;
-    const env: Record<string, string | number | boolean> = { ...this.h.info(), gpuTimer: this.gpu.available };
+    const env: Record<string, string | number | boolean> = { ...this.h.info(), gpuTimer: this.gpu.available, mode: this.simOnly ? 'simulation only: frame rates and render times are not meaningful' : 'real time' };
     const mem = await this.memory();
     const json = { version: 1, date: new Date().toISOString(), env, memory: mem, results: this.results };
     (window as unknown as { __benchReport: unknown }).__benchReport = json;
