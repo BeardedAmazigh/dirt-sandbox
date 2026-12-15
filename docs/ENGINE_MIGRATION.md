@@ -6,10 +6,130 @@ Technical migration document. Each stage adds a section here; earlier sections a
 |---|---|
 | 1. Source audit | **Done** (this document, 2026-12-15) |
 | 2. Performance baseline | **Tooling done**; reference-machine numbers in; waiting for real-hardware reports |
-| 3. Rust core | Not started |
+| 3. Rust core | **Done, behind a switch** (`?core=rust`): the grain kernel in Rust, bit-identical to the TypeScript, 1.3× faster per thread; waiting for approval to start Stage 4 |
 | 4. Progressive migration | Not started |
 | 5. Optimization | Not started |
 | 6. Final validation | Not started |
+
+---
+
+## Stage 3: Rust core, first slice
+
+### 3.1 What was built
+
+| File | What |
+|---|---|
+| `engine/Cargo.toml` (new) | Cargo workspace: `dirt_core`, `dirt_wasm`. Release profile: LTO, one codegen unit, `panic = "abort"` |
+| `engine/dirt_core/src/slab.rs` (new) | The slab kernel, ported one-to-one from `src/sim/grainSlab.ts`: predict, spatial hash (counting sort), neighbour pairs, grain contacts (Gauss-Seidel), buckets / truck beds / ground, finish. Same passes, constants, data layout (the `REC` = 68 records), and order of operations |
+| `engine/dirt_core/src/js.rs` (new) | JavaScript's number rules where Rust's differ: `Math.min/max` (NaN, -0), `Math.sign`, `x \| 0`, typed-array reads out of range (NaN), `Math.sqrt(x) \|\| 1` |
+| `engine/dirt_core/tests/settle.rs` (new) | Native test: a column of 400 grains falls and comes to rest on the ground, no NaN |
+| `engine/dirt_wasm/src/lib.rs` (new) | The browser build: a plain C-ABI WebAssembly module, 48 kB. The slab's arrays live in its memory; the worker writes and reads them through typed-array views |
+| `engine/build.sh` (new) | Builds the core and writes `src/sim/wasm/dirt_core.wasm` and its base64 copy `src/sim/wasm/dirtCore.ts`. Both are committed, so the game, Pages and the EXE build without Rust |
+| `engine/check/` (new) | `run.sh`: runs both kernels in lock step on the same scene (bumpy ground, a moving bucket that opens and closes, a truck bed with a heap, 10–20 % ghosts), compares every array bit for bit after every pass, then times each alone |
+| `src/sim/rustSlab.ts` (new) | `RustSlab`: the Rust kernel behind the same interface as the TypeScript `Slab`, so the worker drives either the same way |
+| `src/sim/coreWasm.ts` (new) | Loads each worker thread's instance of the core |
+| `src/sim/grainWorker.ts` | `?core=rust` uses `RustSlab`. `?core=check` runs both kernels on every pass of every slab and reports any difference. If WebAssembly is missing or fails to start, the thread uses the TypeScript kernel and says so |
+| `src/sim/grainsWorker.ts`, `src/granular.ts` | Pass the switch to the threads; collect which kernel each runs and the check results |
+| `src/bench.ts`, `src/main.ts` | The report records the kernel, the check result, and the soil threads' **solve time per 1,000 own grains** (compares kernels whatever the grain count). The status line shows "(Rust core)" |
+| `.github/workflows/engine.yml` (new) | On changes to the core or the kernel: native tests, a fresh WebAssembly build, the bit-for-bit comparison with both the fresh and the committed core, and a check that the base64 copy is current |
+
+**How to use it**
+- `?core=rust`: the soil threads run the Rust kernel.
+- `?core=check`: both, compared on the game's own steps. The benchmark report shows "Kernel check: N passes compared, 0 differed".
+- No switch: the TypeScript kernel, as before. Default for now (see 3.5).
+- Rebuild after changing `engine/`: `engine/build.sh` (needs `rustup target add wasm32-unknown-unknown`). Equivalence check: `engine/check/run.sh`.
+
+### 3.2 Decisions, and where they differ from the Stage 1 plan
+
+1. **Bit-identical, not "close enough".**
+   - The Rust reads each f32 into f64, computes in f64 in the TypeScript's order, and stores f32, exactly as JavaScript does with `Float32Array`. Rust does not fuse multiply-adds on its own, and WebAssembly's f64 arithmetic is IEEE.
+   - So the two kernels give the same grains, and "no change in particle behaviour" is proven pass by pass rather than argued from statistics.
+   - It also means the two can be swapped mid-game, and threads on different kernels agree.
+2. **No wasm-bindgen / wasm-pack** (the plan named them).
+   - The interface is about twenty functions taking numbers and returning pointers. A plain C ABI needs no generated JavaScript glue, no build tool beyond `cargo`, and no network access to build.
+   - `wasm-bindgen` can come in later if the bridge grows richer types.
+3. **One module, `slab.rs`, not the planned `grain_store` / `spatial_grid` / `grain_solver` / `ground` / `memory`.**
+   - A one-to-one port is easier to check against its original when it keeps the original's shape.
+   - The split belongs to Stage 4, when the coordinator moves too and the pieces get a second user.
+4. **The `.wasm` is committed** (48 kB, plus a 64 kB base64 copy).
+   - Pages and the desktop build need no Rust toolchain.
+   - CI proves the committed core still matches the TypeScript bit for bit.
+5. **Inlined as base64, not fetched.**
+   - The published artifact runs in a sandboxed frame where serving a separate `.wasm` file is not guaranteed. Rapier ships the same way.
+   - Vite's `?inline` does not work for `.wasm` in this version (its WebAssembly plugin takes the import). Hence the generated `dirtCore.ts`.
+6. **No SIMD.**
+   - A `simd128` build was measured: 1.09× against 1.16× without it, at the time.
+   - The grain contacts are Gauss-Seidel: each pair moves grains the next pair reads, so there is nothing to do four at a time without changing the solver.
+7. **No threads inside the core.** The worker pool, slabs and halo exchange stay as they are (Stage 5 will look at shared memory where the host allows it).
+8. **Memory.**
+   - Each thread's ground heights (16.8 MB) now live in the module's memory instead of a JavaScript array: moved, not duplicated.
+   - The grains are written into the module's memory once per step, where the TypeScript wrote them into its own arrays. That is the same copy as before, not an extra one.
+   - A step's records (a few kB) are copied in each step; bucket shapes when a machine is loaded.
+
+### 3.3 Optimisations that keep the results identical
+
+The first straight port was only 1.16× faster than the JavaScript, below the gate. Profiling the passes showed three costs that are not arithmetic:
+
+| Pass | Change | Why it is still exact |
+|---|---|---|
+| Contacts | Each pair's two grains are held in f32 locals between updates, and the indices are checked once per pass instead of on every read | The locals hold exactly what the TypeScript reads back from its `Float32Array` after each write |
+| Neighbour gathering | Positions and cells are copied into hash order before the walk. Each hash cell's [start, end) sits in one array (one memory read per lookup, not two). The 14 neighbour cells' spans are reused while consecutive grains share a cell | The same pairs in the same order: only where the data sits in memory changes |
+| Ground | Bilinear height reads go straight to the four vertices once the clamped coordinate is known to be valid | Same values. The NaN path keeps JavaScript's out-of-range reads |
+
+What is left in contacts is two square roots and four divisions per pair. That is the floor for an exact port: making it faster means changing the maths (f32, reciprocal square roots), which changes the grains. That is not done here.
+
+### 3.4 Results
+
+**Equivalence.**
+
+| Test | Passes compared | Differences |
+|---|---|---|
+| `engine/check` (Node), 3,000 grains, 300 steps, bucket + bed + ghosts | 6,000 | **0** |
+| `engine/check`, 6,000 grains | 6,000 | **0** |
+| `engine/check`, 12,000 grains | 6,000 | **0** |
+| In game, `?core=check`, 2 threads with halo exchange, grains-3k pour | 24,480 | **0** |
+| In game, `?core=check`, dig + dozer + haul (buckets cutting and dumping, a truck bed, 2 threads with halo exchange, about 2,500 grains) | 112,140 | **0** |
+
+**Speed per thread** (the decision gate). Kernel time per step, best of 3, from the same settled pile, Node 22 (V8, as in Chrome), reference machine:
+
+| Grains | TypeScript ms | Rust ms | Speed-up |
+|---|---|---|---|
+| 3,000 | 8.2–9.2 | 6.1–6.8 | **1.31–1.35×** |
+
+By pass, at 3,000 grains (ms per step): gather 2.43 → 1.71, contacts 2.04 → 1.90, boundary 3.35 → 2.20, hash 0.22 → 0.22, predict + finish 0.14 → 0.10.
+
+**In game** (benchmark, simulation-only mode, one soil thread so no halo waits, the same scenes run with `?core=js` and then `?core=rust`):
+
+| Scene | Soil-thread solve per 1,000 grains: TypeScript | Rust | Speed-up | Grains in play (avg / max): TypeScript | Rust |
+|---|---|---|---|---|---|
+| dig | 10.95 ms | 6.29 ms | 1.74× | 2,481 / 2,498 | 2,859 / 3,272 |
+| haul | 12.40 ms | 4.61 ms | 2.69× | 2,497 / 2,498 | 2,557 / 2,709 |
+| grains-3k | 13.18 ms | 5.66 ms | 2.33× | 2,497 / 2,498 | 2,737 / 2,857 |
+
+- The in-game gap is wider than in the controlled test. The game's runs share 4 cores with software rendering, the main thread and the water thread, and the JavaScript kernel appears to suffer more from that than the WebAssembly one. These figures are noisy; real hardware will settle them.
+- What a player gets: with the TypeScript kernel the thread could not keep up with more than the floor of 2,500 grains. With Rust it admitted up to 3,272 (the adaptive cap follows each thread's measured speed).
+- Frame rate on this machine did not change: the main thread (Rapier, machines) limits it, as Stage 2 found.
+
+### 3.5 Decision gate
+
+**Passed.**
+- Rust is 1.31–1.35× faster per thread in the controlled test, and 1.7–2.7× in game, with identical results (0 differences in over 130,000 passes compared, in game and out).
+
+Recommendations:
+1. **Make `?core=rust` the default** once it has been run on real hardware: your PC and the Ryzen 5 3400G, with `?core=check` once and a benchmark with `?core=rust`. It needs no new browser features beyond WebAssembly (every browser since 2017), and falls back to the TypeScript kernel by itself.
+2. **Go on to Stage 4** (see 1.11), in this order:
+   - the coordinator (`coordinate()`, slab cutting, ghosts) into Rust, so a step crosses into WebAssembly once rather than once per pass;
+   - then the ground window, which takes the 16.8 MB height copy per thread down to the area the grains are in (−47 MB per thread on the audit's figures);
+   - then grain bookkeeping on the main thread.
+
+   Rapier remains the largest main-thread cost and is not touched by this work (see 1.7).
+
+### 3.6 Limitations
+
+- All numbers are from the reference machine (4 cores, no GPU). Firefox and Safari have different JavaScript JITs, and WebAssembly usually varies less between browsers than JavaScript does, so the gap may differ there (probably wider). The benchmark report records the kernel, so real-hardware runs with `?core=rust` will show it.
+- The in-game comparison runs with software rendering contending for the same 4 cores, so its absolute numbers are noisy. The per-1,000-grains figure is the one to compare.
+- The coordinator (slab cutting, ghosts, edits) and the halo exchange are still TypeScript. They are Stage 4.
+- Native (non-browser) builds of the core compile and pass their test, but nothing uses them yet.
 
 ---
 

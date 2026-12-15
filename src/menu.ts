@@ -18,6 +18,8 @@ export interface Settings {
   muted: boolean;
   /** Contour lines on the ground, and their spacing (m). */
   contours: boolean; contourStep: number;
+  /** The soil threads' solver: the TypeScript one, or the same solver from the Rust core (from the next start). */
+  core: 'js' | 'rust';
 }
 
 const STORE = 'dirt-sandbox.settings';
@@ -25,6 +27,7 @@ export const DEFAULTS: Settings = {
   quality: 'auto', gfxVer: 2, shadows: true, grass: true, stats: true, sensitivity: 1, invertY: false,
   master: 0.8, machines: 1, ambience: 0.8, muted: false,
   contours: true, contourStep: 1,
+  core: 'js',
 };
 
 export function loadSettings(): Settings {
@@ -198,7 +201,8 @@ export class GameMenu {
         <div class="row"><span>INVERT CAMERA</span>${onOff('invertY')}</div>
         <div class="row"><span>KEYBOARD</span>${seg('layout', [['auto', `AUTO${layout() === 'auto' ? ` · ${layoutName()}` : ''}`], ['qwerty', 'QWERTY'], ['azerty', 'AZERTY']], layout())}</div>
         <div class="row"><span>SIMULATION</span>${seg('sim', [['cpu', 'CPU'], ['gpu', 'GPU']], sim?.onGpu() ? 'gpu' : 'cpu', !sim?.available())}</div>
-        <div class="note">Contour lines follow the ground as you dig, with a bolder line every five; <kbd>X</kbd> turns them on and off. Graphics AUTO picks a level for your graphics chip and lowers the resolution while it can't keep up; LOW drops outlines, smoothing and most shadows for slower computers.${sim?.available() ? '' : ' The GPU simulation needs a browser with WebGPU.'}</div>
+        <div class="row"><span>SOIL SOLVER</span>${seg('core', [['js', 'STANDARD'], ['rust', 'RUST CORE']], st.core)}</div>
+        <div class="note">Contour lines follow the ground as you dig, with a bolder line every five; <kbd>X</kbd> turns them on and off. Graphics AUTO picks a level for your graphics chip and lowers the resolution while it can't keep up; LOW drops outlines, smoothing and most shadows for slower computers.${sim?.available() ? '' : ' The GPU simulation needs a browser with WebGPU.'} SOIL SOLVER: RUST CORE runs the same soil physics from the new Rust engine, faster per core (experimental; it applies the next time the game starts).</div>
         ${back}`;
     } else if (page === 'audio') {
       html = head('AUDIO', st.muted ? 'MUTED' : '') + `
@@ -249,6 +253,7 @@ export class GameMenu {
       if (key === 'quality') this.change('quality', v as Settings['quality']);
       else if (key === 'muted') this.change('muted', v === '1');
       else if (key === 'contourStep') this.change('contourStep', parseFloat(v));
+      else if (key === 'core') this.change('core', v as Settings['core']);
       else this.change(key as 'shadows', v === '1');
     })));
     this.box.querySelectorAll<HTMLInputElement>('input[data-r]').forEach((r) => r.addEventListener('input', () => {

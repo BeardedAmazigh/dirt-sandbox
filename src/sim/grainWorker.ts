@@ -1,6 +1,8 @@
 /// <reference lib="webworker" />
 import { Slab, SlabParams } from './grainSlab';
 import { OP, OP_ADD, OP_MOVE, OP_SETV, OP_SPILL, REC } from './grainLayout';
+import { RustSlab } from './rustSlab';
+import { loadCore } from './coreWasm';
 
 /**
  * One thread of the soil grains' CPU solver (see grainsWorker.ts for the game's side).
@@ -16,7 +18,15 @@ import { OP, OP_ADD, OP_MOVE, OP_SETV, OP_SPILL, REC } from './grainLayout';
  *
  * Messages only, no shared memory: it runs in pages that are not cross-origin isolated (where
  * SharedArrayBuffer is not available), such as the sandboxed frame the game is published in.
+ *
+ * The slab kernel is the TypeScript one (grainSlab.ts) or, with ?core=rust, the Rust simulation
+ * core's (rustSlab.ts, engine/dirt_core), which computes the same grains bit for bit. ?core=check
+ * runs both in lock step on the game's own steps and reports any difference (engine migration,
+ * stage 3: docs/ENGINE_MIGRATION.md).
  */
+
+/** Which slab kernel: the TypeScript one, the Rust core's, or both compared. */
+export type CoreMode = 'js' | 'rust' | 'check';
 
 interface StepMsg {
   t: 'step'; seq: number; n: number; h: number; sub: number;
@@ -41,8 +51,20 @@ const PAIR_MARGIN = 0.03;
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 let id = 0, K = 1;
-let slab: Slab;
+let slab: Slab | RustSlab | undefined;
+/** ?core=check: the Rust kernel, run beside the TypeScript one on the same input. */
+let shadow: RustSlab | null = null;
 let prm: SlabParams;
+/** The kernel this thread runs, and why it is not the one asked for (if not). */
+let coreMode: CoreMode = 'js', coreNote = '';
+/** ?core=check: passes compared, passes that differed, and the first difference. */
+const check = { passes: 0, diffs: 0, first: '' };
+let checkSent = 0;
+
+/** Run now if the slab is ready, else once it is (the Rust core loads asynchronously). */
+function withSlab(f: () => void) {
+  if (slab) f(); else { queue.push(async () => f()); pump(); }
+}
 const ports: MessagePort[] = [];
 /** Halo messages that came before they were waited for, by "from:seq:tag". */
 const inbox = new Map<string, Float32Array>();
@@ -65,7 +87,7 @@ function onPeer(from: number, e: MessageEvent) {
   if (m.t === 'halo') deliver(`${from}:${m.seq}:${m.tag}`, m.d);
   else if (m.t === 'slab') queue.push(() => solveSlab(m as SlabMsg).then((out) => ports[0].postMessage({ t: 'res', seq: m.seq, d: out }, [out.buffer])));
   else if (m.t === 'res') { const r = results.get(from); results.delete(from); r?.(m.d); }
-  else if (m.t === 'shapes') slab.F = m.F;
+  else if (m.t === 'shapes') withSlab(() => setShapes(m.F));
   pump();
 }
 
@@ -87,14 +109,46 @@ async function pump() {
 }
 
 function applyGround(ground: { z0: number; rows: Float32Array }[]) {
-  for (const g of ground) slab.H.set(g.rows, g.z0 * prm.tV);
+  for (const g of ground) {
+    slab!.H.set(g.rows, g.z0 * prm.tV);
+    shadow?.H.set(g.rows, g.z0 * prm.tV);
+  }
+}
+function setShapes(F: Float32Array) {
+  slab!.F = F;
+  if (shadow) shadow.F = F;
+}
+
+/** ?core=check: is the Rust kernel's slab the same as the TypeScript one's, bit for bit? If not, count it and carry on from the TypeScript's. */
+function compare(what: string) {
+  const a = slab!, b = shadow!;
+  const L = (a.m + a.g) * 4;
+  check.passes++;
+  let diff = '';
+  if (what === 'gather' && a.np !== b.np) diff = `pairs ${a.np} vs ${b.np}`;
+  for (const [name, x, y] of [['X', a.X, b.X], ['P', a.P, b.P], ['V', a.V, b.V]] as const) {
+    if (diff) break;
+    const u = new Uint32Array(x.buffer, x.byteOffset, L), v = new Uint32Array(y.buffer, y.byteOffset, L);
+    for (let k = 0; k < L; k++) {
+      if (u[k] !== v[k] && !(Number.isNaN(x[k]) && Number.isNaN(y[k]))) { diff = `${name}[${k}] ${x[k]} vs ${y[k]}`; break; }
+    }
+  }
+  if (!diff) return;
+  check.diffs++;
+  if (!check.first) check.first = `thread ${id} ${what}: ${diff}`;
+  b.X.set(a.X.subarray(0, L)); b.P.set(a.P.subarray(0, L)); b.V.set(a.V.subarray(0, L));
+}
+/** Every kernel pass: on the slab, and in check mode on the shadow too, then compared. */
+function pass(what: string, f: (s: Slab | RustSlab) => void) {
+  f(slab!);
+  if (shadow) { f(shadow); compare(what); }
 }
 
 /** Solve one slab through the step's substeps; returns its own grains (x, y, z, age, vx, vy, vz, 0 each). */
 /** Time this thread spent in its last slab: solving, and waiting for other threads' halos (ms). */
 let lastSolve = 0, lastWait = 0, lastNb = 0;
 async function solveSlab(s: SlabMsg): Promise<Float32Array> {
-  const S = slab;
+  const S = slab!;
   const t0 = performance.now();
   let wait = 0;
   applyGround(s.ground);
@@ -108,17 +162,23 @@ async function solveSlab(s: SlabMsg): Promise<Float32Array> {
     S.X[o] = st[a]; S.X[o + 1] = st[a + 1]; S.X[o + 2] = st[a + 2]; S.X[o + 3] = st[a + 3];
     S.V[o] = st[a + 4]; S.V[o + 1] = st[a + 5]; S.V[o + 2] = st[a + 6]; S.V[o + 3] = 0;
   }
+  if (shadow) {
+    const R = shadow;
+    R.D = s.D; R.nB = s.nB; R.nBed = s.nBed; R.bkOff = s.bkOff; R.bedOff = s.bedOff; R.bedHOff = s.bedHOff;
+    R.ensure(L); R.m = s.m; R.g = s.g;
+    R.X.set(S.X.subarray(0, L * 4)); R.V.set(S.V.subarray(0, L * 4));
+  }
   // Where each ghost block starts.
   const recvAt: number[] = [];
   let at = s.m;
   for (const r of s.recv) { recvAt.push(at); at += r.count; }
   for (let sub = 0; sub < s.sub; sub++) {
-    S.predict(s.h);
-    S.buildHash();
-    S.gatherNeighbours(PAIR_MARGIN);
+    pass('predict', (k) => k.predict(s.h));
+    pass('hash', (k) => k.buildHash());
+    pass('gather', (k) => k.gatherNeighbours(PAIR_MARGIN));
     for (let it = 0; it < prm.iters; it++) {
-      S.contacts();
-      S.boundary(sub);
+      pass('contacts', (k) => k.contacts());
+      pass('boundary', (k) => k.boundary(sub));
       if (!s.send.length && !s.recv.length) continue;
       const tag = sub * prm.iters + it;
       for (const snd of s.send) {
@@ -142,8 +202,14 @@ async function solveSlab(s: SlabMsg): Promise<Float32Array> {
           S.P[o] = d[q + 3]; S.P[o + 1] = d[q + 4]; S.P[o + 2] = d[q + 5];
         }
       });
+      // The shadow takes the same ghosts.
+      if (shadow) { shadow.X.set(S.X.subarray(s.m * 4, L * 4), s.m * 4); shadow.P.set(S.P.subarray(s.m * 4, L * 4), s.m * 4); }
     }
-    S.finish(s.h);
+    pass('finish', (k) => k.finish(s.h));
+  }
+  if (shadow && check.passes - checkSent >= 2000) {
+    checkSent = check.passes;
+    ctx.postMessage({ t: 'check', id, ...check });
   }
   lastWait = wait; lastSolve = performance.now() - t0 - wait; lastNb = s.m ? S.np / s.m : 0;
   const out = new Float32Array(s.m * 8);
@@ -338,7 +404,7 @@ async function coordinate(m: StepMsg) {
     }
   });
   const x = MX.slice(0, n * 4), v = MV.slice(0, n * 4);
-  const stats = { total: performance.now() - tStart, split: tSplit, solve: lastSolve, wait: lastWait, nb: lastNb, m: msgs[0].m, g: msgs[0].g, margin, reachTop, solid: sTr, sub: m.sub, n };
+  const stats = { total: performance.now() - tStart, split: tSplit, solve: lastSolve, wait: lastWait, nb: lastNb, m: msgs[0].m, g: msgs[0].g, margin, reachTop, solid: sTr, sub: m.sub, n, core: coreMode };
   ctx.postMessage({ t: 'snap', seq: m.seq, n, x, v, threads: T, stats }, [x.buffer, v.buffer]);
 }
 
@@ -346,16 +412,35 @@ ctx.onmessage = (e: MessageEvent) => {
   const m = e.data;
   if (m.t === 'init') {
     id = m.id; K = m.K; prm = m.prm;
-    slab = new Slab(prm, m.H);
+    const want: CoreMode = m.core === 'rust' || m.core === 'check' ? m.core : 'js';
+    const H: Float32Array = m.H;
+    // First in the queue: everything after it finds the slab ready.
+    queue.push(async () => {
+      if (want !== 'js') {
+        try {
+          const core = await loadCore();
+          if (want === 'rust') slab = new RustSlab(core, prm, H);
+          else { slab = new Slab(prm, H); shadow = new RustSlab(core, prm, H); }
+          coreMode = want;
+        } catch (err) {
+          // No WebAssembly here (or it failed to start): the TypeScript kernel, which computes the same.
+          coreNote = String(err);
+          console.warn('grain thread', id, 'Rust core unavailable, using the TypeScript kernel:', err);
+        }
+      }
+      slab ??= new Slab(prm, H);
+      ctx.postMessage({ t: 'core', id, mode: coreMode, note: coreNote });
+    });
+    pump();
     for (const [peer, port] of m.ports as [number, MessagePort][]) {
       ports[peer] = port;
       port.onmessage = (ev) => {
-        if (ev.data.t === 'slab-ground') { applyGround(ev.data.ground); return; }
+        if (ev.data.t === 'slab-ground') { const g = ev.data.ground; withSlab(() => applyGround(g)); return; }
         onPeer(peer, ev);
       };
     }
   } else if (m.t === 'shapes') {
-    slab.F = m.F;
+    withSlab(() => setShapes(m.F));
     for (let k = 1; k < K; k++) ports[k].postMessage({ t: 'shapes', F: m.F });
   } else if (m.t === 'step') {
     queue.push(() => coordinate(m as StepMsg));

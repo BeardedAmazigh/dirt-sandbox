@@ -237,6 +237,7 @@ What runs where:
 - **Soil grains on worker threads** (`src/sim/grainsWorker.ts`, `src/sim/grainWorker.ts`, `src/sim/grainSlab.ts`). Every physics step the main thread sends thread 0 what it changed in the grain list, each bucket's and truck body's pose for each substep and any ground that changed (every thread keeps its own copy of the heights). Thread 0 cuts the grains into slabs along the direction they spread most, one slab per thread, each with a margin of "ghost" grains from its neighbours. Every thread solves its slab: a spatial hash, then per substep the grain–grain contacts with Coulomb friction (Gauss–Seidel, pair by pair, as on the main thread), the buckets' shells and cavities, the truck bodies and the ground. After every iteration the threads swap their edge grains directly with each other (message channels between all the threads), so a pile that straddles two slabs behaves as one. Positions and velocities come back to the main thread a step or two later, as from the GPU (see below). The number of threads used goes with the load: a few hundred grains run on one (sharing so few costs more in messages than it saves), thousands on all of them. How many grains are in play at once is fitted to the threads' speed as they run: the threads time every step, and the grains are kept to as many as they solve in 70% of a physics step (at least 2500, at most 3000 per thread and 32,768 in all); past that, digging heaves the earth aside as ground and the longest-resting grains merge into the ground sooner. If the threads still fall behind (a busy machine), steps are never dropped: the next step carries the time of the held ones and the buckets' whole path, in coarser substeps, so the earth stays with the buckets. `?threads=N` in the address sets the number of threads.
 - **Water on a worker thread** (`src/sim/waterWorker.ts`, `src/sim/waterCore.ts`). The thread runs the same pipes model as the main-thread version (only 16×16-cell tiles where water is changing are computed) and sends back the depth and flows of the tiles it computed; the main thread keeps a copy for the surface, splashes, mud and sound, and sends it the ground wherever it is dug or filled.
 - `?sim=cpu` (threads), `?sim=gpu` or `?sim=main` (the old single-threaded solvers on the main thread) in the address override the remembered choice. Browsers without Web Workers use `main`.
+- **Rust simulation core (being phased in):** `?core=rust` runs the soil threads' slab solver from `engine/` (Rust, built to WebAssembly) instead of `grainSlab.ts`. It computes the same grains bit for bit, about 1.3× faster per thread. `?core=check` runs both and reports any difference. The TypeScript solver stays the default until the switch has been tried on more machines. Details, measurements and the plan: `docs/ENGINE_MIGRATION.md`.
 
 ### GPU simulation (optional)
 
@@ -278,7 +279,7 @@ src/
   traces.ts     tyre and track prints on the ground
   carModel.ts   loads and rigs the site car and crew wagon models
   granular.ts   soil grains (PBD; on CPU worker threads, as many as they keep up with, or the GPU up to 32,768; switchable while running), buckets and blades as colliders, digging, truck beds
-  sim/          grid.ts, grainLayout.ts (shared records), grainsWorker.ts + grainWorker.ts + grainSlab.ts (grain thread pool), waterCore.ts + waterWorker.ts (water thread)
+  sim/          grid.ts, grainLayout.ts (shared records), grainsWorker.ts + grainWorker.ts + grainSlab.ts (grain thread pool), rustSlab.ts + coreWasm.ts + wasm/ (the same slab solver from the Rust core), waterCore.ts + waterWorker.ts (water thread)
   gpu/          device.ts (WebGPU device), grainsGpu.ts (grain solver kernels), waterGpu.ts (water on float textures and its surface)
   dirt.ts       static clods on disturbed ground
   mapgen.ts     landform: mountains, river, quarry, soil depth, road, yards, fields
@@ -313,6 +314,8 @@ tools/prep-transporter.mjs  converts the source low-loader model into public/mod
 tools/prep-car.mjs  converts the source car model into public/models/car.glb
 tools/prep-wagon.mjs  converts the source wagon model into public/models/wagon.glb
 tools/lib-prep.mjs  shared steps for the newer prep scripts: texture baking, welding, splitting, simplifying
+engine/        the Rust simulation core (Cargo workspace): dirt_core (the grain slab solver), dirt_wasm (its browser build);
+               build.sh builds it into src/sim/wasm, check/run.sh proves it matches grainSlab.ts bit for bit
 tools/prep-crane.mjs  converts the source crane model into public/models/crane.glb
 tools/prep-walker.mjs  converts the source walking excavator model into public/models/walker.glb
 tools/prep-backhoe.mjs  converts the source backhoe loader model into public/models/backhoe.glb

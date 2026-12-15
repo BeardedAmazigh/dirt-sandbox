@@ -1,0 +1,32 @@
+name: Simulation core (Rust)
+
+# The Rust simulation core (engine/) must compute exactly what the TypeScript solver does, and the
+# .wasm the game ships (src/sim/wasm, committed so the game builds without Rust) must be built from it.
+on:
+  push:
+    paths: ['engine/**', 'src/sim/grainSlab.ts', 'src/sim/rustSlab.ts', 'src/sim/wasm/**', '.github/workflows/engine.yml']
+  pull_request:
+    paths: ['engine/**', 'src/sim/grainSlab.ts', 'src/sim/rustSlab.ts', 'src/sim/wasm/**']
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - name: Native tests
+        run: cargo test --release --manifest-path engine/Cargo.toml
+      - name: Build the browser core
+        run: cargo build --release --target wasm32-unknown-unknown -p dirt_wasm --manifest-path engine/Cargo.toml
+      - name: Same grains as the TypeScript solver, bit for bit (the freshly built core)
+        run: engine/check/run.sh 3000 300 0.1 engine/target/wasm32-unknown-unknown/release/dirt_wasm.wasm
+      - name: Same grains with the committed core
+        run: engine/check/run.sh 3000 300 0.1 src/sim/wasm/dirt_core.wasm
+      - name: The worker's base64 copy is the committed core
+        run: node -e 'const f=require("fs");const a=f.readFileSync("src/sim/wasm/dirt_core.wasm").toString("base64");const t=f.readFileSync("src/sim/wasm/dirtCore.ts","utf8");if(!t.includes("\""+a+"\"")){console.error("src/sim/wasm/dirtCore.ts is stale: run engine/build.sh");process.exit(1)}'

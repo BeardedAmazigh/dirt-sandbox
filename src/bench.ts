@@ -29,7 +29,10 @@ export interface BenchHost {
   terrain: { take(ix: number, iz: number, depth: number): number; heightAt(x: number, z: number): number };
   grains: {
     count: number; backend: string; threadsUsed: number; threadsAvailable: number;
-    threadStats: { total: number; solve: number; wait: number } | null;
+    threadStats: { total: number; solve: number; wait: number; m: number } | null;
+    /** The soil threads' slab kernel ('js', 'rust', 'check'). */
+    core: string;
+    coreCheck: { passes: number; diffs: number; first: string } | null;
     spill(x: number, y: number, z: number, vx: number, vy: number, vz: number): boolean;
   };
   water: { threadMs?: number; backend?: string };
@@ -167,8 +170,10 @@ export interface ScenarioResult {
   /** Main-thread time per physics step by section (ms). */
   stepMs: Record<string, Stat>;
   gpuMs: Stat | null;
-  grains: { avg: number; max: number; backend: string; threads: number };
-  soilThread0Ms: { total: number; solve: number; wait: number } | null;
+  grains: { avg: number; max: number; backend: string; threads: number; core: string };
+  soilThread0Ms: { total: number; solve: number; wait: number; solvePer1k: number } | null;
+  /** ?core=check: kernel passes compared, how many differed (0: the Rust core matched the TypeScript bit for bit). */
+  coreCheck: { passes: number; diffs: number; first: string } | null;
   waterThreadMs: number | null;
   awakeBodies: number;
 }
@@ -186,7 +191,7 @@ export class Bench {
   private stepsInFrame: number[] = [];
   private grainN: number[] = [];
   private awake: number[] = [];
-  private soil: { total: number; solve: number; wait: number }[] = [];
+  private soil: { total: number; solve: number; wait: number; m: number }[] = [];
   private waterMs: number[] = [];
   private measuring = false;
   private frameSteps = 0;
@@ -249,7 +254,7 @@ export class Bench {
       this.stepsInFrame.push(this.frameSteps);
       this.grainN.push(this.h.grains.count);
       let n = 0; this.h.world.forEachActiveRigidBody(() => { n++; }); this.awake.push(n);
-      const st = this.h.grains.threadStats; if (st && this.h.grains.count) this.soil.push({ total: st.total, solve: st.solve, wait: st.wait });
+      const st = this.h.grains.threadStats; if (st && this.h.grains.count) this.soil.push({ total: st.total, solve: st.solve, wait: st.wait, m: st.m });
       if (this.h.water.threadMs !== undefined) this.waterMs.push(this.h.water.threadMs);
     }
     this.frameSteps = 0;
@@ -298,8 +303,13 @@ export class Bench {
       stepsPerFrame: r2(avg(this.stepsInFrame)),
       stepMs: Object.fromEntries(Object.entries(stepMs).map(([k, v]) => [k, round(v)])),
       gpuMs: this.gpu.available && this.gpu.done.length ? round(stat(this.gpu.done)) : null,
-      grains: { avg: Math.round(avg(this.grainN)), max: Math.max(0, ...this.grainN), backend: this.h.grains.backend, threads: this.h.grains.threadsUsed },
-      soilThread0Ms: this.soil.length ? { total: r2(avg(this.soil.map((x) => x.total))), solve: r2(avg(this.soil.map((x) => x.solve))), wait: r2(avg(this.soil.map((x) => x.wait))) } : null,
+      grains: { avg: Math.round(avg(this.grainN)), max: Math.max(0, ...this.grainN), backend: this.h.grains.backend, threads: this.h.grains.threadsUsed, core: this.h.grains.core },
+      soilThread0Ms: this.soil.length ? {
+        total: r2(avg(this.soil.map((x) => x.total))), solve: r2(avg(this.soil.map((x) => x.solve))), wait: r2(avg(this.soil.map((x) => x.wait))),
+        // Solving time per 1000 of the thread's own grains: compares kernels whatever the grain count.
+        solvePer1k: r2(avg(this.soil.filter((x) => x.m > 0).map((x) => (x.solve / x.m) * 1000))),
+      } : null,
+      coreCheck: this.h.grains.coreCheck,
       waterThreadMs: this.waterMs.length ? r2(avg(this.waterMs)) : null,
       awakeBodies: Math.round(avg(this.awake)),
     });
@@ -346,10 +356,12 @@ export class Bench {
     const mem = await this.memory();
     const json = { version: 1, date: new Date().toISOString(), env, memory: mem, results: this.results };
     (window as unknown as { __benchReport: unknown }).__benchReport = json;
-    const rows = this.results.map((r) => `<tr><td>${r.name}</td><td>${r.fpsAvg}</td><td>${r.fps1Low}</td><td>${r.simSpeed}</td><td>${r.stepMs.total.avg}</td><td>${r.stepMs.rapier.avg}</td><td>${r.stepMs.grains.avg}</td><td>${r.stepMs.machines.avg}</td><td>${r.frameCpuMs.render}</td><td>${r.gpuMs ? r.gpuMs.avg : '–'}</td><td>${r.grains.avg}/${r.grains.max}</td><td>${Math.round(r.mainBusy * 100)}%</td></tr>`).join('');
+    const rows = this.results.map((r) => `<tr><td>${r.name}</td><td>${r.fpsAvg}</td><td>${r.fps1Low}</td><td>${r.simSpeed}</td><td>${r.stepMs.total.avg}</td><td>${r.stepMs.rapier.avg}</td><td>${r.stepMs.grains.avg}</td><td>${r.stepMs.machines.avg}</td><td>${r.frameCpuMs.render}</td><td>${r.gpuMs ? r.gpuMs.avg : '–'}</td><td>${r.grains.avg}/${r.grains.max}</td><td>${r.soilThread0Ms ? r.soilThread0Ms.solvePer1k : '–'}</td><td>${Math.round(r.mainBusy * 100)}%</td></tr>`).join('');
+    const chk = this.results.map((r) => r.coreCheck).filter((c) => c) as { passes: number; diffs: number; first: string }[];
+    const checkLine = chk.length ? `<br>Kernel check: ${chk[chk.length - 1].passes} passes compared, ${chk[chk.length - 1].diffs} differed${chk[chk.length - 1].first ? ` (first: ${chk[chk.length - 1].first.replace(/</g, '&lt;')})` : ''}` : '';
     const text = JSON.stringify(json);
-    this.panel.innerHTML = `<b style="color:#e8b04a">BENCHMARK DONE</b> · ${env.gpu ?? ''} · ${env.cores} threads<br>
-      <table style="border-collapse:collapse;margin:6px 0" cellpadding="3"><tr style="color:#e8b04a;text-align:left"><th>scenario</th><th>FPS</th><th>1% low</th><th>sim speed</th><th>step ms</th><th>rapier</th><th>grains</th><th>machines</th><th>render ms</th><th>GPU ms</th><th>grains avg/max</th><th>main busy</th></tr>${rows}</table>
+    this.panel.innerHTML = `<b style="color:#e8b04a">BENCHMARK DONE</b> · ${env.gpu ?? ''} · ${env.cores} threads · soil kernel ${env.grainCore}${checkLine}<br>
+      <table style="border-collapse:collapse;margin:6px 0" cellpadding="3"><tr style="color:#e8b04a;text-align:left"><th>scenario</th><th>FPS</th><th>1% low</th><th>sim speed</th><th>step ms</th><th>rapier</th><th>grains</th><th>machines</th><th>render ms</th><th>GPU ms</th><th>grains avg/max</th><th>soil ms /1k grains</th><th>main busy</th></tr>${rows}</table>
       Memory: ${Object.entries(mem).map(([k, v]) => `${k} ${v}`).join(' · ')}<br>
       <button id="bench-copy" style="margin:8px 8px 4px 0;padding:6px 12px;background:#e8b04a;color:#1d1a14;border:0;border-radius:6px;font:inherit;cursor:pointer">COPY REPORT</button>
       <button id="bench-save" style="padding:6px 12px;background:none;color:#f1e8d6;border:1px solid #e8b04a;border-radius:6px;font:inherit;cursor:pointer">SAVE AS FILE</button>

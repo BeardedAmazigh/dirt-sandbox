@@ -26,6 +26,18 @@ export function grainThreads() {
   return Math.max(1, Math.min(desktop ? 32 : 16, hc - (desktop ? 1 : 2)));
 }
 
+/**
+ * The soil threads' slab kernel: ?core=rust (the Rust simulation core), ?core=check (both, compared) or
+ * ?core=js in the address; else the menu's SOIL SOLVER setting; else TypeScript.
+ */
+export function coreAsked(): 'js' | 'rust' | 'check' {
+  let c = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('core') : null;
+  if (!c) {
+    try { c = JSON.parse(localStorage.getItem('dirt-sandbox.settings') ?? '{}').core ?? null; } catch { /* storage blocked */ }
+  }
+  return c === 'rust' || c === 'check' ? c : 'js';
+}
+
 /** Can this browser run the solver on worker threads? */
 export function workersAvailable() {
   return typeof Worker !== 'undefined' && typeof MessageChannel !== 'undefined';
@@ -46,6 +58,10 @@ export class WorkerGrains implements GrainBackend {
   /** Threads the last step was shared among (fewer grains, fewer threads). */
   threadsUsed = 0;
   private waiters: (() => void)[] = [];
+  /** The slab kernel asked for, and what each thread runs (it falls back to TypeScript without WebAssembly). */
+  readonly coreAsked = coreAsked();
+  private coreOf: string[] = [];
+  private checks: { passes: number; diffs: number; first: string }[] = [];
 
   constructor(private terrain: Terrain, cfg: GpuParams, threads = grainThreads()) {
     this.max = cfg.max;
@@ -73,7 +89,7 @@ export class WorkerGrains implements GrainBackend {
       }
     }
     this.workers.forEach((w, k) => {
-      w.postMessage({ t: 'init', id: k, K: threads, prm, H: this.heights, ports: ports[k] }, ports[k].map((p) => p[1]));
+      w.postMessage({ t: 'init', id: k, K: threads, prm, H: this.heights, ports: ports[k], core: this.coreAsked }, ports[k].map((p) => p[1]));
     });
   }
 
@@ -81,6 +97,14 @@ export class WorkerGrains implements GrainBackend {
   stats = { total: 0, split: 0, solve: 0, wait: 0, nb: 0, m: 0, g: 0, n: 0, sub: 0 };
   private onMessage(m: { t: string; seq: number; n: number; x: Float32Array; v: Float32Array; threads?: number; message?: string; stats?: WorkerGrains['stats'] }) {
     if (m.t === 'error') { console.error('grain thread error:', m.message); this.lost = true; return; }
+    const r = m as unknown as { t: string; id: number; mode: string; note: string; passes: number; diffs: number; first: string };
+    if (r.t === 'core') { this.coreOf[r.id] = r.mode; if (r.note) console.warn(`grain thread ${r.id}: ${r.note}`); return; }
+    if (r.t === 'check') {
+      const was = this.checks[r.id]?.diffs ?? 0;
+      this.checks[r.id] = { passes: r.passes, diffs: r.diffs, first: r.first };
+      if (r.diffs > was) console.warn(`core check, grain thread ${r.id}: ${r.diffs} of ${r.passes} passes differ; first: ${r.first}`);
+      return;
+    }
     if (m.t !== 'snap') return;
     this.behind--;
     if (m.seq > this.newest) {
@@ -90,6 +114,18 @@ export class WorkerGrains implements GrainBackend {
       if (m.stats) this.stats = m.stats;
     }
     if (this.behind <= 0) { const w = this.waiters; this.waiters = []; for (const f of w) f(); }
+  }
+
+  /** The kernel the threads run: 'rust', 'check', 'js', or 'mixed' while they disagree (one could not load the core). */
+  get core() {
+    const c = this.coreOf.filter(Boolean);
+    if (c.length < this.threads) return this.coreAsked === 'js' ? 'js' : 'loading';
+    return c.every((x) => x === c[0]) ? c[0] : 'mixed';
+  }
+  /** ?core=check: kernel passes compared on every thread, how many differed, and the first difference. */
+  get checkResult() {
+    const c = this.checks.filter(Boolean);
+    return { passes: c.reduce((a, x) => a + x.passes, 0), diffs: c.reduce((a, x) => a + x.diffs, 0), first: c.find((x) => x.first)?.first ?? '' };
   }
 
   get busy() { return this.behind >= MAX_QUEUED; }

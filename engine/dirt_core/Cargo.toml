@@ -1,0 +1,8 @@
+[package]
+name = "dirt_core"
+version = "0.1.0"
+edition = "2021"
+description = "Dirt Sandbox simulation core: the soil grains' slab solver (port of src/sim/grainSlab.ts)"
+license = "MIT"
+
+[dependencies]

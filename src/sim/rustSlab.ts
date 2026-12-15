@@ -1,0 +1,115 @@
+import type { SlabParams } from './grainSlab';
+
+/**
+ * The soil grains' slab solver from the Rust simulation core (engine/dirt_core, built to
+ * src/sim/wasm by engine/build.sh), behind the same interface as the TypeScript Slab
+ * (grainSlab.ts), so the worker threads (grainWorker.ts) drive either one the same way.
+ *
+ * The arrays live in the WebAssembly module's memory. X, P, V, H are typed-array views of them,
+ * written and read in place by the worker; they are renewed whenever the module may have moved
+ * them (growing its memory, or a slab's arrays). D and F are copied in when set: a step's records
+ * (a few kB) and the bucket shapes (when a machine is loaded), never the grains.
+ */
+
+interface CoreExports {
+  memory: WebAssembly.Memory;
+  slab_new(): number;
+  slab_free(s: number): void;
+  slab_params(s: number, R: number, cellS: number, gy: number, muS: number, muK: number, muG: number,
+    vMax: number, vFresh: number, dvMax: number, damp: number, plate: number, underFloor: number,
+    tN: number, tV: number, tCell: number, tHalf: number): void;
+  slab_ensure(s: number, n: number): number;
+  slab_x(s: number): number; slab_p(s: number): number; slab_v(s: number): number;
+  slab_h_buf(s: number, len: number): number;
+  slab_f_buf(s: number, len: number): number;
+  slab_d_buf(s: number, len: number): number;
+  slab_counts(s: number, m: number, g: number, nB: number, nBed: number, bkOff: number, bedOff: number, bedHOff: number): void;
+  slab_predict(s: number, h: number): void;
+  slab_build_hash(s: number): void;
+  slab_gather(s: number, margin: number): number;
+  slab_contacts(s: number): void;
+  slab_boundary(s: number, sub: number): void;
+  slab_finish(s: number, h: number): void;
+}
+
+export interface Core { exports: CoreExports; simd: boolean }
+
+/** Compile and start the core from its bytes (each worker thread has its own instance). */
+export async function instantiateCore(bytes: BufferSource, simd: boolean): Promise<Core> {
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  return { exports: instance.exports as unknown as CoreExports, simd };
+}
+
+export class RustSlab {
+  private e: CoreExports;
+  private s: number;
+  private buf: ArrayBuffer | null = null;
+  cap = 0;
+  X = new Float32Array(0); P = new Float32Array(0); V = new Float32Array(0);
+  /** The ground heights, in the module's memory (the worker writes changed rows into it). */
+  H = new Float32Array(0);
+  private hLen: number;
+  private fLen = 16; private dLen = 16;
+  m = 0; g = 0;
+  nB = 0; nBed = 0; bkOff = 0; bedOff = 0; bedHOff = 0;
+  np = 0;
+
+  constructor(core: Core, public prm: SlabParams, H: Float32Array) {
+    const e = this.e = core.exports;
+    this.s = e.slab_new();
+    e.slab_params(this.s, prm.R, prm.cellS, prm.gy, prm.muS, prm.muK, prm.muG, prm.vMax, prm.vFresh, prm.dvMax,
+      prm.damp, prm.plate, prm.underFloor, prm.tN, prm.tV, prm.tCell, prm.tHalf);
+    this.hLen = H.length;
+    e.slab_h_buf(this.s, H.length);
+    this.views(true);
+    this.H.set(H);
+  }
+
+  /** Renew the views if the module's memory grew or the arrays moved. */
+  private views(moved = false) {
+    const b = this.e.memory.buffer;
+    if (!moved && b === this.buf) return;
+    this.buf = b;
+    const e = this.e, s = this.s, n = this.cap * 4;
+    this.X = new Float32Array(b, e.slab_x(s), n);
+    this.P = new Float32Array(b, e.slab_p(s), n);
+    this.V = new Float32Array(b, e.slab_v(s), n);
+    // slab_*_buf with the current length only returns the pointer
+    this.H = new Float32Array(b, e.slab_h_buf(s, this.hLen), this.hLen);
+  }
+
+  /** The bucket shapes (as GranularSim.packShapes). */
+  set F(a: Float32Array) {
+    this.fLen = Math.max(16, a.length);
+    const p = this.e.slab_f_buf(this.s, this.fLen);
+    this.views();
+    new Float32Array(this.e.memory.buffer, p, a.length).set(a);
+  }
+
+  /** This step's records (as gpuStep writes them). */
+  set D(a: Float32Array) {
+    this.dLen = Math.max(16, a.length);
+    const p = this.e.slab_d_buf(this.s, this.dLen);
+    this.views();
+    new Float32Array(this.e.memory.buffer, p, a.length).set(a);
+  }
+
+  ensure(n: number) {
+    if (n <= this.cap) return;
+    this.cap = this.e.slab_ensure(this.s, n);
+    this.views(true);
+  }
+
+  predict(h: number) {
+    this.e.slab_counts(this.s, this.m, this.g, this.nB, this.nBed, this.bkOff, this.bedOff, this.bedHOff);
+    this.e.slab_predict(this.s, h);
+  }
+  buildHash() { this.e.slab_build_hash(this.s); }
+  gatherNeighbours(margin: number) {
+    this.np = this.e.slab_gather(this.s, margin);
+    this.views();
+  }
+  contacts() { this.e.slab_contacts(this.s); }
+  boundary(sub: number) { this.e.slab_boundary(this.s, sub); }
+  finish(h: number) { this.e.slab_finish(this.s, h); }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "dirt_wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Dirt Sandbox simulation core for the browser: a plain C-ABI WebAssembly module, no bindings generator"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dirt_core = { path = "../dirt_core" }

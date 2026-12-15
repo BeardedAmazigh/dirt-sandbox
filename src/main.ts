@@ -134,7 +134,7 @@ async function main() {
   const grains = new GranularSim(scene, terrain, clods, gpuDevice, solver);
   const simLabel = () => {
     const b = grains.backend;
-    const soil = b === 'gpu' ? 'GPU' : b === 'cpu' ? `CPU ${grains.threadsUsed || 1}/${grains.threadsAvailable} threads` : 'CPU main thread';
+    const soil = b === 'gpu' ? 'GPU' : b === 'cpu' ? `CPU ${grains.threadsUsed || 1}/${grains.threadsAvailable} threads${grains.core === 'rust' ? ' (Rust core)' : grains.core === 'check' ? ' (core check)' : ''}` : 'CPU main thread';
     const wb = water.backend;
     return `soil ${soil} · water ${wb === 'gpu' ? 'GPU' : wb === 'cpu' ? 'CPU thread' : 'CPU main thread'}`;
   };
@@ -728,7 +728,7 @@ async function main() {
         gpu: gpu.name, integratedGpu: gpu.integrated, quality: menu.settings.quality, preset: PRESETS.high === preset ? 'high' : PRESETS.medium === preset ? 'medium' : 'low',
         renderScale: autoScale ? autoScale.scale : preset.maxScale,
         canvas: `${renderer.gl.domElement.width}x${renderer.gl.domElement.height}`, devicePixelRatio: window.devicePixelRatio,
-        grainSolver: grains.backend, grainThreadsAvailable: grains.threadsAvailable, waterSolver: water.backend,
+        grainSolver: grains.backend, grainThreadsAvailable: grains.threadsAvailable, grainCore: grains.core || 'n/a', waterSolver: water.backend,
         crossOriginIsolated: !!(self as unknown as { crossOriginIsolated?: boolean }).crossOriginIsolated,
         desktopApp: !!(window as unknown as { dirtDesktop?: unknown }).dirtDesktop,
       }),

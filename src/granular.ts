@@ -817,6 +817,10 @@ export class GranularSim {
   get threadsUsed() { return this.gpu instanceof WorkerGrains ? this.gpu.threadsUsed : 0; }
   /** Worker threads' timing of their last step (ms), for tests and the profiler. */
   get threadStats() { return this.gpu instanceof WorkerGrains ? this.gpu.stats : null; }
+  /** The worker threads' slab kernel ('js', 'rust', 'check'; see sim/grainsWorker.ts), or '' off the worker threads. */
+  get core() { return this.gpu instanceof WorkerGrains ? this.gpu.core : ''; }
+  /** ?core=check: the kernels' comparison so far. */
+  get coreCheck() { return this.gpu instanceof WorkerGrains && this.gpu.coreAsked === 'check' ? this.gpu.checkResult : null; }
   /** Grain budget of the solver in use. */
   get capacity() {
     if (this.solver === 'gpu') return MAX;
