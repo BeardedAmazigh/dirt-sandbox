@@ -183,6 +183,7 @@ export class GameMenu {
         <button class="item" data-a="settings">SETTINGS <small>graphics · camera · keyboard</small></button>
         <button class="item" data-a="audio">AUDIO <small>${st.muted ? 'muted' : `volume ${pct(st.master)}`}</small></button>
         <button class="item" data-a="controls">CONTROLS <small>keys and mouse</small></button>
+        <button class="item" data-a="bench">BENCHMARK <small>about 6 minutes of set scenes, then a report to send</small></button>
       </div>`;
     } else if (page === 'settings') {
       const sim = this.sim;
@@ -237,6 +238,7 @@ export class GameMenu {
       if (a === 'resume') this.close();
       else if (a === 'garage') { this.open = false; this.el.classList.add('closed'); this.onGarage?.(); }
       else if (a === 'reset') { this.onReset?.(); this.close(); }
+      else if (a === 'bench') { const u = new URL(location.href); u.searchParams.set('bench', 'all'); location.href = u.toString(); }
       else if (a === 'back') this.show('main');
       else this.show(a as Page);
     }));

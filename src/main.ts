@@ -45,6 +45,8 @@ import { Transporter } from './transporter';
 import { loadTransporterRig } from './transporterModel';
 import { Stones } from './stones';
 import type { TreeHitters } from './trees';
+import { stepLaps, frameLaps } from './perf';
+import { Bench, benchRequested } from './bench';
 
 type Machine = Excavator | WheelLoader | MotorGrader | DumpTruck | TruckCrane | BackhoeLoader | Car | Dozer | RecoveryCrane | Transporter;
 
@@ -414,6 +416,10 @@ async function main() {
   applySettings(menu.settings);
 
   let acc = 0;
+  /** The benchmark, when the address asks for one (?bench=...). */
+  let bench: Bench | null = null;
+  /** Automatic resolution held still (during a benchmark). */
+  let scaleHeld = false;
   let last = performance.now();
   let fpsSmooth = 60;
   const totalAtStart = terrain.totalMaterial();
@@ -498,6 +504,8 @@ async function main() {
 
   const stepEvents = new RAPIER.EventQueue(true);
   function physicsStep() {
+    bench?.beforeStep();
+    stepLaps.start();
     input.read(ctl);
     if (game.overrideInput) Object.assign(ctl, game.overrideInput);
     // In the garage the machines stand idle (tests driving through overrideInput still drive).
@@ -510,6 +518,7 @@ async function main() {
     // Parked machines that have come to rest sleep (see Sleeper) and are not stepped until woken.
     if (active.body.isSleeping()) active.body.wakeUp();
     // What rides on the transporter's deck: woken with it while it is driven (it moves under them).
+    stepLaps.lap(0);
     if (transporter) {
       transporter.updateCarried(machines.map((m) => m.body));
       if (active === transporter && !transporter.trailer.isSleeping()) for (const b of transporter.carried) if (b.isSleeping()) b.wakeUp();
@@ -520,16 +529,23 @@ async function main() {
       if (dozing.delete(m)) m.resetContacts();
       m.step(PHYSICS_DT, playing && m === active ? ctl : idle);
     }
+    stepLaps.lap(1);
     // The earth in motion: grains in and around the buckets, under gravity and friction.
     grains.step(PHYSICS_DT);
+    stepLaps.lap(2);
     forest.beforeStep(treeHitters);
     // (Rapier only runs contact hooks when it is given an event queue to fill.)
     world.step(stepEvents, forest.hooks);
+    stepLaps.lap(3);
     boulders.surface(terrain, PHYSICS_DT);
     forest.step(PHYSICS_DT, treeHitters);
     props.step(PHYSICS_DT, treeHitters);
+    stepLaps.lap(4);
     terrain.relax(4);
+    stepLaps.lap(5);
     { keepAwake.clear(); keepAwake.add(active.body.handle); for (const m of restless) keepAwake.add(m.body.handle); if (transporter && active === transporter) { keepAwake.add(transporter.trailer.handle); for (const b of transporter.carried) keepAwake.add(b.handle); } const a = active.body.translation(); sleeper.step(keepAwake, cam.target.x, cam.target.z, a.x, a.z); }
+    stepLaps.lap(6);
+    bench?.afterStep();
   }
 
 
@@ -587,6 +603,7 @@ async function main() {
     const dt = Math.min(0.1, rawDt);
     last = now;
     const cpu0 = performance.now();
+    frameLaps.start();
     fpsSmooth += (1 / Math.max(dt, 1e-3) - fpsSmooth) * 0.05;
 
     // The menu holds the game still: nothing is simulated, the scene is still drawn behind it.
@@ -601,6 +618,7 @@ async function main() {
       steps++;
     }
     if (steps === 2) acc = Math.min(acc, PHYSICS_DT);
+    frameLaps.lap(0);
 
     terrain.setView(cam.target);
     terrain.update(dt);
@@ -659,19 +677,58 @@ async function main() {
     { const g = gearOf(active); hud.update(active, grains.count, fpsSmooth, audio.muted, { gear: g.gear, of: GEAR_SHARE.length, top: active.topSpeed * GEAR_SHARE[g.gear - 1], cruise: g.cruise }, simLabel()); }
 
     machineShadows(dt);
+    frameLaps.lap(1);
+    bench?.gpu.begin();
     renderer.render(scene, camera);
+    bench?.gpu.end();
+    frameLaps.lap(2);
     // Automatic resolution (not while a menu or the garage is up: their frames say little).
-    if (autoScale && !welcome.open && rawDt < 0.5 && autoScale.update(rawDt, performance.now() - cpu0)) {
+    if (autoScale && !scaleHeld && !welcome.open && rawDt < 0.5 && autoScale.update(rawDt, performance.now() - cpu0)) {
       renderer.setScale(autoScale.scale);
       const level = gpu.integrated ? 'MEDIUM' : 'HIGH';
       menu.autoLevel = `${level}${autoScale.scale < 1 ? ` ${Math.round(autoScale.scale * 100)}%` : ''}`;
     }
+    bench?.afterFrame(rawDt * 1000);
     requestAnimationFrame(frame);
   }
 
   window.addEventListener('keydown', () => audio.start(), { once: true });
   window.addEventListener('pointerdown', () => audio.start(), { once: true });
   loading?.remove();
+  const asked = benchRequested();
+  if (asked) {
+    bench = new Bench({
+      world, terrain, grains,
+      water: { get threadMs() { return water.backend === 'cpu' ? water.sim.threadMs : undefined; }, get backend() { return water.backend; } },
+      machines: { excavator, loader: loader ?? undefined, dozer: dozer ?? undefined, transporter: transporter ?? undefined },
+      setActive: (m) => { active = driving = m as Machine; },
+      setInput: (i) => { game.overrideInput = i; },
+      setFocus: (p) => { (cam as { focus?: THREE.Vector3 }).focus = p ?? undefined; },
+      holdScale: (on) => { scaleHeld = on; },
+      hideWelcome: () => welcome.hide(),
+      placeOnDeck: (m) => {
+        if (!transporter) return false;
+        const r = transporter.trailer.rotation(), t = transporter.trailer.translation();
+        const q = new THREE.Quaternion(r.x, r.y, r.z, r.w);
+        const p = new THREE.Vector3(0, 1.45, -7.3).applyQuaternion(q).add(t as THREE.Vector3);
+        m.body.setTranslation(p, true); m.body.setRotation(q, true);
+        m.body.setLinvel({ x: 0, y: 0, z: 0 }, true); m.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        return true;
+      },
+      gl: renderer.gl.getContext() as WebGL2RenderingContext,
+      canvas: renderer.gl.domElement,
+      info: () => ({
+        build: __BUILD__, userAgent: navigator.userAgent, cores: navigator.hardwareConcurrency ?? 0,
+        deviceMemoryGB: (navigator as unknown as { deviceMemory?: number }).deviceMemory ?? 'n/a',
+        gpu: gpu.name, integratedGpu: gpu.integrated, quality: menu.settings.quality, preset: PRESETS.high === preset ? 'high' : PRESETS.medium === preset ? 'medium' : 'low',
+        renderScale: autoScale ? autoScale.scale : preset.maxScale,
+        canvas: `${renderer.gl.domElement.width}x${renderer.gl.domElement.height}`, devicePixelRatio: window.devicePixelRatio,
+        grainSolver: grains.backend, grainThreadsAvailable: grains.threadsAvailable, waterSolver: water.backend,
+        crossOriginIsolated: !!(self as unknown as { crossOriginIsolated?: boolean }).crossOriginIsolated,
+        desktopApp: !!(window as unknown as { dirtDesktop?: unknown }).dirtDesktop,
+      }),
+    }, asked);
+  }
   requestAnimationFrame(frame);
 }
 
