@@ -5,11 +5,101 @@ Technical migration document. Each stage adds a section here; earlier sections a
 | Stage | Status |
 |---|---|
 | 1. Source audit | **Done** (this document, 2026-12-15) |
-| 2. Performance baseline | Waiting for approval |
+| 2. Performance baseline | **Tooling done**; reference-machine numbers in; waiting for real-hardware reports |
 | 3. Rust core | Not started |
 | 4. Progressive migration | Not started |
 | 5. Optimization | Not started |
 | 6. Final validation | Not started |
+
+---
+
+## Stage 2: Performance baseline
+
+### 2.1 What was built
+
+| File | What |
+|---|---|
+| `src/perf.ts` (new) | Section timers for the physics step (`input`, `machines`, `grains`, `rapier`, `objects`, `relax`, `sleeper`) and the frame (`sim`, `scene`, `render`). Off by default: one boolean test per call. A GPU timer using `EXT_disjoint_timer_query_webgl2`, one query per frame, read back later and never waited for |
+| `src/bench.ts` (new) | Nine scripted scenarios, a measurement window per scenario, statistics, and a report panel (Copy / Save as file, also `window.__benchReport`) |
+| `src/main.ts` | Timer laps in `physicsStep()` and `frame()`; benchmark hooks; automatic resolution held during a run; the simulation-only option |
+| `src/menu.ts` | Esc menu → **BENCHMARK** (the desktop app has no address bar) |
+| `vite.config.ts`, `src/vite-env.d.ts` | `__BUILD__`: the commit the build came from, printed in every report |
+
+**How to run it**
+- `?bench=all`, or a list such as `?bench=dig,water`. From the menu: **BENCHMARK**.
+- `&benchmode=sim` runs simulation only (8 physics steps per frame, one frame drawn in 20). It is for machines without a real GPU. The step timings are exact; the frame rates are not meaningful.
+
+**Repeatability**
+- Controls follow simulation time (physics steps), not the clock, so every run asks the same work of the simulation whatever the frame rate.
+- The scenarios run in a fixed order from a fresh map. The grain pours use seeded random numbers.
+- Automatic resolution is held where it is, and the report records the level and scale.
+- The benchmark's own scripted work (controls, pouring) is timed and taken out of the frame's `sim` time.
+
+**Scenarios**
+
+| Name | Settle + measure (s of simulation) | What |
+|---|---|---|
+| `idle` | 20 + 20 | Map at rest; the floor cost of the world |
+| `dig` | 4 + 40 | Excavator: dig, lift, swing and dump, swing back, repeated |
+| `dozer` | 3 + 30 | Bulldozer pushing a heap, repeated |
+| `haul` | 3 + 25 | Transporter with the wheel loader on its deck, through a turn |
+| `water` | 2 + 30 | River bank cut by a 30 m trench below river level |
+| `grains-3k` … `grains-24k` | 8 + 15 each | Grains poured to keep 3k, 6k, 12k or 24k in play (or as many as the solver accepts) |
+
+**Measured per scenario**
+- Simulation speed (simulated seconds per real second; below 1 means slow motion).
+- Average FPS, 1 % low FPS (the mean of the worst 1 % of frames), and frame time p50/p95/p99/max.
+- Main-thread ms per frame by section, and the share of the frame the main thread was busy.
+- ms per physics step by section (average, p50, p95, p99, max).
+- GPU ms per frame, where the timer is exposed.
+- Grains (average and maximum), solver and threads; soil thread 0's total, solve and halo-wait times; the water thread's time.
+- Awake rigid bodies.
+- Memory: the main JS heap (Chrome). Total memory including workers only where the page is cross-origin isolated (the desktop app).
+
+**Not measurable from a page, so left out rather than guessed:** CPU use per core (use Task Manager), and worker memory outside an isolated page.
+
+### 2.2 Reference-machine baseline (simulation only)
+
+Machine: 4-core cloud container, Chrome 158 headless, SwiftShader (software GPU), `?bench=all&benchmode=sim&threads=2`, build b893b21, quality AUTO → MEDIUM.
+
+The software GPU shares those 4 cores with the main thread, two soil threads and the water thread. **Soil-thread and water-thread times are therefore inflated by contention.** Main-thread step times are the trustworthy part. FPS is not reported.
+
+| Scenario | Step ms (avg) | Rapier | Machines | Grains (main side) | Relax | Grains avg / max | Soil thread 0: total / solve / halo wait (ms per step) | Water thread ms | Awake bodies |
+|---|---|---|---|---|---|---|---|---|---|
+| idle | 4.53 | 2.37 | 1.69 | 0.22 | 0.01 | 0 / 0 | – | 8.2 | 72 |
+| dig | 8.52 | 3.96 | 3.10 | 0.62 | 0.49 | 2,450 / 2,729 | 19.1 / 14.0 / 3.9 | 10.9 | 90 |
+| dozer | 6.95 | 3.80 | 2.39 | 0.35 | 0.08 | 340 / 1,732 | 2.1 / 1.5 / 0.2 | 7.8 | 92 |
+| haul | 8.85 | 4.23 | 2.49 | 1.56 | 0.16 | 21 / 37 | 3.6 / 1.0 / 0 | 11.4 | 92 |
+| water | 4.57 | 2.56 | 1.47 | 0.26 | 0.01 | 16 / 17 | 0.5 / 0.3 / 0 | 7.2 | 69 |
+| grains-3k | 4.97 | 2.73 | 1.42 | 0.49 | 0.04 | 2,707 / 2,864 | 21.8 / 15.7 / 4.8 | 7.2 | 65 |
+| grains-6k | 4.71 | 2.71 | 1.23 | 0.43 | 0.04 | 2,272 / 2,619 | 17.9 / 12.2 / 4.5 | 8.6 | 65 |
+| grains-12k | 5.16 | 2.91 | 1.40 | 0.50 | 0.03 | 2,353 / 2,595 | 18.7 / 13.0 / 4.4 | 8.3 | 65 |
+| grains-24k | 3.86 | 2.33 | 0.90 | 0.36 | 0.02 | 2,790 / 3,070 | 21.3 / 16.4 / 3.6 | 6.0 | 62 |
+
+Main JS heap at the end: 440 MB used / 505 MB allocated.
+
+**What it shows**
+1. **Rapier is about half of every main-thread step** (2.3–4.2 ms of 3.9–8.9 ms), in every scenario. This confirms the Stage 1 profile.
+2. **The machine controllers are the second main-thread cost** (0.9–3.1 ms). This is mostly JS↔Rapier traffic: ray casts per wheel and roller, and body reads and writes.
+3. **The main-thread grain work is small** (0.2–0.6 ms) except in `haul` (1.6 ms): the transporter's carried-body checks run there.
+4. **Grain capacity is set by the soil threads' speed, not by the grain budget.** Every pour scenario levels off at about 2,300–3,000 grains. That is the adaptive cap (grains held to what the threads solve in 70 % of a step) at about 13–16 ms of solve per step on 2 contended threads. On this machine the 6k/12k/24k scenarios measure the cap, not 6k/12k/24k grains. On a real 6–16-thread CPU the cap is higher, and that difference is exactly what the reports from real PCs must show.
+5. **Halo exchange is 20–25 % of each soil thread's step** (wait 3.6–4.8 of 14–22 ms). This is the cost of message passing without shared memory, and the target of Stage 5's shared-memory path.
+6. The water thread runs its 30 Hz batch in 6–11 ms. That is well within budget; it is not a bottleneck here.
+
+### 2.3 Real-hardware runs (needed)
+
+FPS, 1 % lows, GPU time and soil-thread scaling need real machines. Wanted, in a normal browser window, maximised, with the default quality:
+1. Your PC (`?bench=all`, or Esc → BENCHMARK).
+2. The Ryzen 5 3400G.
+3. The desktop app, after its next build. The page there is cross-origin isolated, so the report includes total memory with the workers.
+
+The reports go into this section as they arrive.
+
+### 2.4 Known limitations
+
+- `performance.now()` is coarsened in pages that are not isolated, so per-section times are averages over thousands of steps. Single steps are not resolved.
+- The GPU timer extension is hidden by Firefox and Safari and by some Chrome configurations. GPU time is then shown as "–".
+- Pours that hit the solver's grain cap measure the cap. The report shows the count actually reached.
 
 ---
 
