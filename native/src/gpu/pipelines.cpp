@@ -1,0 +1,65 @@
+#include "gpu/pipelines.hpp"
+
+// DXC output (see cmake/App.cmake): `const unsigned char g_<name>[] = {...};`
+#include "g_blit_ps.h"
+#include "g_blit_vs.h"
+#include "g_diagnostic_cs.h"
+#include "g_diagnostic_grains_cs.h"
+#include "g_fill_test_cs.h"
+
+namespace gpu {
+
+namespace shaders {
+Bytecode diagnostic_cs() { return {g_diagnostic_cs, sizeof g_diagnostic_cs}; }
+Bytecode diagnostic_grains_cs() { return {g_diagnostic_grains_cs, sizeof g_diagnostic_grains_cs}; }
+Bytecode blit_vs() { return {g_blit_vs, sizeof g_blit_vs}; }
+Bytecode blit_ps() { return {g_blit_ps, sizeof g_blit_ps}; }
+Bytecode fill_test_cs() { return {g_fill_test_cs, sizeof g_fill_test_cs}; }
+}  // namespace shaders
+
+static Result<Com<ID3D12RootSignature>> root_from(ID3D12Device* d, Bytecode b) {
+    Com<ID3D12RootSignature> r;
+    if (auto c = check(d->CreateRootSignature(0, b.data, b.size, IID_PPV_ARGS(&r)), "CreateRootSignature"); !c)
+        return std::unexpected(c.error());
+    return r;
+}
+
+Result<Pipeline> compute_pipeline(ID3D12Device* d, Bytecode cs, const wchar_t* name) {
+    Pipeline p;
+    auto root = root_from(d, cs);
+    if (!root) return std::unexpected(root.error());
+    p.root = std::move(*root);
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+    pd.pRootSignature = p.root.Get();
+    pd.CS = {cs.data, cs.size};
+    if (auto c = check(d->CreateComputePipelineState(&pd, IID_PPV_ARGS(&p.pso)), "CreateComputePipelineState"); !c)
+        return std::unexpected(c.error());
+    p.pso->SetName(name);
+    return p;
+}
+
+Result<Pipeline> fullscreen_pipeline(ID3D12Device* d, Bytecode vs, Bytecode ps, DXGI_FORMAT rtv, const wchar_t* name) {
+    Pipeline p;
+    auto root = root_from(d, vs);
+    if (!root) return std::unexpected(root.error());
+    p.root = std::move(*root);
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+    pd.pRootSignature = p.root.Get();
+    pd.VS = {vs.data, vs.size};
+    pd.PS = {ps.data, ps.size};
+    pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pd.SampleMask = UINT_MAX;
+    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pd.RasterizerState.DepthClipEnable = TRUE;
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pd.NumRenderTargets = 1;
+    pd.RTVFormats[0] = rtv;
+    pd.SampleDesc.Count = 1;
+    if (auto c = check(d->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&p.pso)), "CreateGraphicsPipelineState"); !c)
+        return std::unexpected(c.error());
+    p.pso->SetName(name);
+    return p;
+}
+
+}  // namespace gpu

@@ -1,0 +1,24 @@
+// Command line of dirt_native.
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+
+namespace app {
+
+struct Options {
+    bool warp = false;          // --warp: the software adapter
+    bool debug = false;         // --debug: the D3D12 debug layer
+    bool vsync = true;          // --no-vsync
+    uint32_t width = 1280, height = 720;
+    uint32_t grains = 1470;     // --grains N (the diagnostic grain column)
+    uint32_t smoke_frames = 0;  // --smoke N: run N frames, write the report, exit (0 when all checks pass)
+    std::string report;         // --report FILE (JSON)
+};
+
+/// Parses argv; on a bad argument returns nullopt and sets `error`.
+std::optional<Options> parse(int argc, char** argv, std::string& error);
+const char* usage();
+
+}  // namespace app

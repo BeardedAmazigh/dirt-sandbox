@@ -1,0 +1,61 @@
+name: Native engine
+
+# Builds the native engine (native/: C++23, SDL3, Direct3D 12, HLSL, Dear ImGui, Tracy, with the Rust
+# libraries of engine/ linked in) and runs its tests. CI checks that it compiles and that it is
+# correct; WARP (the software GPU) and shared runners say nothing about performance.
+on:
+  push:
+    branches: ['native/**', main]
+    paths: ['native/**', 'engine/**', '.github/workflows/native.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+      - name: Toolchain
+        shell: bash
+        run: |
+          rustc --version && cargo --version && cmake --version
+      - name: Configure
+        run: cmake -S native -B native/build -A x64 -DDIRT_BUILD_APP=ON
+      - name: Build
+        run: cmake --build native/build --config Release --parallel
+      - name: Tests (boundary, browser parity, diagnostic world, Direct3D 12 on WARP, app smoke run)
+        run: ctest --test-dir native/build -C Release --output-on-failure
+      - name: Smoke report
+        if: always()
+        shell: bash
+        run: cat native/build/smoke_report.json || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dirt-native-windows
+          path: |
+            native/build/Release/dirt_native.exe
+            native/build/smoke_report.json
+            native/build/smoke_report.bmp
+          if-no-files-found: warn
+
+  linux:
+    # The portable part (the C ABI, browser parity, the diagnostic world) on a second compiler.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+      - name: Configure
+        run: cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release -DDIRT_BUILD_APP=OFF
+      - name: Build
+        run: cmake --build native/build --parallel
+      - name: Tests
+        run: ctest --test-dir native/build --output-on-failure

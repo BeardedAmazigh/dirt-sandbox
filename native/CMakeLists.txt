@@ -3,6 +3,7 @@
 # Targets:
 #   dirt_engine      C++ library: the boundary with the Rust libraries (src/ffi), and engine code
 #   dirt_ffi_tests   tests of that boundary and of browser parity (any platform)
+#   dirt_world       the app's diagnostic world, driving Rapier and dirt_core (any platform; + tests)
 #   dirt_native      the application: SDL3 window and input, Direct3D 12, HLSL, Dear ImGui (Windows)
 #   dirt_gpu_tests   Direct3D 12 compute tests, run on WARP in CI (Windows)
 cmake_minimum_required(VERSION 3.25)
@@ -38,6 +39,13 @@ enable_testing()
 add_executable(dirt_ffi_tests tests/ffi_tests.cpp)
 target_link_libraries(dirt_ffi_tests PRIVATE dirt_engine)
 add_test(NAME ffi COMMAND dirt_ffi_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+
+# The application's diagnostic world (portable: no window or GPU), and its tests.
+add_library(dirt_world STATIC src/app/diag_world.cpp)
+target_link_libraries(dirt_world PUBLIC dirt_engine)
+add_executable(dirt_world_tests tests/world_tests.cpp)
+target_link_libraries(dirt_world_tests PRIVATE dirt_world)
+add_test(NAME world COMMAND dirt_world_tests)
 
 if(DIRT_BUILD_APP)
   include(cmake/App.cmake)

@@ -1,0 +1,90 @@
+# The Windows application and GPU tests: SDL3 (window, input), Direct3D 12 (src/gpu), HLSL compiled
+# by DXC at build time, Dear ImGui (overlay) and Tracy (profiling, on demand).
+if(NOT WIN32)
+  message(FATAL_ERROR "DIRT_BUILD_APP needs Windows (Direct3D 12)")
+endif()
+
+# ---- SDL3, static
+set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(SDL3 GIT_REPOSITORY https://github.com/libsdl-org/SDL.git GIT_TAG release-3.4.22 GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(SDL3)
+
+# ---- Dear ImGui (core, SDL3 platform backend, Direct3D 12 renderer backend)
+FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git GIT_TAG v1.93.1 GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(imgui)
+add_library(dirt_imgui STATIC
+  ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp ${imgui_SOURCE_DIR}/imgui_tables.cpp
+  ${imgui_SOURCE_DIR}/imgui_widgets.cpp ${imgui_SOURCE_DIR}/imgui_demo.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp)
+target_include_directories(dirt_imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+target_link_libraries(dirt_imgui PUBLIC SDL3::SDL3-static d3d12 dxgi)
+
+# ---- Tracy client: compiled in, but costs nothing until a viewer connects (on demand)
+set(TRACY_ENABLE ${DIRT_TRACY} CACHE BOOL "" FORCE)
+set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
+FetchContent_Declare(tracy GIT_REPOSITORY https://github.com/wolfpld/tracy.git GIT_TAG v0.15.0 GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(tracy)
+
+# ---- HLSL -> DXIL with DXC from the Windows SDK (signed by the SDK's dxil.dll), embedded as headers
+set(_kits "$ENV{WindowsSdkDir}")
+if(NOT _kits)
+  set(_kits "C:/Program Files (x86)/Windows Kits/10")
+endif()
+file(GLOB _dxc_dirs LIST_DIRECTORIES true "${_kits}/bin/10.*")
+list(SORT _dxc_dirs COMPARE NATURAL ORDER DESCENDING)
+set(_hints "")
+foreach(d IN LISTS _dxc_dirs)
+  list(APPEND _hints "${d}/x64")
+endforeach()
+find_program(DIRT_DXC dxc HINTS ${_hints} REQUIRED)
+message(STATUS "DXC: ${DIRT_DXC}")
+
+set(DIRT_SHADER_OUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+file(MAKE_DIRECTORY ${DIRT_SHADER_OUT})
+set(DIRT_SHADER_HEADERS "")
+# dirt_shader(<file.hlsl> <entry> <profile> <C name>)
+function(dirt_shader file entry profile name)
+  set(src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${file})
+  set(out ${DIRT_SHADER_OUT}/${name}.h)
+  add_custom_command(OUTPUT ${out}
+    COMMAND ${DIRT_DXC} -nologo -T ${profile} -E ${entry} -HV 2021 -O3 -WX -Zpr -Qstrip_debug -Qstrip_reflect
+            -Fh ${out} -Vn ${name} ${src}
+    DEPENDS ${src} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common.hlsli
+    COMMENT "HLSL ${file}:${entry} (${profile})" VERBATIM)
+  set(DIRT_SHADER_HEADERS ${DIRT_SHADER_HEADERS} ${out} PARENT_SCOPE)
+endfunction()
+dirt_shader(diagnostic.hlsl main cs_6_0 g_diagnostic_cs)
+dirt_shader(diagnostic.hlsl grains_main cs_6_0 g_diagnostic_grains_cs)
+dirt_shader(blit.hlsl vs_main vs_6_0 g_blit_vs)
+dirt_shader(blit.hlsl ps_main ps_6_0 g_blit_ps)
+dirt_shader(fill_test.hlsl main cs_6_0 g_fill_test_cs)
+add_custom_target(dirt_shaders DEPENDS ${DIRT_SHADER_HEADERS})
+
+# ---- GPU layer (Direct3D 12)
+add_library(dirt_gpu STATIC src/gpu/d3d12.cpp src/gpu/pipelines.cpp)
+add_dependencies(dirt_gpu dirt_shaders)
+target_include_directories(dirt_gpu PUBLIC src ${DIRT_SHADER_OUT})
+target_compile_definitions(dirt_gpu PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_definitions(dirt_gpu PUBLIC DIRT_HAS_TRACY)
+target_link_libraries(dirt_gpu PUBLIC d3d12 dxgi dxguid Tracy::TracyClient)
+if(MSVC)
+  target_compile_options(dirt_gpu PUBLIC /W4 /permissive- /utf-8 /Zc:__cplusplus)
+endif()
+
+# ---- The application
+target_compile_definitions(dirt_world PUBLIC DIRT_HAS_TRACY)
+target_link_libraries(dirt_world PUBLIC Tracy::TracyClient)
+add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/options.cpp)
+target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu dirt_imgui SDL3::SDL3-static Tracy::TracyClient)
+set_target_properties(dirt_native PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+# ---- GPU tests (WARP in CI; a hardware adapter with --hardware)
+add_executable(dirt_gpu_tests tests/gpu_tests.cpp)
+target_link_libraries(dirt_gpu_tests PRIVATE dirt_gpu)
+add_test(NAME gpu COMMAND dirt_gpu_tests --warp)
+# The application, headless-ish: a few hundred frames on WARP, writing a JSON report.
+add_test(NAME app_smoke COMMAND dirt_native --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report.json)

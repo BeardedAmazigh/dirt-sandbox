@@ -1,0 +1,500 @@
+#include "app/app.hpp"
+
+#include "profile.hpp"
+
+#include <SDL3/SDL.h>
+#include <imgui.h>
+#include <imgui_impl_dx12.h>
+#include <imgui_impl_sdl3.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <fstream>
+
+namespace app {
+namespace {
+constexpr uint32_t kFrames = gpu::FrameRing::kFrames;
+constexpr uint32_t kMaxBodies = 64;
+constexpr double kStep = 1.0 / 60;
+constexpr int kMaxStepsPerFrame = 4;
+constexpr float kViewCentreX = 4.f, kViewCentreZ = 0.f;  // between the Rapier tile (0, 0) and the grains (8, 0)
+
+std::string err(const gpu::Error& e) { return gpu::describe(e); }
+std::string err(const dirt::Error& e) { return std::format("{} ({})", e.message, dirt::status_name(e.status)); }
+
+struct DiagConstants {
+    uint32_t width, height, n_bodies, cells;
+    float extent, metres_per_px, centre_x, centre_z;
+    uint32_t n_grains;
+    float grain_r, pad[2];
+};
+static_assert(sizeof(DiagConstants) == 12 * 4);
+
+float metres_per_px(uint32_t w, uint32_t h) { return std::max(19.f / float(w), 10.f / float(h)); }
+
+// ImGui allocates its textures' descriptors from the app's shader-visible heap.
+void imgui_alloc(ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu) {
+    auto* heap = static_cast<gpu::DescriptorHeap*>(info->UserData);
+    auto s = heap->alloc();
+    *cpu = s ? s->cpu : D3D12_CPU_DESCRIPTOR_HANDLE{};
+    *gpu = s ? s->gpu : D3D12_GPU_DESCRIPTOR_HANDLE{};
+}
+void imgui_free(ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE cpu, D3D12_GPU_DESCRIPTOR_HANDLE) {
+    auto* heap = static_cast<gpu::DescriptorHeap*>(info->UserData);
+    const auto first = heap->at(0).cpu.ptr;
+    const auto stride = heap->at(1).cpu.ptr - first;
+    heap->free(static_cast<uint32_t>((cpu.ptr - first) / stride));
+}
+
+std::string json_escape(std::string_view s) {
+    std::string o;
+    for (char c : s) {
+        if (c == '"' || c == '\\') o += '\\';
+        if (static_cast<unsigned char>(c) < 0x20) continue;
+        o += c;
+    }
+    return o;
+}
+}  // namespace
+
+std::expected<std::unique_ptr<App>, std::string> App::create(const Options& o) {
+    std::unique_ptr<App> a(new App());
+    if (auto r = a->init(o); !r) return std::unexpected(r.error());
+    return a;
+}
+
+std::expected<void, std::string> App::init(const Options& o) {
+    ZoneScoped;
+    opt_ = o;
+
+    // ---- The Rust libraries first: nothing else matters if the boundary is wrong.
+    if (auto r = dirt::check_abi(); !r) return std::unexpected("Rust library: " + err(r.error()));
+    versions_ = std::string(dirt::versions());
+    auto w = DiagWorld::create(o.grains);
+    if (!w) return std::unexpected("diagnostic world: " + err(w.error()));
+    world_.emplace(std::move(*w));
+
+    // ---- Window
+    if (!SDL_Init(SDL_INIT_VIDEO)) return std::unexpected(std::string("SDL_Init: ") + SDL_GetError());
+    window_ = SDL_CreateWindow("Dirt Sandbox (native, Phase 2 diagnostics)", int(o.width), int(o.height),
+                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!window_) return std::unexpected(std::string("SDL_CreateWindow: ") + SDL_GetError());
+    auto hwnd = static_cast<HWND>(
+        SDL_GetPointerProperty(SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    if (!hwnd) return std::unexpected("the window has no HWND");
+    int pw = 0, ph = 0;
+    SDL_GetWindowSizeInPixels(window_, &pw, &ph);
+
+    // ---- GPU
+    auto dev = gpu::Device::create({o.warp, o.debug});
+    if (!dev) return std::unexpected("Direct3D 12: " + err(dev.error()));
+    dev_.emplace(std::move(*dev));
+    auto& d = *dev_;
+    auto ring = gpu::FrameRing::create(d.raw());
+    if (!ring) return std::unexpected(err(ring.error()));
+    ring_.emplace(std::move(*ring));
+    auto swap = gpu::Swapchain::create(d, hwnd, uint32_t(std::max(pw, 1)), uint32_t(std::max(ph, 1)));
+    if (!swap) return std::unexpected(err(swap.error()));
+    swap_.emplace(std::move(*swap));
+    auto srv = gpu::DescriptorHeap::create(d.raw(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64, true);
+    if (!srv) return std::unexpected(err(srv.error()));
+    srv_.emplace(std::move(*srv));
+    auto timer = gpu::GpuTimer::create(d);
+    if (!timer) return std::unexpected(err(timer.error()));
+    timer_.emplace(std::move(*timer));
+
+    auto diag = gpu::compute_pipeline(d.raw(), gpu::shaders::diagnostic_cs(), L"diagnostic view");
+    auto grains = gpu::compute_pipeline(d.raw(), gpu::shaders::diagnostic_grains_cs(), L"diagnostic grains");
+    auto blit = gpu::fullscreen_pipeline(d.raw(), gpu::shaders::blit_vs(), gpu::shaders::blit_ps(),
+                                         gpu::Swapchain::kFormat, L"blit");
+    if (!diag) return std::unexpected(err(diag.error()));
+    if (!grains) return std::unexpected(err(grains.error()));
+    if (!blit) return std::unexpected(err(blit.error()));
+    diag_ = std::move(*diag);
+    grains_ = std::move(*grains);
+    blit_ = std::move(*blit);
+
+    auto uav = srv_->alloc();
+    auto srv_slot = srv_->alloc();
+    if (!uav || !srv_slot) return std::unexpected("descriptor heap");
+    scene_uav_ = *uav;
+    scene_srv_ = *srv_slot;
+    if (auto r = create_scene_texture(swap_->width(), swap_->height()); !r) return std::unexpected(err(r.error()));
+
+    // Upload buffers. The heights never change: written once.
+    auto hs = world_->heights();
+    auto heights = d.buffer(hs.size_bytes(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                            D3D12_RESOURCE_FLAG_NONE, L"heights");
+    auto bodies = d.buffer(kFrames * kMaxBodies * 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                           D3D12_RESOURCE_FLAG_NONE, L"bodies");
+    auto gbuf = d.buffer(uint64_t(kFrames) * std::max(o.grains, 1u) * 16, D3D12_HEAP_TYPE_UPLOAD,
+                         D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, L"grains");
+    if (!heights) return std::unexpected(err(heights.error()));
+    if (!bodies) return std::unexpected(err(bodies.error()));
+    if (!gbuf) return std::unexpected(err(gbuf.error()));
+    heights_ = std::move(*heights);
+    bodies_ = std::move(*bodies);
+    grains_buf_ = std::move(*gbuf);
+    void* p = nullptr;
+    D3D12_RANGE none{0, 0};
+    if (auto r = gpu::check(heights_.res->Map(0, &none, &p), "Map heights"); !r) return std::unexpected(err(r.error()));
+    std::memcpy(p, hs.data(), hs.size_bytes());
+    heights_.res->Unmap(0, nullptr);
+    if (auto r = gpu::check(bodies_.res->Map(0, &none, &p), "Map bodies"); !r) return std::unexpected(err(r.error()));
+    bodies_map_ = static_cast<float*>(p);
+    if (auto r = gpu::check(grains_buf_.res->Map(0, &none, &p), "Map grains"); !r) return std::unexpected(err(r.error()));
+    grains_map_ = static_cast<float*>(p);
+
+    // ---- Dear ImGui
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::StyleColorsDark();
+    if (!ImGui_ImplSDL3_InitForD3D(window_)) return std::unexpected("ImGui SDL3 backend");
+    ImGui_ImplDX12_InitInfo ii;
+    ii.Device = d.raw();
+    ii.CommandQueue = d.queue();
+    ii.NumFramesInFlight = int(kFrames);
+    ii.RTVFormat = gpu::Swapchain::kFormat;
+    ii.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    ii.UserData = &*srv_;
+    ii.SrvDescriptorHeap = srv_->raw();
+    ii.SrvDescriptorAllocFn = imgui_alloc;
+    ii.SrvDescriptorFreeFn = imgui_free;
+    if (!ImGui_ImplDX12_Init(&ii)) return std::unexpected("ImGui Direct3D 12 backend");
+    imgui_ = true;
+    return {};
+}
+
+App::~App() {
+    if (dev_) (void)dev_->wait_idle();
+    if (imgui_) {
+        ImGui_ImplDX12_Shutdown();
+        ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+    }
+    if (bodies_map_) bodies_.res->Unmap(0, nullptr);
+    if (grains_map_) grains_buf_.res->Unmap(0, nullptr);
+    // GPU objects go before the window they present to.
+    swap_.reset();
+    if (window_) SDL_DestroyWindow(window_);
+    SDL_Quit();
+}
+
+gpu::Result<> App::create_scene_texture(uint32_t w, uint32_t h) {
+    auto t = dev_->texture2d(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"diagnostic view");
+    if (!t) return std::unexpected(t.error());
+    scene_ = std::move(*t);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
+    u.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    u.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    dev_->raw()->CreateUnorderedAccessView(scene_.get(), nullptr, &u, scene_uav_.cpu);
+    D3D12_SHADER_RESOURCE_VIEW_DESC s{};
+    s.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    s.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    s.Texture2D.MipLevels = 1;
+    dev_->raw()->CreateShaderResourceView(scene_.get(), &s, scene_srv_.cpu);
+    return {};
+}
+
+int App::run() {
+    uint64_t last = SDL_GetPerformanceCounter();
+    const double freq = double(SDL_GetPerformanceFrequency());
+    while (!quit_) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            ImGui_ImplSDL3_ProcessEvent(&e);
+            switch (e.type) {
+                case SDL_EVENT_QUIT:
+                case SDL_EVENT_WINDOW_CLOSE_REQUESTED: quit_ = true; break;
+                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
+                    const uint32_t w = uint32_t(std::max(e.window.data1, 1)), h = uint32_t(std::max(e.window.data2, 1));
+                    if (auto r = swap_->resize(*dev_, w, h); !r) {
+                        failures_.push_back("resize: " + err(r.error()));
+                        quit_ = true;
+                    } else if (auto r2 = create_scene_texture(w, h); !r2) {
+                        failures_.push_back("resize: " + err(r2.error()));
+                        quit_ = true;
+                    }
+                    break;
+                }
+                case SDL_EVENT_KEY_DOWN:
+                    if (e.key.key == SDLK_ESCAPE) quit_ = true;
+                    else if (e.key.key == SDLK_F1) show_overlay_ = !show_overlay_;
+                    else if (e.key.key == SDLK_R) (void)world_->reset();
+                    else if (e.key.key == SDLK_V) opt_.vsync = !opt_.vsync;
+                    break;
+                default: break;
+            }
+        }
+        if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) {
+            SDL_Delay(16);
+            last = SDL_GetPerformanceCounter();
+            continue;
+        }
+        const uint64_t now = SDL_GetPerformanceCounter();
+        const double dt = opt_.smoke_frames ? kStep : double(now - last) / freq;  // smoke runs are deterministic
+        last = now;
+        if (auto r = frame(dt); !r) {
+            failures_.push_back("frame: " + err(r.error()));
+            break;
+        }
+        ++frames_;
+        const double ms = double(SDL_GetPerformanceCounter() - now) * 1000.0 / freq;
+        cpu_frame_ms_ += (ms - cpu_frame_ms_) * 0.05;
+        frame_ms_ += (dt * 1000.0 - frame_ms_) * 0.05;
+        if (opt_.smoke_frames && frames_ >= opt_.smoke_frames) break;
+        FrameMark;
+    }
+
+    if (opt_.smoke_frames) {
+        if (auto r = capture_check(); !r) failures_.push_back("capture: " + err(r.error()));
+        // What the run must show: the window, the GPU and both Rust libraries all worked.
+        const auto& s = world_->stats();
+        auto expect = [&](bool ok, std::string what) { if (!ok) failures_.push_back(std::move(what)); };
+        expect(frames_ == opt_.smoke_frames, std::format("ran {} of {} frames", frames_, opt_.smoke_frames));
+        expect(steps_ >= opt_.smoke_frames, std::format("only {} fixed steps", steps_));
+        expect(s.rapier.bodies == DiagWorld::kBodies + 1, std::format("Rapier has {} bodies", s.rapier.bodies));
+        expect(s.rays == 16 && s.rays_hit == 16, std::format("{} of {} rays hit the heightfield", s.rays_hit, s.rays));
+        expect(s.ground_misses == 0, std::format("{} grain ground misses", s.ground_misses));
+        expect(s.heap_top > 0.f && s.heap_top < 4.5f, std::format("grain column did not collapse ({} m)", s.heap_top));
+        expect(gpu_ms_ > 0, "no GPU timestamps");
+        expect(capture_.grain_pixels > 50, std::format("{} grain pixels in the frame", capture_.grain_pixels));
+        expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
+    }
+    const int code = failures_.empty() ? 0 : 1;
+    write_report(code);
+    return code;
+}
+
+gpu::Result<> App::frame(double dt) {
+    ZoneScopedN("Frame");
+    // Fixed 60 Hz simulation steps, at most 4 per frame (slower machines run slower, not unstable).
+    accumulator_ = std::min(accumulator_ + dt, kStep * kMaxStepsPerFrame);
+    const uint64_t t0 = SDL_GetPerformanceCounter();
+    while (accumulator_ >= kStep - 1e-9) {
+        if (auto r = world_->step(); !r) return std::unexpected(gpu::Error{E_FAIL, "diagnostic world: " + err(r.error())});
+        accumulator_ -= kStep;
+        ++steps_;
+    }
+    const double wms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+    world_ms_ += (wms - world_ms_) * 0.05;
+
+    auto cl_r = ring_->begin(*dev_);
+    if (!cl_r) return std::unexpected(cl_r.error());
+    ID3D12GraphicsCommandList* cl = *cl_r;
+    const uint32_t slot = ring_->slot();
+    timer_->collect(slot);
+    if (timer_->total_ms() > 0) gpu_ms_ += (timer_->total_ms() - gpu_ms_) * 0.05;
+
+    // This frame's data, straight into its region of the upload buffers.
+    float* bodies = bodies_map_ + size_t(slot) * kMaxBodies * 4;
+    if (auto r = world_->body_spheres(std::span(bodies, kMaxBodies * 4)); !r)
+        return std::unexpected(gpu::Error{E_FAIL, err(r.error())});
+    auto grains = world_->grains();
+    if (!grains) return std::unexpected(gpu::Error{E_FAIL, err(grains.error())});
+    float* gdst = grains_map_ + size_t(slot) * opt_.grains * 4;
+    std::memcpy(gdst, grains->data(), grains->size_bytes());
+
+    ImGui_ImplDX12_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
+    ImGui::NewFrame();
+    if (show_overlay_) overlay();
+    ImGui::Render();
+
+    const uint32_t w = swap_->width(), h = swap_->height();
+    DiagConstants c{w, h, DiagWorld::kBodies, DiagWorld::kCells, DiagWorld::kExtent, metres_per_px(w, h),
+                    kViewCentreX, kViewCentreZ, world_->grain_count(), DiagWorld::kGrainR, {0, 0}};
+    ID3D12DescriptorHeap* heaps[] = {srv_->raw()};
+    cl->SetDescriptorHeaps(1, heaps);
+    {
+        gpu::Marker m(cl, L"Diagnostic view");
+        timer_->begin(cl, slot, "diagnostic view");
+        cl->SetComputeRootSignature(diag_.root.Get());
+        cl->SetComputeRoot32BitConstants(0, 12, &c, 0);
+        cl->SetComputeRootShaderResourceView(1, heights_.res->GetGPUVirtualAddress());
+        cl->SetComputeRootShaderResourceView(2, bodies_.res->GetGPUVirtualAddress() + uint64_t(slot) * kMaxBodies * 16);
+        cl->SetComputeRootShaderResourceView(3, grains_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * opt_.grains * 16);
+        cl->SetComputeRootDescriptorTable(4, scene_uav_.gpu);
+        cl->SetPipelineState(diag_.pso.Get());
+        cl->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+        D3D12_RESOURCE_BARRIER uavb{};
+        uavb.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uavb.UAV.pResource = scene_.get();
+        cl->ResourceBarrier(1, &uavb);
+        cl->SetPipelineState(grains_.pso.Get());  // same root signature: bindings stay
+        cl->Dispatch((world_->grain_count() + 63) / 64, 1, 1);
+        timer_->end(cl, slot);
+    }
+    scene_.transition(cl, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    auto& back = swap_->back();
+    back.transition(cl, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    {
+        gpu::Marker m(cl, L"Blit and overlay");
+        timer_->begin(cl, slot, "blit + overlay");
+        const auto rtv = swap_->rtv();
+        cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        D3D12_VIEWPORT vp{0, 0, float(w), float(h), 0, 1};
+        D3D12_RECT sc{0, 0, LONG(w), LONG(h)};
+        cl->RSSetViewports(1, &vp);
+        cl->RSSetScissorRects(1, &sc);
+        cl->SetGraphicsRootSignature(blit_.root.Get());
+        cl->SetGraphicsRootDescriptorTable(0, scene_srv_.gpu);
+        cl->SetPipelineState(blit_.pso.Get());
+        cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        cl->DrawInstanced(3, 1, 0, 0);
+        ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), cl);
+        timer_->end(cl, slot);
+    }
+    back.transition(cl, D3D12_RESOURCE_STATE_PRESENT);
+    scene_.transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    timer_->resolve(cl, slot);
+    if (auto r = ring_->end(*dev_); !r) return r;
+    return swap_->present(opt_.vsync);
+}
+
+void App::overlay() {
+    const auto& info = dev_->info();
+    const auto mem = dev_->memory();
+    const auto& s = world_->stats();
+    ImGui::SetNextWindowPos({10, 10}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowBgAlpha(0.8f);
+    ImGui::Begin("Native engine: Phase 2 diagnostics", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::Text("%.0f FPS  frame %.2f ms  CPU %.2f ms  GPU %.3f ms", frame_ms_ > 0 ? 1000.0 / frame_ms_ : 0.0, frame_ms_,
+                cpu_frame_ms_, gpu_ms_);
+    for (auto& sp : timer_->last()) ImGui::Text("  GPU %-16s %.3f ms", sp.name, sp.ms);
+    ImGui::Separator();
+    ImGui::Text("Adapter: %s%s", info.name.c_str(), info.software ? " (software)" : "");
+    ImGui::Text("Feature level %X_%X, shader model %d.%d, binding tier %d, waves %u-%u", (info.feature_level >> 12) & 0xF,
+                (info.feature_level >> 8) & 0xF, info.shader_model >> 4, info.shader_model & 0xF, int(info.binding_tier),
+                info.wave_lanes_min, info.wave_lanes_max);
+    ImGui::Text("VRAM: %.0f MB used of %.0f MB budget (dedicated %.0f MB)", mem.local_usage / 1048576.0,
+                mem.local_budget / 1048576.0, info.dedicated_vram / 1048576.0);
+    ImGui::Text("Present: %s%s", opt_.vsync ? "vsync" : "no vsync", info.tearing ? ", tearing allowed" : "");
+    ImGui::Separator();
+    ImGui::TextUnformatted(versions_.c_str());
+    ImGui::Text("Rapier: %u bodies, %u colliders, %u awake; step %.3f ms", s.rapier.bodies, s.rapier.colliders,
+                s.rapier.awake, s.rapier_ms);
+    ImGui::Text("Ray casts: %u of %u hit the heightfield", s.rays_hit, s.rays);
+    ImGui::Text("Grain solver (dirt_core): %u grains, 2 x 4 substeps %.3f ms; heap %.2f m high; ground misses %u",
+                world_->grain_count(), s.grains_ms, s.heap_top, s.ground_misses);
+    ImGui::Text("Fixed steps: %llu (60 Hz), world %.2f ms per frame", static_cast<unsigned long long>(steps_), world_ms_);
+    ImGui::Separator();
+    ImGui::TextDisabled("F1 overlay  R drop again  V vsync  Esc quit");
+    ImGui::End();
+}
+
+gpu::Result<> App::capture_check() {
+    // One readback, at the end of a smoke run only: count what the compute passes drew.
+    ZoneScopedN("Capture check");
+    auto& d = *dev_;
+    if (auto r = d.wait_idle(); !r) return r;
+    const uint32_t w = swap_->width(), h = swap_->height();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    UINT64 total = 0;
+    D3D12_RESOURCE_DESC desc = scene_.res->GetDesc();
+    d.raw()->GetCopyableFootprints(&desc, 0, 1, 0, &fp, nullptr, nullptr, &total);
+    auto rb = d.buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, L"capture");
+    if (!rb) return std::unexpected(rb.error());
+    auto cl_r = ring_->begin(d);
+    if (!cl_r) return std::unexpected(cl_r.error());
+    auto* cl = *cl_r;
+    scene_.transition(cl, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+    dst.pResource = rb->get();
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint = fp;
+    src.pResource = scene_.get();
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    scene_.transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (auto r = ring_->end(d); !r) return r;
+    if (auto r = d.wait_idle(); !r) return r;
+    void* p = nullptr;
+    D3D12_RANGE all{0, SIZE_T(total)};
+    if (auto r = gpu::check(rb->res->Map(0, &all, &p), "Map capture"); !r) return r;
+    const auto* bytes = static_cast<const uint8_t*>(p);
+    const float mpp = metres_per_px(w, h);
+    const int bg[3] = {15, 18, 20};  // float3(0.06, 0.07, 0.08) in diagnostic.hlsl, as UNORM8
+    std::vector<uint8_t> bgr(size_t(w) * h * 3);
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint8_t* px = bytes + size_t(y) * fp.Footprint.RowPitch + size_t(x) * 4;
+            const int r = px[0], g = px[1], b = px[2];
+            // The background is one exact colour; anything else east of the terrain tile is a grain.
+            const float wx = kViewCentreX + (float(x) + 0.5f - 0.5f * float(w)) * mpp;
+            if (std::abs(r - bg[0]) <= 1 && std::abs(g - bg[1]) <= 1 && std::abs(b - bg[2]) <= 1) ++capture_.background_pixels;
+            else if (wx > 0.5f * DiagWorld::kExtent + 0.2f) ++capture_.grain_pixels;
+            else ++capture_.terrain_pixels;
+            uint8_t* o = &bgr[(size_t(h - 1 - y) * w + x) * 3];
+            o[0] = uint8_t(b);
+            o[1] = uint8_t(g);
+            o[2] = uint8_t(r);
+        }
+    rb->res->Unmap(0, nullptr);
+    capture_.done = true;
+    // The frame as a BMP beside the report (CI keeps it as an artifact).
+    if (!opt_.report.empty()) {
+        std::string path = opt_.report;
+        const auto dot = path.find_last_of('.');
+        path = (dot == std::string::npos ? path : path.substr(0, dot)) + ".bmp";
+        std::ofstream f(path, std::ios::binary);
+        const uint32_t row = (w * 3 + 3) & ~3u, size = 54 + row * h;
+        uint8_t hdr[54]{'B', 'M'};
+        auto put = [&](int at, uint32_t v) { std::memcpy(hdr + at, &v, 4); };
+        put(2, size); put(10, 54); put(14, 40); put(18, w); put(22, h);
+        hdr[26] = 1; hdr[28] = 24; put(34, row * h);
+        f.write(reinterpret_cast<const char*>(hdr), 54);
+        std::vector<char> pad(row - w * 3, 0);
+        for (uint32_t y = 0; y < h; ++y) {
+            f.write(reinterpret_cast<const char*>(&bgr[size_t(y) * w * 3]), std::streamsize(w) * 3);
+            f.write(pad.data(), std::streamsize(pad.size()));
+        }
+    }
+    return {};
+}
+
+void App::write_report(int exit_code) {
+    if (opt_.report.empty()) return;
+    const auto& info = dev_ ? dev_->info() : gpu::AdapterInfo{};
+    const auto mem = dev_ ? dev_->memory() : gpu::MemoryInfo{};
+    const auto& s = world_->stats();
+    std::string fails;
+    for (auto& f : failures_) fails += std::format("{}\"{}\"", fails.empty() ? "" : ", ", json_escape(f));
+    std::string spans;
+    if (timer_)
+        for (auto& sp : timer_->last())
+            spans += std::format("{}{{\"name\": \"{}\", \"ms\": {:.4f}}}", spans.empty() ? "" : ", ", sp.name, sp.ms);
+    std::ofstream f(opt_.report);
+    f << std::format(
+        R"({{
+  "ok": {},
+  "failures": [{}],
+  "rust": {{"abi": {}, "versions": "{}"}},
+  "adapter": {{"name": "{}", "software": {}, "vendor_id": {}, "device_id": {}, "dedicated_vram_mb": {:.0f},
+              "feature_level": "{:X}_{:X}", "shader_model": "{}.{}", "binding_tier": {}, "wave_lanes": [{}, {}], "tearing": {}}},
+  "memory_mb": {{"local_usage": {:.1f}, "local_budget": {:.1f}, "shared_usage": {:.1f}}},
+  "frames": {}, "fixed_steps": {}, "window": [{}, {}],
+  "timing_ms_smoothed": {{"frame_cpu": {:.3f}, "world": {:.3f}, "gpu": {:.4f}}},
+  "gpu_spans_last_frame": [{}],
+  "rapier": {{"bodies": {}, "colliders": {}, "awake": {}, "rays": {}, "rays_hit": {}, "last_step_ms": {:.4f}}},
+  "grains": {{"count": {}, "heap_top_m": {:.3f}, "ground_misses": {}, "last_step_ms": {:.4f}}},
+  "capture": {{"done": {}, "grain_pixels": {}, "terrain_pixels": {}, "background_pixels": {}}},
+  "note": "WARP and CI runners measure correctness, not performance"
+}}
+)",
+        exit_code == 0, fails, DIRT_FFI_ABI_VERSION, json_escape(versions_), json_escape(info.name), info.software,
+        info.vendor_id, info.device_id, info.dedicated_vram / 1048576.0, (info.feature_level >> 12) & 0xF,
+        (info.feature_level >> 8) & 0xF, info.shader_model >> 4, info.shader_model & 0xF, int(info.binding_tier),
+        info.wave_lanes_min, info.wave_lanes_max, info.tearing, mem.local_usage / 1048576.0, mem.local_budget / 1048576.0,
+        mem.shared_usage / 1048576.0, frames_, steps_, swap_ ? swap_->width() : 0, swap_ ? swap_->height() : 0,
+        cpu_frame_ms_, world_ms_, gpu_ms_, spans, s.rapier.bodies, s.rapier.colliders, s.rapier.awake, s.rays, s.rays_hit,
+        s.rapier_ms, world_->grain_count(), s.heap_top, s.ground_misses, s.grains_ms, capture_.done,
+        capture_.grain_pixels, capture_.terrain_pixels, capture_.background_pixels);
+}
+
+}  // namespace app
