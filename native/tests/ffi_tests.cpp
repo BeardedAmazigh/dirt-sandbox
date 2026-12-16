@@ -1,0 +1,380 @@
+// Tests of the C++ ↔ Rust boundary (dirt_ffi): ABI, errors, panics, threads, views, and that the
+// native libraries compute what the browser game computes, using reference data recorded from the
+// browser's own code (tests/reference/make_reference.ts): Rapier 0.21 and the TypeScript grain solver.
+// Portable: runs on Windows and Linux. Usage: dirt_ffi_tests <data dir>
+#include "ffi/dirt.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+int failures = 0, checks = 0;
+std::string data_dir;
+#define CHECK(c, ...)                                                                                    \
+    do {                                                                                                 \
+        ++checks;                                                                                        \
+        if (!(c)) {                                                                                      \
+            ++failures;                                                                                  \
+            std::printf("  FAIL %s:%d: %s %s\n", __FILE__, __LINE__, #c, std::format("" __VA_ARGS__).c_str()); \
+        }                                                                                                \
+    } while (0)
+template <class T>
+T must(dirt::Result<T> r, const char* what) {
+    if (!r) {
+        std::printf("  FATAL %s: %s (%s)\n", what, r.error().message.c_str(), dirt::status_name(r.error().status));
+        std::exit(2);
+    }
+    if constexpr (!std::is_void_v<T>) return std::move(*r);
+}
+#define MUST(e) must(e, #e)
+
+struct Reader {
+    std::vector<float> v;
+    size_t at = 0;
+    explicit Reader(const std::string& name) {
+        std::ifstream f(std::filesystem::path(data_dir) / name, std::ios::binary);
+        if (!f) { std::printf("  FATAL cannot read %s/%s\n", data_dir.c_str(), name.c_str()); std::exit(2); }
+        f.seekg(0, std::ios::end);
+        v.resize(size_t(f.tellg()) / 4);
+        f.seekg(0);
+        f.read(reinterpret_cast<char*>(v.data()), std::streamsize(v.size() * 4));
+    }
+    float f() { return v.at(at++); }
+    uint32_t u() { return uint32_t(f()); }
+    void into(float* out, size_t n) { std::copy_n(v.begin() + ptrdiff_t(at), n, out); at += n; }
+    bool done() const { return at == v.size(); }
+};
+bool same_bits(float a, float b) { return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b) || (std::isnan(a) && std::isnan(b)); }
+
+const DirtBodyDesc kDynamic{DIRT_BODY_DYNAMIC, {0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 1};
+
+// ---------------------------------------------------------------- the boundary itself
+
+void test_abi() {
+    CHECK(dirt::check_abi().has_value());
+    CHECK(dirt::versions().find("rapier3d 0.36.0") != std::string_view::npos, "{}", dirt::versions());
+}
+
+void test_errors() {
+    // Null and out-of-range arguments come back as statuses with a message, never as a crash.
+    CHECK(dirt_physics_new(nullptr, 1 / 60.f, nullptr) == DIRT_ERR_NULL);
+    CHECK(dirt::last_error(DIRT_ERR_NULL).message.size() > 0);
+    auto bad_dt = dirt::Physics::create({0, -9.81f, 0}, 0.f);
+    CHECK(!bad_dt && bad_dt.error().status == DIRT_ERR_INVALID, "{}", bad_dt ? "" : bad_dt.error().message);
+    auto w = MUST(dirt::Physics::create({0, -9.81f, 0}, 1 / 60.f));
+    DirtBodyDesc d = kDynamic;
+    d.kind = 7;  // not a body kind: must be refused, not read as a Rust enum
+    CHECK(!w.add_body(d) && dirt::last_error(DIRT_ERR_INVALID).message.find("kind") != std::string::npos);
+    d = kDynamic;
+    d.rotation[3] = 2;  // not a unit quaternion
+    CHECK(!w.add_body(d));
+    d = kDynamic;
+    d.position[1] = NAN;
+    CHECK(!w.add_body(d));
+    auto b = MUST(w.add_body(kDynamic));
+    DirtColliderDesc c{DIRT_SHAPE_BALL, {-1, 0, 0}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0};
+    CHECK(!w.add_collider(b, c));  // negative radius
+    c.half[0] = 0.5f;
+    CHECK(!w.add_collider(0xdeadbeefull, c) && dirt::last_error(DIRT_ERR_NOT_FOUND).status == DIRT_ERR_NOT_FOUND);
+    MUST(w.add_collider(b, c));
+    MUST(w.remove_body(b));
+    float pose[7];
+    auto r = w.read_poses(std::span(&b, 1), pose);  // a removed body's handle names nothing
+    CHECK(!r && r.error().status == DIRT_ERR_NOT_FOUND);
+    auto b2 = MUST(w.add_body(kDynamic));
+    CHECK(b2 != b, "a new body must not reuse a removed body's handle");
+    CHECK(dirt_slab_view(nullptr, DIRT_SLAB_X, nullptr, nullptr) == DIRT_ERR_NULL);
+    // Errors are per thread: another thread's error does not overwrite this one.
+    DirtPhysics* none = nullptr;
+    CHECK(dirt_physics_new(nullptr, 1, &none) == DIRT_ERR_NULL && none == nullptr);
+    std::thread([] { const float g[3] = {0, 0, 0}; DirtPhysics* p = nullptr; dirt_physics_new(g, -1, &p); }).join();
+    CHECK(dirt::last_error(DIRT_ERR_NULL).message.find("gravity") != std::string::npos);
+}
+
+void test_panic() {
+    // A panic inside Rust is caught at the boundary; the object refuses further work; others carry on.
+    auto w = MUST(dirt::Physics::create({0, -9.81f, 0}, 1 / 60.f));
+    auto other = MUST(dirt::Physics::create({0, -9.81f, 0}, 1 / 60.f));
+    CHECK(dirt_debug_panic(w.raw()) == DIRT_ERR_PANIC);
+    CHECK(dirt::last_error(DIRT_ERR_PANIC).message.find("dirt_debug_panic") != std::string::npos);
+    CHECK(dirt_physics_step(w.raw()) == DIRT_ERR_POISONED);
+    CHECK(other.step().has_value());
+}  // the poisoned world is still freed by its destructor
+
+void test_views() {
+    // A view is the slab's own memory: what C++ writes there, the solver sees, with no copy.
+    DirtSlabParams p{0.08, 0.19, -9.81, 0.85, 0.55, 0.9, 6, 2, 0.5, 0.998, 0.06, 0.7, 64, 65, 0.25, 8};
+    auto s = MUST(dirt::Slab::create(p));
+    MUST(s.ensure(10));
+    auto x1 = MUST(s.view(DIRT_SLAB_X));
+    auto x2 = MUST(s.view(DIRT_SLAB_X));
+    CHECK(x1.data() == x2.data() && x1.size() >= 40);
+    MUST(s.resize(DIRT_SLAB_H, 65 * 65));
+    auto h = MUST(s.view(DIRT_SLAB_H));
+    std::fill(h.begin(), h.end(), 1.0f);
+    x1 = MUST(s.view(DIRT_SLAB_X));
+    x1[1] = 3.0f;  // one grain at y = 3
+    MUST(s.set_counts({1, 0, 0, 0, 0, 0, 0}));
+    for (int k = 0; k < 120; k++) MUST(s.substep(1 / 120.0, 0, 4, 0.03));
+    auto x = MUST(s.view(DIRT_SLAB_X));
+    CHECK(std::abs(x[1] - 1.08f) < 0.01f, "the grain fell from y 3 and rests on the ground at 1.08: {}", x[1]);
+    auto too_many = s.set_counts({100'000'000, 0, 0, 0, 0, 0, 0});
+    CHECK(!too_many && too_many.error().status == DIRT_ERR_INVALID);
+    CHECK(!s.resize(DIRT_SLAB_X, 4));
+    CHECK(!s.view(DirtSlabField(9)));
+}
+
+// ---------------------------------------------------------------- the same results as the browser
+
+struct RapierScene {
+    dirt::Physics w;
+    std::vector<DirtBody> bodies;
+};
+RapierScene build_rapier(Reader& r) {
+    auto w = MUST(dirt::Physics::create({0, -9.81f, 0}, 1 / 60.f));
+    const uint32_t nr = r.u(), nc = r.u();
+    std::array<float, 3> sc{r.f(), r.f(), r.f()};
+    std::vector<float> h((nr + 1) * (nc + 1));
+    r.into(h.data(), h.size());
+    MUST(w.add_heightfield(nr, nc, h, sc, {0, 0, 0}, 0.9f));
+    std::vector<DirtBody> bodies;
+    for (uint32_t n = r.u(), i = 0; i < n; i++) {
+        const uint32_t box = r.u();
+        float half[3], pos[3], q[4], vel[3];
+        r.into(half, 3); r.into(pos, 3); r.into(q, 4); r.into(vel, 3);
+        const float density = r.f(), friction = r.f(), restitution = r.f();
+        DirtBodyDesc d = kDynamic;
+        std::copy_n(pos, 3, d.position); std::copy_n(q, 4, d.rotation); std::copy_n(vel, 3, d.linvel);
+        auto b = MUST(w.add_body(d));
+        DirtColliderDesc c{box ? uint32_t(DIRT_SHAPE_CUBOID) : uint32_t(DIRT_SHAPE_BALL), {half[0], half[1], half[2]}, {0, 0, 0}, {0, 0, 0, 1}, density, friction, restitution};
+        MUST(w.add_collider(b, c));
+        bodies.push_back(b);
+    }
+    return {std::move(w), std::move(bodies)};
+}
+
+void test_rapier_matches_browser() {
+    Reader r("rapier_ref.f32");
+    auto [w, bodies] = build_rapier(r);
+    const uint32_t snaps = r.u(), every = r.u();
+    std::vector<float> got(bodies.size() * 7), want(bodies.size() * 7);
+    size_t differing = 0;
+    double worst = 0;
+    std::string first;
+    for (uint32_t s = 0; s < snaps; s++) {
+        for (uint32_t k = 0; k < every; k++) MUST(w.step());
+        MUST(w.read_poses(bodies, got));
+        r.into(want.data(), want.size());
+        for (size_t i = 0; i < got.size(); i++) {
+            if (!same_bits(got[i], want[i])) {
+                if (!differing++) first = std::format("step {} body {} value {}: native {} browser {}", (s + 1) * every, i / 7, i % 7, got[i], want[i]);
+                worst = std::max(worst, double(std::abs(got[i] - want[i])));
+            }
+        }
+    }
+    std::printf("  Rapier native vs browser: %u steps, %zu bodies, %zu of %zu pose values differ (largest %.3g)%s%s\n",
+                snaps * every, bodies.size(), differing, size_t(snaps) * got.size(), worst, differing ? "; first: " : "", first.c_str());
+    CHECK(differing == 0, "native Rapier must compute the browser's poses bit for bit");
+    // Rays, in one batched call.
+    const uint32_t nr = r.u();
+    std::vector<float> rays(nr * 6), want_toi(nr), toi(nr);
+    for (uint32_t k = 0; k < nr; k++) { r.into(&rays[k * 6], 6); want_toi[k] = r.f(); }
+    MUST(w.cast_rays(rays, 10, toi));
+    size_t ray_diff = 0;
+    for (uint32_t k = 0; k < nr; k++) ray_diff += !same_bits(toi[k], want_toi[k]);
+    std::printf("  Rapier ray casts: %zu of %u differ\n", ray_diff, nr);
+    CHECK(ray_diff == 0);
+    CHECK(r.done());
+}
+
+struct SlabRef {
+    DirtSlabParams prm{};
+    uint32_t sub = 0, iters = 0, steps = 0, m = 0, g = 0;
+    double margin = 0;
+    std::vector<float> H, F, X0, V0;
+    struct Step { std::vector<float> D; uint32_t bk_off, bed_off, bed_h_off; };
+    std::vector<Step> step;
+    std::vector<uint32_t> pairs;
+    std::vector<float> X, P, V;
+};
+SlabRef read_slab_ref() {
+    Reader r("slab_ref.f32");
+    SlabRef s;
+    auto& p = s.prm;
+    p.r = r.f(); p.cell_s = r.f(); p.gy = r.f(); p.mu_s = r.f(); p.mu_k = r.f(); p.mu_g = r.f(); p.v_max = r.f(); p.v_fresh = r.f();
+    p.dv_max = r.f(); p.damp = r.f(); p.plate = r.f(); p.under_floor = r.f(); p.t_n = r.f(); p.t_v = r.u(); p.t_cell = r.f(); p.t_half = r.f();
+    // The file holds f32: the browser's parameters are these decimals as f64. Restore them exactly.
+    p = {0.08, 0.19, -9.81, 0.85, 0.55, 0.9, 6, 2, 0.5, 0.998, 0.06, 0.7, p.t_n, p.t_v, p.t_cell, p.t_half};
+    s.sub = r.u(); r.f(); s.iters = r.u(); s.margin = 0.03; r.f(); s.steps = r.u(); s.m = r.u(); s.g = r.u();
+    const size_t n = s.m + s.g;
+    s.H.resize(size_t(p.t_v) * p.t_v); r.into(s.H.data(), s.H.size());
+    s.F.resize(r.u()); r.into(s.F.data(), s.F.size());
+    s.X0.resize(n * 4); r.into(s.X0.data(), n * 4);
+    s.V0.resize(n * 4); r.into(s.V0.data(), n * 4);
+    for (uint32_t k = 0; k < s.steps; k++) {
+        SlabRef::Step st;
+        st.D.resize(r.u()); st.bk_off = r.u(); st.bed_off = r.u(); st.bed_h_off = r.u();
+        r.into(st.D.data(), st.D.size());
+        s.step.push_back(std::move(st));
+    }
+    s.pairs.resize(r.u()); for (auto& x : s.pairs) x = r.u();
+    for (auto* a : {&s.X, &s.P, &s.V}) { a->resize(n * 4); r.into(a->data(), n * 4); }
+    CHECK(r.done());
+    return s;
+}
+
+/// Runs the browser's scene on a native slab (whole map, or ground tiles) and compares bit for bit.
+void run_slab(const SlabRef& ref, bool tiles) {
+    auto s = MUST(dirt::Slab::create(ref.prm));
+    const uint32_t n = ref.m + ref.g, tv = ref.prm.t_v;
+    if (tiles) {
+        const uint32_t tn = (uint32_t(ref.prm.t_n) + 63) / 64;
+        for (uint32_t tz = 0; tz < tn; tz++)
+            for (uint32_t tx = 0; tx < tn; tx++) {
+                auto t = MUST(s.tile(tz * tn + tx));
+                for (uint32_t lz = 0; lz < 65; lz++)
+                    for (uint32_t lx = 0; lx < 65; lx++) {
+                        const uint32_t x = std::min(tv - 1, tx * 64 + lx), z = std::min(tv - 1, tz * 64 + lz);
+                        t[lz * 65 + lx] = ref.H[size_t(z) * tv + x];
+                    }
+            }
+    } else {
+        MUST(s.resize(DIRT_SLAB_H, ref.H.size()));
+        std::ranges::copy(ref.H, MUST(s.view(DIRT_SLAB_H)).begin());
+    }
+    MUST(s.resize(DIRT_SLAB_F, ref.F.size()));
+    std::ranges::copy(ref.F, MUST(s.view(DIRT_SLAB_F)).begin());
+    MUST(s.ensure(n));
+    std::ranges::copy(ref.X0, MUST(s.view(DIRT_SLAB_X)).begin());
+    std::ranges::copy(ref.V0, MUST(s.view(DIRT_SLAB_V)).begin());
+    const double h = 1.0 / 60 / ref.sub;  // as the browser computes it
+    size_t pass = 0, pair_diff = 0;
+    for (const auto& st : ref.step) {
+        MUST(s.resize(DIRT_SLAB_D, st.D.size()));
+        std::ranges::copy(st.D, MUST(s.view(DIRT_SLAB_D)).begin());
+        MUST(s.set_counts({ref.m, ref.g, 1, 1, st.bk_off, st.bed_off, st.bed_h_off}));
+        for (uint32_t k = 0; k < ref.sub; k++) {
+            MUST(s.predict(h));
+            MUST(s.build_hash());
+            pair_diff += MUST(s.gather(ref.margin)) != ref.pairs[pass++];
+            for (uint32_t it = 0; it < ref.iters; it++) { MUST(s.contacts()); MUST(s.boundary(k)); }
+            MUST(s.finish(h));
+        }
+    }
+    size_t diff = 0;
+    std::string first;
+    const char* names[] = {"X", "P", "V"};
+    const std::vector<float>* want[] = {&ref.X, &ref.P, &ref.V};
+    for (int a = 0; a < 3; a++) {
+        auto got = MUST(s.view(DirtSlabField(DIRT_SLAB_X + a)));
+        for (size_t i = 0; i < size_t(n) * 4; i++)
+            if (!same_bits(got[i], (*want[a])[i]) && !diff++) first = std::format("{}[{}] native {} browser {}", names[a], i, got[i], (*want[a])[i]);
+    }
+    auto gs = MUST(s.ground_stats());
+    std::printf("  grain solver native (%s) vs browser TypeScript: %u grains, %zu substeps, %zu values differ, %zu pair counts differ, %u ground misses%s%s\n",
+                tiles ? "ground tiles" : "whole map", n, pass, diff, pair_diff, gs[0], diff ? "; first: " : "", first.c_str());
+    CHECK(diff == 0 && pair_diff == 0 && gs[0] == 0);
+}
+void test_slab_matches_browser() { auto ref = read_slab_ref(); run_slab(ref, false); run_slab(ref, true); }
+
+void test_coordinator() {
+    // Grains added through the coordinator's edits, planned into one slab, solved, gathered back:
+    // the copy of every grain must equal a slab solved directly from the same grains.
+    auto ref = read_slab_ref();
+    const uint32_t n = ref.m;  // own grains only
+    auto c = MUST(dirt::Coordinator::create(ref.prm.r, ref.prm.v_max, ref.prm.dv_max));
+    const uint32_t recs = 0, ops_off = recs;
+    MUST(c.resize_d(ops_off + size_t(n) * 12));
+    auto D = MUST(c.view_f(DIRT_COORD_D));
+    for (uint32_t i = 0; i < n; i++) {
+        float* o = &D[ops_off + i * 12];
+        std::fill_n(o, 12, 0.f);
+        o[0] = 1; o[1] = float(i);  // OP_ADD grain i
+        std::copy_n(&ref.X0[i * 4], 3, o + 4);
+        std::copy_n(&ref.V0[i * 4], 3, o + 8);
+    }
+    DirtStep step{n, 1.0 / 120, 1, 0, 0, 0, n, ops_off};
+    const uint32_t T = MUST(c.plan(step, 1));
+    CHECK(T == 1, "{} slabs", T);
+    auto plan = MUST(c.plan_view());
+    CHECK(plan.size() >= 3 && plan[0] == 1 && uint32_t(plan[1]) == n && plan[2] == 0);
+    auto via = MUST(dirt::Slab::create(ref.prm));
+    MUST(via.resize(DIRT_SLAB_H, ref.H.size()));
+    std::ranges::copy(ref.H, MUST(via.view(DIRT_SLAB_H)).begin());
+    MUST(c.load_slab(via, 0, n, 0));
+    auto direct = MUST(dirt::Slab::create(ref.prm));
+    MUST(direct.resize(DIRT_SLAB_H, ref.H.size()));
+    std::ranges::copy(ref.H, MUST(direct.view(DIRT_SLAB_H)).begin());
+    MUST(direct.ensure(n));
+    {
+        auto x = MUST(direct.view(DIRT_SLAB_X)), v = MUST(direct.view(DIRT_SLAB_V));
+        for (uint32_t i = 0; i < n; i++) {
+            std::copy_n(&ref.X0[i * 4], 3, &x[i * 4]); x[i * 4 + 3] = 0;  // OP_ADD starts age at 0
+            std::copy_n(&ref.V0[i * 4], 3, &v[i * 4]); v[i * 4 + 3] = 0;
+        }
+    }
+    for (auto* s : {&via, &direct}) {
+        MUST(s->set_counts({n, 0, 0, 0, 0, 0, 0}));
+        for (int k = 0; k < 60; k++) MUST(s->substep(1.0 / 120, 0, 4, 0.03));
+    }
+    MUST(c.take_slab(via, 0));
+    auto mx = MUST(c.view_f(DIRT_COORD_MX));
+    auto dx = MUST(direct.view(DIRT_SLAB_X));
+    size_t diff = 0;
+    for (size_t i = 0; i < size_t(n) * 4; i++) diff += !same_bits(mx[i], dx[i]);
+    std::printf("  coordinator: %u grains added by edits, planned, solved, gathered: %zu values differ from a direct solve\n", n, diff);
+    CHECK(diff == 0);
+    // Several threads: the plan cuts the grains into slabs, each with its own grains and ghosts.
+    const uint32_t T4 = MUST(c.plan({n, 1.0 / 120, 1, 0, 0, 0, 0, 0}, 4));
+    auto p4 = MUST(c.plan_view());
+    CHECK(T4 >= 1 && uint32_t(p4[0]) == T4);
+}
+
+void test_threads() {
+    // Objects share nothing: four worlds stepped on four threads at once give the same poses as one
+    // world stepped alone.
+    auto run = [] {
+        Reader r("rapier_ref.f32");
+        auto [w, bodies] = build_rapier(r);
+        for (int k = 0; k < 120; k++) MUST(w.step());
+        std::vector<float> p(bodies.size() * 7);
+        MUST(w.read_poses(bodies, p));
+        return p;
+    };
+    const auto alone = run();
+    std::vector<std::vector<float>> got(4);
+    {
+        std::vector<std::jthread> ts;
+        for (int t = 0; t < 4; t++) ts.emplace_back([&, t] { got[t] = run(); });
+    }
+    for (auto& g : got) CHECK(std::ranges::equal(g, alone, same_bits));
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    data_dir = argc > 1 ? argv[1] : "tests/data";
+    std::printf("dirt_ffi tests: %s\n", std::string(dirt::versions()).c_str());
+    const std::pair<const char*, void (*)()> tests[] = {
+        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"views", test_views},
+        {"rapier matches browser", test_rapier_matches_browser}, {"grain solver matches browser", test_slab_matches_browser},
+        {"coordinator", test_coordinator}, {"threads", test_threads},
+    };
+    for (auto& [name, f] : tests) {
+        const int before = failures;
+        std::printf("[%s]\n", name);
+        f();
+        std::printf("  %s\n", failures == before ? "ok" : "FAILED");
+    }
+    std::printf("%d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}

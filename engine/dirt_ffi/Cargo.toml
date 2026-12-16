@@ -1,0 +1,29 @@
+[package]
+name = "dirt_ffi"
+version = "0.1.0"
+edition = "2021"
+description = "Dirt Sandbox native engine: the C ABI between the C++ application and the Rust libraries (dirt_core, Rapier)"
+license = "MIT"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+dirt_core = { path = "../dirt_core" }
+# The same Rapier the browser game runs: @dimforge/rapier3d-compat 0.21.0 is built from rapier3d 0.36.0
+# (released the same day; its WebAssembly embeds parry3d 0.31.1, which rapier3d 0.36.0 requires).
+rapier3d = { version = "=0.36.0" }
+# Optional only so that `browser-parity` can switch their features on.
+glam = { version = "=0.33.10", optional = true }
+simba = { version = "=0.10.2", default-features = false, optional = true }
+
+[features]
+default = ["browser-parity"]
+# Compute Rapier exactly as the browser game's WebAssembly build does, bit for bit (checked by
+# native/tests: dirt_ffi_tests "rapier matches browser"). WebAssembly runs Rapier's maths (glam) as
+# plain scalar code: natively glam would use SSE, whose order of operations differs in the last bit,
+# and a pile of bodies then drifts apart within a second. `scalar-math` is what Linux needed; `libm`
+# (glam) and `libm_force` (nalgebra's simba) also use the same maths functions as WebAssembly rather
+# than the platform's (MSVC's on Windows). Without this feature the build is free to use SIMD: to be
+# measured in Phase 5, not assumed faster.
+browser-parity = ["dep:glam", "glam/scalar-math", "glam/libm", "dep:simba", "simba/libm_force"]

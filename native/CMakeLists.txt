@@ -1,0 +1,44 @@
+# Dirt Sandbox native engine (Phase 2: foundation). See docs/NATIVE_PHASE2.md.
+#
+# Targets:
+#   dirt_engine      C++ library: the boundary with the Rust libraries (src/ffi), and engine code
+#   dirt_ffi_tests   tests of that boundary and of browser parity (any platform)
+#   dirt_native      the application: SDL3 window and input, Direct3D 12, HLSL, Dear ImGui (Windows)
+#   dirt_gpu_tests   Direct3D 12 compute tests, run on WARP in CI (Windows)
+cmake_minimum_required(VERSION 3.25)
+project(dirt_native VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(DIRT_BUILD_APP "Build the SDL3 + Direct3D 12 application and GPU tests" ${WIN32})
+option(DIRT_TRACY "Instrument with the Tracy profiler (on demand: no cost until a viewer connects)" ON)
+
+include(FetchContent)
+set(FETCHCONTENT_QUIET ON)
+
+# ---- Rust: engine/dirt_ffi (Rapier + dirt_core), built by Cargo with the `native` profile
+# (release optimisations; panics unwind, so the C ABI catches them).
+FetchContent_Declare(Corrosion GIT_REPOSITORY https://github.com/corrosion-rs/corrosion.git GIT_TAG v0.6.1 GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(Corrosion)
+corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../engine/Cargo.toml
+                       CRATES dirt_ffi PROFILE native CRATE_TYPES staticlib)
+
+add_library(dirt_engine STATIC src/ffi/dirt.cpp)
+target_include_directories(dirt_engine PUBLIC src ${CMAKE_CURRENT_SOURCE_DIR}/../engine/dirt_ffi/include)
+target_link_libraries(dirt_engine PUBLIC dirt_ffi)
+if(MSVC)
+  target_compile_options(dirt_engine PUBLIC /W4 /permissive- /utf-8 /Zc:__cplusplus)
+else()
+  target_compile_options(dirt_engine PUBLIC -Wall -Wextra)
+endif()
+
+enable_testing()
+add_executable(dirt_ffi_tests tests/ffi_tests.cpp)
+target_link_libraries(dirt_ffi_tests PRIVATE dirt_engine)
+add_test(NAME ffi COMMAND dirt_ffi_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+
+if(DIRT_BUILD_APP)
+  include(cmake/App.cmake)
+endif()

@@ -3,3 +3,5 @@ dist
 *.log
 engine/target
 dist-artifact
+native/build*/
+native/out/

@@ -1,0 +1,107 @@
+// C++ side of the boundary with the Rust libraries (engine/dirt_ffi/include/dirt_ffi.h).
+//
+// Each Rust object is held by a move-only RAII class; its destructor calls the library's *_free.
+// Every call returns dirt::Result<T> (std::expected): the error carries the library's status and
+// message. Views (Slab::view, Coordinator::view) are std::span into Rust memory: no copy, valid
+// until the next call that can resize that array (see the header). Objects are not thread-safe:
+// one thread at a time per object; different objects on different threads is fine.
+#pragma once
+#include <dirt_ffi.h>
+
+#include <array>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace dirt {
+
+struct Error {
+    DirtStatus status = DIRT_OK;
+    std::string message;
+};
+template <class T = void>
+using Result = std::expected<T, Error>;
+
+/// The calling thread's last error from the library, with its status.
+Error last_error(DirtStatus s);
+/// Checks the library was built for this header (call once at startup).
+Result<> check_abi();
+std::string_view versions();
+const char* status_name(DirtStatus s);
+
+namespace detail {
+template <class T, void (*Free)(T*)>
+struct Deleter { void operator()(T* p) const noexcept { Free(p); } };
+inline Result<> ok(DirtStatus s) { if (s == DIRT_OK) return {}; return std::unexpected(last_error(s)); }
+}  // namespace detail
+
+struct PhysicsCounts { uint32_t bodies = 0, colliders = 0, awake = 0; };
+
+/// A Rapier world, as the browser game makes it (`new RAPIER.World(g)`, fixed timestep).
+class Physics {
+public:
+    static Result<Physics> create(std::array<float, 3> gravity, float dt);
+    Result<> step();
+    Result<DirtBody> add_body(const DirtBodyDesc& d);
+    Result<DirtCollider> add_collider(DirtBody body, const DirtColliderDesc& d);
+    /// A fixed body holding a heightfield tile; heights column-major, (nrows+1)*(ncols+1).
+    Result<DirtBody> add_heightfield(uint32_t nrows, uint32_t ncols, std::span<const float> heights,
+                                     std::array<float, 3> scale, std::array<float, 3> position, float friction);
+    Result<> remove_body(DirtBody b);
+    /// Poses of many bodies in one call: 7 floats per body.
+    Result<> read_poses(std::span<const DirtBody> bodies, std::span<float> out);
+    /// Many rays in one call: 6 floats per ray; toi -1 for no hit.
+    Result<> cast_rays(std::span<const float> rays, float max_toi, std::span<float> toi, std::span<DirtCollider> hit = {});
+    Result<PhysicsCounts> counts();
+    DirtPhysics* raw() const { return p_.get(); }
+
+private:
+    std::unique_ptr<DirtPhysics, detail::Deleter<DirtPhysics, dirt_physics_free>> p_;
+};
+
+/// dirt_core's grain slab solver.
+class Slab {
+public:
+    static Result<Slab> create(const DirtSlabParams& p);
+    Result<> ensure(uint32_t grains);
+    Result<> resize(DirtSlabField f, size_t len);
+    Result<std::span<float>> view(DirtSlabField f);
+    Result<> set_counts(const DirtSlabCounts& c);
+    Result<> predict(double h);
+    Result<> build_hash();
+    Result<uint32_t> gather(double margin);
+    Result<> contacts();
+    Result<> boundary(uint32_t sub);
+    Result<> finish(double h);
+    Result<> substep(double h, uint32_t sub, uint32_t iters, double margin);
+    /// Ground tile k (65 x 65 floats) to fill in place.
+    Result<std::span<float>> tile(uint32_t k);
+    Result<> drop_tile(uint32_t k);
+    Result<std::array<uint32_t, 2>> ground_stats();  // misses, tiles loaded
+    DirtSlab* raw() const { return p_.get(); }
+
+private:
+    std::unique_ptr<DirtSlab, detail::Deleter<DirtSlab, dirt_slab_free>> p_;
+};
+
+/// dirt_core's coordinator (soil thread 0: edits, slab planning, gathering).
+class Coordinator {
+public:
+    static Result<Coordinator> create(double r, double v_max, double dv_max);
+    Result<> resize_d(size_t len);
+    Result<std::span<float>> view_f(DirtCoordField f);       // D, STATE, MX, MV
+    Result<std::span<const int32_t>> plan_view();            // PLAN
+    Result<uint32_t> plan(const DirtStep& s, uint32_t threads);
+    Result<size_t> state_at(uint32_t k);
+    Result<> load_slab(Slab& s, uint32_t k, uint32_t m, uint32_t g);
+    Result<> take_slab(Slab& s, uint32_t k);
+    DirtCoordinator* raw() const { return p_.get(); }
+
+private:
+    std::unique_ptr<DirtCoordinator, detail::Deleter<DirtCoordinator, dirt_coord_free>> p_;
+};
+
+}  // namespace dirt

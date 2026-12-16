@@ -1,0 +1,166 @@
+/*
+ * Dirt Sandbox native engine: the C ABI of the Rust libraries (dirt_core, Rapier).
+ * Implemented by engine/dirt_ffi (Rust). Used by the C++ application through native/src/ffi/dirt.hpp.
+ *
+ * Contract (the same for every function):
+ *  - Ownership: every object is made and destroyed by this library (`*_new` / `*_free`) and is
+ *    opaque. Arrays passed in or out belong to the caller and are borrowed for the call only.
+ *    A view (`*_view`) points into the library's memory and stays valid until the next call on the
+ *    same object that can resize it (named in each function's comment), or until it is freed.
+ *  - Threads: an object may be used by one thread at a time, from any thread. Different objects may
+ *    be used on different threads at the same time; they share nothing.
+ *  - Errors: functions return DirtStatus. On an error, dirt_last_error() gives the calling thread's
+ *    message. A panic inside Rust is caught and returned as DIRT_ERR_PANIC; the object is then
+ *    poisoned and every later call on it returns DIRT_ERR_POISONED. Free it and make a new one.
+ *  - Handles of bodies and colliders are 64-bit (index | generation << 32); a removed body's
+ *    handle is never reused for another body.
+ */
+#ifndef DIRT_FFI_H
+#define DIRT_FFI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define DIRT_FFI_ABI_VERSION 1u
+
+typedef enum DirtStatus {
+    DIRT_OK = 0,
+    DIRT_ERR_NULL = 1,      /* a required pointer was null */
+    DIRT_ERR_INVALID = 2,   /* an argument was out of range or inconsistent */
+    DIRT_ERR_NOT_FOUND = 3, /* a handle named nothing that exists */
+    DIRT_ERR_PANIC = 4,     /* Rust panicked inside the call: the object is poisoned */
+    DIRT_ERR_POISONED = 5   /* the object panicked earlier and refuses further calls */
+} DirtStatus;
+
+uint32_t dirt_abi_version(void);
+/* What the library contains (static string). */
+const char *dirt_versions(void);
+/* Copies the calling thread's last error message into buf (NUL-terminated, cut to fit);
+   returns its full length. With buf NULL or cap 0, returns the length only. */
+size_t dirt_last_error(char *buf, size_t cap);
+
+/* ---------------------------------------------------------------- Rapier (rapier3d 0.36.0) */
+
+typedef struct DirtPhysics DirtPhysics;
+typedef uint64_t DirtBody;
+typedef uint64_t DirtCollider;
+
+typedef enum DirtBodyKind { DIRT_BODY_DYNAMIC = 0, DIRT_BODY_FIXED = 1, DIRT_BODY_KINEMATIC_POSITION = 2, DIRT_BODY_KINEMATIC_VELOCITY = 3 } DirtBodyKind;
+typedef struct DirtBodyDesc {
+    uint32_t kind;     /* DirtBodyKind */
+    float position[3];
+    float rotation[4]; /* quaternion x, y, z, w (unit) */
+    float linvel[3];
+    float angvel[3];
+    float linear_damping;
+    float angular_damping;
+    uint8_t ccd;
+    uint8_t can_sleep;
+} DirtBodyDesc;
+
+typedef enum DirtShapeKind { DIRT_SHAPE_BALL = 0, DIRT_SHAPE_CUBOID = 1 } DirtShapeKind;
+typedef struct DirtColliderDesc {
+    uint32_t shape;    /* DirtShapeKind */
+    float half[3];     /* ball: half[0] is the radius; cuboid: half extents */
+    float position[3]; /* relative to the body */
+    float rotation[4];
+    float density;
+    float friction;
+    float restitution;
+} DirtColliderDesc;
+
+/* A world with gravity[3] (m/s^2) and a fixed step dt (s), as `new RAPIER.World(g); world.timestep = dt`. */
+DirtStatus dirt_physics_new(const float *gravity, float dt, DirtPhysics **out);
+void dirt_physics_free(DirtPhysics *w);
+DirtStatus dirt_physics_step(DirtPhysics *w);
+DirtStatus dirt_physics_add_body(DirtPhysics *w, const DirtBodyDesc *desc, DirtBody *out);
+DirtStatus dirt_physics_add_collider(DirtPhysics *w, DirtBody body, const DirtColliderDesc *desc, DirtCollider *out);
+/* A fixed body at position[3] with a heightfield of nrows x ncols cells: heights holds
+   (nrows+1)*(ncols+1) values, column-major (copied); scale[3] as Rapier's heightfield scale.
+   out_body / out_collider may be NULL. */
+DirtStatus dirt_physics_add_heightfield(DirtPhysics *w, uint32_t nrows, uint32_t ncols, const float *heights,
+                                        const float *scale, const float *position, float friction,
+                                        DirtBody *out_body, DirtCollider *out_collider);
+DirtStatus dirt_physics_remove_body(DirtPhysics *w, DirtBody body);
+/* Poses of n bodies, 7 floats each into out: x, y, z, qx, qy, qz, qw. */
+DirtStatus dirt_physics_read_poses(DirtPhysics *w, const DirtBody *bodies, size_t n, float *out);
+/* n rays (6 floats each: origin, direction) against all colliders, solid; out_toi[n] receives the
+   time of impact or -1; out_collider[n] (may be NULL) the collider hit or UINT64_MAX. */
+DirtStatus dirt_physics_cast_rays(DirtPhysics *w, const float *rays, size_t n, float max_toi, float *out_toi, DirtCollider *out_collider);
+/* out[3]: bodies, colliders, dynamic bodies awake. */
+DirtStatus dirt_physics_counts(DirtPhysics *w, uint32_t *out);
+
+/* ---------------------------------------------------------------- dirt_core: the grain slab solver */
+
+typedef struct DirtSlab DirtSlab;
+typedef struct DirtSlabParams {
+    double r, cell_s, gy, mu_s, mu_k, mu_g, v_max, v_fresh, dv_max, damp, plate, under_floor;
+    double t_n;     /* ground cells a side */
+    uint32_t t_v;   /* ground vertices a side */
+    double t_cell;  /* ground cell size (m) */
+    double t_half;  /* half the map (m) */
+} DirtSlabParams;
+typedef enum DirtSlabField {
+    DIRT_SLAB_X = 0, DIRT_SLAB_P = 1, DIRT_SLAB_V = 2, /* 4 floats per grain; sized by dirt_slab_ensure */
+    DIRT_SLAB_H = 3, /* whole-map heights (t_v * t_v), or empty when the slab holds tiles */
+    DIRT_SLAB_F = 4, /* bucket shapes */
+    DIRT_SLAB_D = 5  /* the step's records (68 floats each) */
+} DirtSlabField;
+typedef struct DirtSlabCounts { uint32_t m, g, n_b, n_bed, bk_off, bed_off, bed_h_off; } DirtSlabCounts;
+
+DirtStatus dirt_slab_new(const DirtSlabParams *p, DirtSlab **out);
+void dirt_slab_free(DirtSlab *s);
+/* Room for n grains; invalidates views of X, P, V. */
+DirtStatus dirt_slab_ensure(DirtSlab *s, uint32_t n);
+/* Sizes H, F or D to len floats; invalidates views of that array. */
+DirtStatus dirt_slab_resize(DirtSlab *s, uint32_t f /* DirtSlabField */, size_t len);
+DirtStatus dirt_slab_view(DirtSlab *s, uint32_t f /* DirtSlabField */, float **ptr, size_t *len);
+DirtStatus dirt_slab_set_counts(DirtSlab *s, const DirtSlabCounts *c);
+DirtStatus dirt_slab_predict(DirtSlab *s, double h);
+DirtStatus dirt_slab_build_hash(DirtSlab *s);
+DirtStatus dirt_slab_gather(DirtSlab *s, double margin, uint32_t *pairs);
+DirtStatus dirt_slab_contacts(DirtSlab *s);
+DirtStatus dirt_slab_boundary(DirtSlab *s, uint32_t sub);
+DirtStatus dirt_slab_finish(DirtSlab *s, double h);
+/* predict, build_hash, gather, iters x (contacts, boundary), finish. */
+DirtStatus dirt_slab_substep(DirtSlab *s, double h, uint32_t sub, uint32_t iters, double margin);
+/* Ground tile k (65 x 65 vertices, row-major), allocated if new: *ptr receives it to fill. */
+DirtStatus dirt_slab_tile(DirtSlab *s, uint32_t k, float **ptr);
+DirtStatus dirt_slab_tile_drop(DirtSlab *s, uint32_t k);
+DirtStatus dirt_slab_ground_stats(DirtSlab *s, uint32_t *misses, uint32_t *loaded);
+
+/* ---------------------------------------------------------------- dirt_core: the coordinator */
+
+typedef struct DirtCoordinator DirtCoordinator;
+typedef enum DirtCoordField {
+    DIRT_COORD_D = 0,     /* f32: the step's records and edits (size with dirt_coord_resize_d) */
+    DIRT_COORD_PLAN = 1,  /* i32: T, per slab m, g, nRecv, (from, count)*, nSend, (to, count, idx*)* */
+    DIRT_COORD_STATE = 2, /* f32: every slab's grains, 8 floats each */
+    DIRT_COORD_MX = 3,    /* f32: every grain x, y, z, age */
+    DIRT_COORD_MV = 4     /* f32: every grain vx, vy, vz, 0 */
+} DirtCoordField;
+typedef struct DirtStep { uint32_t n; double h; uint32_t sub, n_b, n_bed, bk_off, n_ops, ops_off; } DirtStep;
+
+DirtStatus dirt_coord_new(double r, double v_max, double dv_max, DirtCoordinator **out);
+void dirt_coord_free(DirtCoordinator *c);
+DirtStatus dirt_coord_resize_d(DirtCoordinator *c, size_t len);
+/* *ptr is float* or int32_t* by field; invalidated by the next resize_d / plan / take_slab. */
+DirtStatus dirt_coord_view(DirtCoordinator *c, uint32_t f /* DirtCoordField */, void **ptr, size_t *len);
+DirtStatus dirt_coord_plan(DirtCoordinator *c, const DirtStep *s, uint32_t threads, uint32_t *slabs);
+DirtStatus dirt_coord_state_at(DirtCoordinator *c, uint32_t k, size_t *at);
+DirtStatus dirt_coord_load_slab(DirtCoordinator *c, DirtSlab *s, uint32_t k, uint32_t m, uint32_t g);
+DirtStatus dirt_coord_take_slab(DirtCoordinator *c, DirtSlab *s, uint32_t k);
+
+/* ---------------------------------------------------------------- tests only */
+
+/* Panics inside the library while holding the world, to test panic capture and poisoning. */
+DirtStatus dirt_debug_panic(DirtPhysics *w);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* DIRT_FFI_H */

@@ -1,0 +1,261 @@
+//! Rapier, as the browser game uses it (`new RAPIER.World(gravity)`, `world.timestep`, fixed bodies
+//! holding heightfield tiles, dynamic bodies with ball and box colliders, ray casts), behind handles.
+use crate::{guard, invalid, null, slice, slice_mut, DirtStatus, Fail, R};
+use rapier3d::prelude::*;
+use rapier3d::parry::utils::Array2;
+
+/// The world: the same pipeline and sets `rapier.js` keeps for a `World`.
+pub struct DirtPhysics {
+    gravity: Vector,
+    params: IntegrationParameters,
+    pipeline: PhysicsPipeline,
+    islands: IslandManager,
+    broad_phase: BroadPhaseBvh,
+    narrow_phase: NarrowPhase,
+    bodies: RigidBodySet,
+    colliders: ColliderSet,
+    impulse_joints: ImpulseJointSet,
+    multibody_joints: MultibodyJointSet,
+    soft_bodies: SoftBodySet,
+    ccd: CCDSolver,
+    poisoned: bool,
+}
+
+/// Rapier handles as one integer: generation in the high 32 bits, index in the low.
+fn pack(i: u32, g: u32) -> u64 { ((g as u64) << 32) | i as u64 }
+fn body_handle(h: u64) -> RigidBodyHandle { RigidBodyHandle::from_raw_parts(h as u32, (h >> 32) as u32) }
+fn body_u64(h: RigidBodyHandle) -> u64 { let (i, g) = h.into_raw_parts(); pack(i, g) }
+fn coll_u64(h: ColliderHandle) -> u64 { let (i, g) = h.into_raw_parts(); pack(i, g) }
+
+
+/// A rigid body to create: kind, position, rotation (quaternion x, y, z, w), velocities.
+#[repr(C)]
+pub struct DirtBodyDesc {
+    /// 0 dynamic, 1 fixed, 2 kinematic (position), 3 kinematic (velocity). A plain integer, checked:
+    /// C may pass any value, and an out-of-range Rust enum would be undefined behaviour.
+    pub kind: u32,
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub linvel: [f32; 3],
+    pub angvel: [f32; 3],
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub ccd: u8,
+    pub can_sleep: u8,
+}
+
+
+/// A collider to attach: shape (ball: `half[0]` is the radius; cuboid: half extents), pose relative
+/// to its body, and material.
+#[repr(C)]
+pub struct DirtColliderDesc {
+    /// 0 ball, 1 cuboid.
+    pub shape: u32,
+    pub half: [f32; 3],
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub density: f32,
+    pub friction: f32,
+    pub restitution: f32,
+}
+
+fn v3(a: [f32; 3]) -> Vector { Vector::new(a[0], a[1], a[2]) }
+fn quat(q: [f32; 4]) -> Result<Rotation, Fail> {
+    let r = Rotation::from_xyzw(q[0], q[1], q[2], q[3]);
+    let n = r.length();
+    if !n.is_finite() || (n - 1.0).abs() > 1e-3 { return Err(invalid(format!("rotation is not a unit quaternion (length {n})"))); }
+    Ok(r)
+}
+fn finite(a: &[f32], what: &str) -> R {
+    if a.iter().all(|x| x.is_finite()) { Ok(()) } else { Err(invalid(format!("{what} is not finite"))) }
+}
+
+unsafe fn world<'a>(w: *mut DirtPhysics) -> Result<&'a mut DirtPhysics, DirtStatus> {
+    if w.is_null() { crate::set_error("world is null"); return Err(DirtStatus::ErrNull); }
+    Ok(&mut *w)
+}
+macro_rules! with_world {
+    ($w:expr, |$s:ident| $body:block) => {{
+        let $s = match world($w) { Ok(s) => s, Err(e) => return e };
+        let poisoned: *mut bool = &mut $s.poisoned;
+        guard(Some(&mut *poisoned), || $body)
+    }};
+}
+
+/// Creates a world with this gravity (m/s²) and fixed timestep (s). `out` receives it.
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_new(gravity: *const f32, dt: f32, out: *mut *mut DirtPhysics) -> DirtStatus {
+    guard(None, || {
+        if out.is_null() { return Err(null("out")); }
+        let g = slice(gravity, 3, "gravity")?;
+        finite(g, "gravity")?;
+        if !(dt.is_finite() && dt > 0.0) { return Err(invalid(format!("dt must be positive, got {dt}"))); }
+        let params = IntegrationParameters { dt, ..IntegrationParameters::default() };
+        let w = Box::new(DirtPhysics {
+            gravity: Vector::new(g[0], g[1], g[2]), params,
+            pipeline: PhysicsPipeline::new(), islands: IslandManager::new(), broad_phase: BroadPhaseBvh::new(),
+            narrow_phase: NarrowPhase::new(), bodies: RigidBodySet::new(), colliders: ColliderSet::new(),
+            impulse_joints: ImpulseJointSet::new(), multibody_joints: MultibodyJointSet::new(),
+            soft_bodies: SoftBodySet::new(), ccd: CCDSolver::new(), poisoned: false,
+        });
+        *out = Box::into_raw(w);
+        Ok(())
+    })
+}
+
+/// Destroys a world (null is ignored). Handles from it become meaningless.
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_free(w: *mut DirtPhysics) {
+    if !w.is_null() { let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(Box::from_raw(w)))); }
+}
+
+/// Advances the world one fixed step.
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_step(w: *mut DirtPhysics) -> DirtStatus {
+    with_world!(w, |s| {
+        s.pipeline.step(
+            s.gravity, &s.params, &mut s.islands, &mut s.broad_phase, &mut s.narrow_phase,
+            &mut s.bodies, &mut s.colliders, &mut s.impulse_joints, &mut s.multibody_joints,
+            &mut s.soft_bodies, &mut s.ccd, &(), &(),
+        );
+        Ok(())
+    })
+}
+
+/// Creates a rigid body. `out` receives its handle.
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_add_body(w: *mut DirtPhysics, d: *const DirtBodyDesc, out: *mut u64) -> DirtStatus {
+    with_world!(w, |s| {
+        if d.is_null() { return Err(null("desc")); }
+        if out.is_null() { return Err(null("out")); }
+        let d = &*d;
+        for (a, n) in [(&d.position[..], "position"), (&d.linvel[..], "linvel"), (&d.angvel[..], "angvel")] { finite(a, n)?; }
+        let kind = match d.kind {
+            0 => RigidBodyType::Dynamic,
+            1 => RigidBodyType::Fixed,
+            2 => RigidBodyType::KinematicPositionBased,
+            3 => RigidBodyType::KinematicVelocityBased,
+            k => return Err(invalid(format!("no body kind {k}"))),
+        };
+        let b = RigidBodyBuilder::new(kind)
+            .pose(Pose::from_parts(v3(d.position), quat(d.rotation)?))
+            .linvel(v3(d.linvel)).angvel(v3(d.angvel))
+            .linear_damping(d.linear_damping).angular_damping(d.angular_damping)
+            .ccd_enabled(d.ccd != 0).can_sleep(d.can_sleep != 0)
+            .build();
+        *out = body_u64(s.bodies.insert(b));
+        Ok(())
+    })
+}
+
+/// Attaches a ball or box collider to a body. `out` receives the collider's handle.
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_add_collider(w: *mut DirtPhysics, body: u64, d: *const DirtColliderDesc, out: *mut u64) -> DirtStatus {
+    with_world!(w, |s| {
+        if d.is_null() { return Err(null("desc")); }
+        if out.is_null() { return Err(null("out")); }
+        let d = &*d;
+        let parent = body_handle(body);
+        if s.bodies.get(parent).is_none() { return Err(Fail(DirtStatus::ErrNotFound, format!("no body {body:#x}"))); }
+        finite(&d.half, "half")?; finite(&d.position, "position")?;
+        let sizes = match d.shape { 0 => 1, 1 => 3, k => return Err(invalid(format!("no shape kind {k}"))) };
+        if d.half.iter().take(sizes).any(|h| *h <= 0.0) { return Err(invalid("shape sizes must be positive")); }
+        let b = if d.shape == 0 { ColliderBuilder::ball(d.half[0]) } else { ColliderBuilder::cuboid(d.half[0], d.half[1], d.half[2]) };
+        let c = b.position(Pose::from_parts(v3(d.position), quat(d.rotation)?))
+            .density(d.density).friction(d.friction).restitution(d.restitution).build();
+        *out = coll_u64(s.colliders.insert_with_parent(c, parent, &mut s.bodies));
+        Ok(())
+    })
+}
+
+/// Creates a fixed body at `position` holding a heightfield of `nrows` × `ncols` cells, as the
+/// game's terrain tiles do (`ColliderDesc.heightfield(nrows, ncols, heights, scale)`): `heights` has
+/// (nrows + 1) × (ncols + 1) values, column-major, copied into Rapier. `out_body` and `out_collider`
+/// receive the handles (either may be null).
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_add_heightfield(
+    w: *mut DirtPhysics, nrows: u32, ncols: u32, heights: *const f32, scale: *const f32, position: *const f32,
+    friction: f32, out_body: *mut u64, out_collider: *mut u64,
+) -> DirtStatus {
+    with_world!(w, |s| {
+        if nrows == 0 || ncols == 0 { return Err(invalid("a heightfield needs at least one cell each way")); }
+        let (r, c) = (nrows as usize + 1, ncols as usize + 1);
+        let h = slice(heights, r * c, "heights")?;
+        let sc = slice(scale, 3, "scale")?;
+        let p = slice(position, 3, "position")?;
+        finite(h, "heights")?; finite(sc, "scale")?; finite(p, "position")?;
+        let body = s.bodies.insert(RigidBodyBuilder::fixed().translation(Vector::new(p[0], p[1], p[2])).build());
+        let coll = ColliderBuilder::heightfield(Array2::new(r, c, h.to_vec()), Vector::new(sc[0], sc[1], sc[2]))
+            .friction(friction).build();
+        let ch = s.colliders.insert_with_parent(coll, body, &mut s.bodies);
+        if !out_body.is_null() { *out_body = body_u64(body); }
+        if !out_collider.is_null() { *out_collider = coll_u64(ch); }
+        Ok(())
+    })
+}
+
+/// Removes a body and its colliders.
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_remove_body(w: *mut DirtPhysics, body: u64) -> DirtStatus {
+    with_world!(w, |s| {
+        let h = body_handle(body);
+        s.bodies.remove(h, &mut s.islands, &mut s.colliders, &mut s.impulse_joints, &mut s.multibody_joints, &mut s.soft_bodies, true)
+            .map(|_| ()).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {body:#x}")))
+    })
+}
+
+/// Reads the poses of `n` bodies in one call: 7 floats each into `out` (x, y, z, qx, qy, qz, qw).
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_read_poses(w: *mut DirtPhysics, bodies: *const u64, n: usize, out: *mut f32) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let o = slice_mut(out, n * 7, "out")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let b = s.bodies.get(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            let (t, q) = (b.translation(), b.rotation());
+            o[k * 7..k * 7 + 7].copy_from_slice(&[t.x, t.y, t.z, q.x, q.y, q.z, q.w]);
+        }
+        Ok(())
+    })
+}
+
+/// Casts `n` rays in one call against every collider (solid, as the game's wheel probes are):
+/// `rays` holds 6 floats per ray (origin, direction); `out_toi` receives the time of impact along
+/// the direction, or -1 for no hit within `max_toi`. `out_collider` (may be null) the hit collider.
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_cast_rays(w: *mut DirtPhysics, rays: *const f32, n: usize, max_toi: f32, out_toi: *mut f32, out_collider: *mut u64) -> DirtStatus {
+    with_world!(w, |s| {
+        let r = slice(rays, n * 6, "rays")?;
+        let toi = slice_mut(out_toi, n, "out_toi")?;
+        let coll = if out_collider.is_null() { None } else { Some(slice_mut(out_collider, n, "out_collider")?) };
+        finite(r, "rays")?;
+        let q = s.broad_phase.as_query_pipeline(s.narrow_phase.query_dispatcher(), &s.bodies, &s.colliders, QueryFilter::default());
+        let mut coll = coll;
+        for k in 0..n {
+            let a = &r[k * 6..k * 6 + 6];
+            let ray = Ray::new(Vector::new(a[0], a[1], a[2]), Vector::new(a[3], a[4], a[5]));
+            let hit = q.cast_ray(&ray, max_toi, true);
+            toi[k] = hit.map_or(-1.0, |(_, t)| t);
+            if let Some(c) = coll.as_deref_mut() { c[k] = hit.map_or(u64::MAX, |(h, _)| coll_u64(h)); }
+        }
+        Ok(())
+    })
+}
+
+/// Counts: bodies, colliders, and dynamic bodies awake.
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_counts(w: *mut DirtPhysics, out: *mut u32) -> DirtStatus {
+    with_world!(w, |s| {
+        let o = slice_mut(out, 3, "out")?;
+        o[0] = s.bodies.len() as u32;
+        o[1] = s.colliders.len() as u32;
+        o[2] = s.bodies.iter().filter(|(_, b)| b.is_dynamic() && !b.is_sleeping()).count() as u32;
+        Ok(())
+    })
+}
+
+/// For tests: panics inside a call holding the world (checks panic capture and poisoning).
+#[no_mangle]
+pub unsafe extern "C" fn dirt_debug_panic(w: *mut DirtPhysics) -> DirtStatus {
+    with_world!(w, |_s| { panic!("dirt_debug_panic") })
+}
