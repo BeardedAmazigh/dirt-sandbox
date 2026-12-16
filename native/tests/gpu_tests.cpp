@@ -50,8 +50,8 @@ void run(gpu::Device& d, gpu::FrameRing& ring, F&& rec) {
 void test_device(gpu::Device& d) {
     const auto& i = d.info();
     const auto m = d.memory();
-    std::printf("  adapter: %s (vendor %04x, %s), feature level %X_%X, shader model %d.%d, binding tier %d, waves %u-%u\n",
-                i.name.c_str(), i.vendor_id, i.software ? "software" : "hardware", (i.feature_level >> 12) & 0xF,
+    std::printf("  adapter: %s (vendor %04x, %s), feature level %d_%d, shader model %d.%d, binding tier %d, waves %u-%u\n",
+                i.name.c_str(), i.vendor_id, i.software ? "software" : "hardware", (i.feature_level >> 12) & 0x1F,
                 (i.feature_level >> 8) & 0xF, i.shader_model >> 4, i.shader_model & 0xF, int(i.binding_tier),
                 i.wave_lanes_min, i.wave_lanes_max);
     std::printf("  memory: local %.0f of %.0f MB, shared %.0f of %.0f MB; timestamps %llu Hz\n", m.local_usage / 1048576.0,
@@ -135,7 +135,7 @@ void test_diagnostic_passes(gpu::Device& d, gpu::FrameRing& ring) {
     d.raw()->CreateUnorderedAccessView(tex.get(), nullptr, &u, uav.cpu);
     const uint32_t cells = 4;
     std::vector<float> heights((cells + 1) * (cells + 1), 0.f);
-    const float grain[4] = {6.f, 0.5f, 0.f, 0.f};  // world (6, 0.5, 0): right of the 4 m terrain tile
+    const float grain[4] = {7.f, 0.5f, 0.f, 0.f};  // world (7, 0.5, 0): right of the 4 m terrain tile
     auto up = MUST(d.buffer(256 + heights.size() * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ));
     void* p = nullptr;
     MUST(gpu::check(up.res->Map(0, nullptr, &p), "Map"));
@@ -147,13 +147,13 @@ void test_diagnostic_passes(gpu::Device& d, gpu::FrameRing& ring) {
     auto desc = tex.res->GetDesc();
     d.raw()->GetCopyableFootprints(&desc, 0, 1, 0, &fp, nullptr, nullptr, &total);
     auto rb = MUST(d.buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST));
-    // centre (6, 0) and 0.125 m per pixel: the view spans x 2..10 m, z -4..4 m; the 4 m tile is x -2..2.
+    // centre (7, 0) and 0.125 m per pixel: the view spans x 3..11 m, z -4..4 m; the 4 m tile is x -2..2.
     struct {
         uint32_t w, h, n_bodies, cells;
         float extent, mpp, cx, cz;
         uint32_t n_grains;
         float grain_r, pad[2];
-    } c{W, H, 0, cells, 4.f, 0.125f, 6.f, 0.f, 1, 0.3f, {0, 0}};
+    } c{W, H, 0, cells, 4.f, 0.125f, 7.f, 0.f, 1, 0.3f, {0, 0}};
     run(d, ring, [&](ID3D12GraphicsCommandList* cl) {
         ID3D12DescriptorHeap* hs[] = {heap.raw()};
         cl->SetDescriptorHeaps(1, hs);

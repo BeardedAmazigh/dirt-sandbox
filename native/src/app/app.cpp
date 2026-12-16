@@ -369,7 +369,7 @@ void App::overlay() {
     for (auto& sp : timer_->last()) ImGui::Text("  GPU %-16s %.3f ms", sp.name, sp.ms);
     ImGui::Separator();
     ImGui::Text("Adapter: %s%s", info.name.c_str(), info.software ? " (software)" : "");
-    ImGui::Text("Feature level %X_%X, shader model %d.%d, binding tier %d, waves %u-%u", (info.feature_level >> 12) & 0xF,
+    ImGui::Text("Feature level %d_%d, shader model %d.%d, binding tier %d, waves %u-%u", (info.feature_level >> 12) & 0x1F,
                 (info.feature_level >> 8) & 0xF, info.shader_model >> 4, info.shader_model & 0xF, int(info.binding_tier),
                 info.wave_lanes_min, info.wave_lanes_max);
     ImGui::Text("VRAM: %.0f MB used of %.0f MB budget (dedicated %.0f MB)", mem.local_usage / 1048576.0,
@@ -476,7 +476,7 @@ void App::write_report(int exit_code) {
   "failures": [{}],
   "rust": {{"abi": {}, "versions": "{}"}},
   "adapter": {{"name": "{}", "software": {}, "vendor_id": {}, "device_id": {}, "dedicated_vram_mb": {:.0f},
-              "feature_level": "{:X}_{:X}", "shader_model": "{}.{}", "binding_tier": {}, "wave_lanes": [{}, {}], "tearing": {}}},
+              "feature_level": "{}_{}", "shader_model": "{}.{}", "binding_tier": {}, "wave_lanes": [{}, {}], "tearing": {}}},
   "memory_mb": {{"local_usage": {:.1f}, "local_budget": {:.1f}, "shared_usage": {:.1f}}},
   "frames": {}, "fixed_steps": {}, "window": [{}, {}],
   "timing_ms_smoothed": {{"frame_cpu": {:.3f}, "world": {:.3f}, "gpu": {:.4f}}},
@@ -488,7 +488,7 @@ void App::write_report(int exit_code) {
 }}
 )",
         exit_code == 0, fails, DIRT_FFI_ABI_VERSION, json_escape(versions_), json_escape(info.name), info.software,
-        info.vendor_id, info.device_id, info.dedicated_vram / 1048576.0, (info.feature_level >> 12) & 0xF,
+        info.vendor_id, info.device_id, info.dedicated_vram / 1048576.0, (info.feature_level >> 12) & 0x1F,
         (info.feature_level >> 8) & 0xF, info.shader_model >> 4, info.shader_model & 0xF, int(info.binding_tier),
         info.wave_lanes_min, info.wave_lanes_max, info.tearing, mem.local_usage / 1048576.0, mem.local_budget / 1048576.0,
         mem.shared_usage / 1048576.0, frames_, steps_, swap_ ? swap_->width() : 0, swap_ ? swap_->height() : 0,

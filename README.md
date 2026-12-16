@@ -316,6 +316,8 @@ tools/prep-wagon.mjs  converts the source wagon model into public/models/wagon.g
 tools/lib-prep.mjs  shared steps for the newer prep scripts: texture baking, welding, splitting, simplifying
 engine/        the Rust simulation core (Cargo workspace): dirt_core (the grain slab solver, ground tiles, slab planner), dirt_wasm (its browser build);
                build.sh builds it into src/sim/wasm, check/run.sh proves it matches grainSlab.ts bit for bit
+native/         the native engine in progress (C++23, SDL3, Direct3D 12, HLSL, Dear ImGui, Tracy), linking
+               engine/dirt_ffi (Rapier and dirt_core behind a C ABI); Phase 2 foundation: docs/NATIVE_PHASE2.md
 tools/prep-crane.mjs  converts the source crane model into public/models/crane.glb
 tools/prep-walker.mjs  converts the source walking excavator model into public/models/walker.glb
 tools/prep-backhoe.mjs  converts the source backhoe loader model into public/models/backhoe.glb
