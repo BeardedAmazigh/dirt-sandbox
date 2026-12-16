@@ -178,6 +178,23 @@ Shaders:
 | `gpu` (`dirt_gpu_tests --warp`) | Windows | Device and features; every pipeline of the build is created; the descriptor allocator; **a compute dispatch of 1,048,576 values equals the CPU**, with GPU timestamps; the diagnostic passes draw a known grain where it should be, on the background where nothing is |
 | `app_smoke` (`dirt_native --smoke 300 --warp`) | Windows | The whole application: SDL3 window, swap chain, ImGui, 300 frames, then checks. Rapier has its bodies and its rays hit; the grains collapsed with no ground misses; GPU timestamps arrived; one readback of the final frame shows the terrain and the grains drawn. It writes `smoke_report.json` and `smoke_report.bmp` |
 
+### 5.1 Results (GitHub Actions, Windows Server, MSVC x64, WARP)
+
+All 4 test programs pass on Windows (MSVC). The portable ones also pass on Linux (GCC 13). There are no compiler warnings in the engine's own code at `/W4`.
+
+| What | Result |
+|---|---|
+| Rapier, native vs browser | 300 steps, 24 bodies: **0 of 1,680** pose values differ; ray casts **0 of 16** |
+| Grain solver, native vs browser TypeScript | 800 grains, 200 substeps: **0** values and **0** pair counts differ, whole map and ground tiles; 0 ground misses |
+| Coordinator | 720 grains added by edits, planned, solved and gathered back: **0** values differ from a direct solve |
+| Diagnostic world after 10 s | 23 bodies over the heightfield, 23 at rest on it (one rolled off the tile's edge); 16 of 16 rays hit. The 4.95 m grain column became a heap 0.87 m high with a 2.10 m radius. The centre moved (0.035, −0.024) m, under a grain's radius. Outline angle 22.5°; lowest grain at 0.080 m (= R); 0 ground misses |
+| Same, Linux vs Windows | **Identical numbers** on both: the Rust libraries are deterministic across compilers and OSes |
+| GPU compute (WARP) | 1,048,576 values: **0 differ** from the CPU; GPU timestamps arrive |
+| Diagnostic passes (WARP) | A known grain is drawn as a 21-pixel disc; the background is exact |
+| Application, 300 frames on WARP | All checks pass. Rapier: 25 bodies and colliders; 16 of 16 rays hit. Grains: 1,470, heap 1.33 m high after 5 s, 0 ground misses. GPU spans "diagnostic view" and "blit + overlay" are timed. In the final frame: 290,521 terrain pixels, 48,163 grain pixels, the rest background |
+
+The WARP timings in the report (about 120 ms per frame, almost all of it in the software rasteriser) prove only that the timers work.
+
 ---
 
 ## 6. SDL3 GPU or Direct3D 12 directly?
