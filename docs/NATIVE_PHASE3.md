@@ -294,6 +294,18 @@ That is less than the audit's estimate of 14 bytes a vertex, which assumed rock 
 The browser also keeps 33.6 MB of shading caches next to the terrain. Those belong to the renderer,
 not the simulation, so they are not counted and not ported here.
 
+### CI
+
+Windows run 50027899885 and Linux: all tests pass. On Windows that is 11 tests, now including
+`terrain` (28 checks).
+
+That run also fixes the intermittent `slump_bench` crash seen since 3.2. The bench's wide case
+records every GPU step in one list. On the software GPU of slower runners that list took longer than
+the fixed 10 s limit of `Device::wait` (9.99 s in the passing run). The bench then dropped the row
+and freed GPU objects that were still in use, and crashed. `Device::wait` now takes a timeout (the
+default stays 10 s). The bench allows 300 s, and after a failure it waits for the GPU before freeing
+anything and reports the failed step.
+
 ### Not done here
 
 - The slumping code (3.1) still uses its own `Ground` struct. Joining it to `TerrainT` belongs with
