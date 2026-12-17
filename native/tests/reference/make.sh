@@ -21,3 +21,8 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_terrain_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
+# The map generation reference builds the browser's real map in node and probes every mapgen function.
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_mapgen_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"

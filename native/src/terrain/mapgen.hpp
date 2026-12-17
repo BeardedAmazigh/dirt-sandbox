@@ -1,0 +1,59 @@
+// The world's shape: a line-for-line port of src/mapgen.ts and src/noise.ts (pure functions of x, z in
+// metres), and the map build of the browser's Terrain constructor. Bit-exact with the browser (doubles,
+// JavaScript's Math semantics, Float32Array rounding where the browser stores floats); see
+// tests/mapgen_tests.cpp.
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "terrain/terrain_store.hpp"
+
+namespace core { class Jobs; }
+
+namespace mapgen {
+
+constexpr double MAP_HALF = 256, ROAD_HALF = 3.2;
+
+// noise.ts
+double value_noise(double x, double y);
+double fbm(double x, double y, int octaves = 4);
+
+struct RiverInfo { double sd, half_w, level; };
+struct LakeInfo { double level, d; };
+struct RoadInfo { double d, y; };  // y is meaningful only where d < 1e8
+struct Pad { double cx, cz, hx, hz, y; enum Kind { Yard, Farm } kind; };
+struct Field { double x0, z0, x1, z1; enum Crop { Corn, Wheat } crop; };
+struct RoadPoint { double x, z, y, dx, dz, s; };
+struct RiverPoint { double x, z, level, half_w, dx, dz; };
+
+/// The map's derived tables (river levels, lake level, road grid, pad heights), built once on first
+/// use as in the browser. Call init() before using the functions from several threads.
+void init();
+
+RiverInfo river_at(double x, double z);
+double water_at(double x, double z);
+std::vector<RiverPoint> river_path(double x0, double x1, double step);
+LakeInfo lake_at(double x, double z);
+double heath_at(double x, double z);
+double old_forest_at(double x, double z);
+double outcrop(double x, double z);
+double land_at(double x, double z);
+double finish_surface(double x, double z, double land);
+double surface_at(double x, double z);
+double soil_noise(double x, double z);
+double soil_depth_at(double x, double z, double surf, double slope, double outc, double noise);
+bool fertile(double x, double z, double surf, double slope);
+const std::vector<RoadPoint>& road_path();
+RoadInfo road_at(double x, double z);
+const Pad* pad_at(double x, double z, double margin = 0);
+const Field* field_at(double x, double z, double margin = 0);
+bool developed(double x, double z, double margin = 0);
+const std::vector<Pad>& pads();
+const std::vector<Field>& fields();
+
+/// The Terrain constructor's map: every field as the browser fills it before any play. Rows are
+/// shared out over `jobs` when given (the functions are pure, so the result is the same).
+terrain::Fields build_map(core::Jobs* jobs = nullptr);
+
+}  // namespace mapgen
