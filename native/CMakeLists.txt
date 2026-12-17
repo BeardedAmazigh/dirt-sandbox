@@ -91,6 +91,23 @@ else()
 endif()
 add_test(NAME colliders COMMAND dirt_colliders_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
+# Soil grains: the game side (granular) and the CPU solver on the job pool (dirt_core through the FFI).
+add_library(dirt_sim STATIC src/sim/granular.cpp src/sim/thread_grains.cpp)
+target_link_libraries(dirt_sim PUBLIC dirt_engine dirt_terrain)
+if(MSVC)
+  target_compile_options(dirt_sim PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_sim PRIVATE -ffp-contract=off)
+endif()
+add_executable(dirt_grains_tests tests/grains_tests.cpp)
+target_link_libraries(dirt_grains_tests PRIVATE dirt_sim)
+if(MSVC)
+  target_compile_options(dirt_grains_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_grains_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME grains COMMAND dirt_grains_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+
 # The application's diagnostic world (portable: no window or GPU), and its tests.
 add_library(dirt_world STATIC src/app/diag_world.cpp)
 target_link_libraries(dirt_world PUBLIC dirt_engine)

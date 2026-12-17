@@ -31,3 +31,8 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_colliders_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
+# The grains reference runs the browser's GranularSim (synchronous backend: coordinator plus 4 slabs) on the real map.
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_grains_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"

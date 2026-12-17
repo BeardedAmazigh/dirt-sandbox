@@ -76,7 +76,7 @@ public:
     static Result<Slab> create(const DirtSlabParams& p);
     Result<> ensure(uint32_t grains);
     Result<> resize(DirtSlabField f, size_t len);
-    Result<std::span<float>> view(DirtSlabField f);
+    Result<std::span<float>> view(DirtSlabField f);  // X, P, V, H, F, D, COARSE
     Result<> set_counts(const DirtSlabCounts& c);
     Result<> predict(double h);
     Result<> build_hash();

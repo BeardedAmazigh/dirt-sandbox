@@ -10,7 +10,8 @@ Each step has its own branch, made from the one before it:
 |---|---|---|
 | 4.1 | `native/phase4-mapgen` | Map generation |
 | 4.2 | `native/phase4-colliders` | Terrain wired to Rapier: collider tiles from the native terrain, through the FFI |
-| 4.3 | | Soil grains: the GPU path and `dirt_core`'s CPU path |
+| 4.3a | `native/phase4-grains` | Soil grains, game side, on `dirt_core`'s CPU solver (coordinator plus slabs on worker threads) |
+| 4.3b | | Soil grains on the GPU (the HLSL port of the browser's WebGPU solver) |
 | 4.4 | | One simulation loop in the app: fixed steps, terrain edits, slumping, water, grains |
 
 Status levels as in Phase 3: **builds**, **correct** (CI, against the browser), **faster** (only
@@ -136,3 +137,123 @@ These made no difference in this scene, and the doc says so rather than claim mo
 
 - waking bodies when the old collider is removed (the new collider's contacts wake them anyway);
 - a terrain filter without the terrain bit (terrain never meets terrain).
+
+## 4.3a Soil grains on the CPU
+
+The browser's grains have two halves:
+
+- the game side, `GranularSim` (`src/granular.ts`): spilling, excavating, buckets, the truck bed,
+  settling and baking grains back into the ground, and the budget;
+- the solver, behind a backend. The default backend runs `dirt_core`'s coordinator and slab solver
+  in worker threads, with halos exchanged after every solver iteration.
+
+Native, both halves are now in `dirt_sim`:
+
+- `native/src/sim/granular.{hpp,cpp}` (`sim::GranularSim<Terrain>`) ports `granular.ts` statement by
+  statement, on either terrain layout (`Terrain` or `CompactTerrain`, 3.3).
+- `native/src/sim/thread_grains.{hpp,cpp}` (`sim::ThreadGrains`) is the backend. It calls
+  `dirt_core`'s coordinator and slabs through the FFI and runs the slabs on `core::Jobs`. Halos are
+  copied in shared memory, with no message passing.
+- `native/src/sim/ground_tiles.hpp` ports `groundTiles.ts`, the slabs' tile window of the ground plus
+  its coarse grid.
+- `native/src/sim/three_math.hpp` holds the parts of three.js the game side uses (vectors,
+  quaternions, matrices), in the browser's order of operations.
+
+Not ported:
+
+- drawing (Phase 6);
+- the browser's main-thread fallback solver, which runs only when workers are missing.
+
+The time-based budget (`autoLimit`) is not ported yet. The limit is set by the caller (4.4).
+
+### FFI additions (ABI version 3)
+
+`DIRT_SLAB_COARSE`: a slab's coarse ground grid, mapped like the other slab fields and with a fixed
+size (`dirt_slab_resize` refuses it). The tile window and the coarse grid are written into each
+slab's own memory, so nothing crosses the boundary twice.
+
+### Exactness
+
+- three.js's `slerp` uses `Math.acos`. `js::acos` is fdlibm's `__ieee754_acos`, as in V8:
+  - 0 of 2,000,000 inputs differ from node;
+  - glibc's `acos` differs on 173,284.
+- `GRAIN_VOL` and `tan(34°)` are written as the browser's bit patterns.
+- The solver is `dirt_core`'s own code, so the only question was whether the native driver feeds it
+  the same data in the same order. It does.
+
+### Test (`tests/grains_tests.cpp`, `tests/reference/make_grains_reference.ts`)
+
+The browser side runs its real `GranularSim` on the real map and `Terrain`. Its backend is
+synchronous: the coordinator plus 4 slabs in one thread, so each result comes back exactly one step
+later, as the native backend's do.
+
+The scene runs for 640 steps:
+
+- **Bucket A** digs, curls, swings and dumps into the bed.
+- **The blade** (an open bucket):
+  - pushes across the ground, then parks and lifts;
+  - makes a second pass through the heap's loose soil;
+  - measures before it cuts.
+- **Bucket B** is prefilled, flipped over fast (slerp's arc-cosine branch) and lowered upside down
+  to the ground. Grains poured over it rest beside and under its steel.
+- **The truck bed** fills, then tips about its hinge.
+- **A heap** of 1,800 grains is dropped, settles and is baked.
+- `touches` is probed around bucket A every second step.
+- The budget drops to 900 and 1,400 for a while, forcing the oldest grains to bake.
+- Last, a table of `Math.acos` on 2,000,000 inputs.
+
+The native side replays the same inputs and checks every step:
+
+- the grain count and the solver input, hashed;
+- positions, velocities, rest timers, ages and bucket flags, hashed;
+- each bucket's load, drag and rest version;
+- the bed's heap and pour;
+- the volumes;
+- the ground under the scene;
+- every clod event and every cut result.
+
+At the end it compares the full arrays.
+
+It runs twice: 4 slabs on 4 threads, then serially. The two runs must be identical.
+
+Result (Linux, local): **0 of 640 steps differ**. At most 1,857 grains and 4 slabs; 0 reads outside
+the tile window; serial and threaded runs identical; the `acos` table matches. Windows CI: below.
+
+The test was checked by breaking the port on purpose. Caught:
+
+- the bed's relax step;
+- settle's rest threshold and time step;
+- no halo exchange;
+- the random generator;
+- the mouth test in push-out;
+- the pour jitter;
+- slerp's branch threshold;
+- the carved overlap;
+- the heave berm;
+- the bake margin;
+- prefill spacing;
+- into-bed rest;
+- the spill slide;
+- the mouth edge;
+- the pose history length;
+- the loose-soil share in a measuring cut;
+- two of the `touches` probe points;
+- `under_steel` returning false.
+
+These made no difference, and why:
+
+- settle's threshold 0.12 → 0.13: rest time grows in 1/60 s steps, so both thresholds trip on the
+  same step.
+- The perspective divide in `applyMatrix4`: every matrix here is affine.
+- `hypot` → `sqrt` for a grain's speed: it is only compared with 0.25.
+- slerp with glibc's `acos`/`sin`: glibc agrees with V8 on this scene's few inputs. The table above
+  checks `js::acos` itself.
+- `under_steel`'s ground clearance 0.15 → 0.1: no grain rests in that band.
+- The tile window's margin 6 → 0.2 cells: nothing in the scene outruns the window between steps, so
+  it never misses. The test reports misses as a separate check.
+
+### Speed (Linux VM; indicative only)
+
+About 1.0 s for the 640 steps on 4 threads, 1.2–1.3 s serially. At most 1,857 grains, so the solver
+is too small here for threads to pay much. Real-hardware numbers come with 4.4, where the app runs the
+grains every frame.

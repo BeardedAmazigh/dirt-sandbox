@@ -17,8 +17,8 @@ pub struct DirtSlabParams {
 
 // Which of the slab's arrays a view or resize names (a plain u32 from C, checked):
 // 0 X, 1 P, 2 V (4 floats per grain), 3 H (whole-map heights; empty with tiles), 4 F (bucket shapes),
-// 5 D (the step's records).
-const FX: u32 = 0; const FP: u32 = 1; const FV: u32 = 2; const FH: u32 = 3; const FF: u32 = 4; const FD: u32 = 5;
+// 5 D (the step's records), 6 COARSE (the ground's coarse grid: every 8th vertex, fixed size).
+const FX: u32 = 0; const FP: u32 = 1; const FV: u32 = 2; const FH: u32 = 3; const FF: u32 = 4; const FD: u32 = 5; const FC: u32 = 6;
 
 /// Counts for the step: own grains, ghosts, buckets, beds, and where the records start in D.
 #[repr(C)]
@@ -73,6 +73,7 @@ pub unsafe extern "C" fn dirt_slab_resize(p: *mut DirtSlab, f: u32, len: usize) 
     with_slab!(p, |s| {
         let v = match f { FH => &mut s.h, FF => &mut s.f, FD => &mut s.d,
             FX | FP | FV => return Err(invalid("only H, F and D are resized; X, P and V follow dirt_slab_ensure")),
+            FC => return Err(invalid("the coarse grid has a fixed size")),
             k => return Err(invalid(format!("no slab field {k}"))) };
         v.resize(len, 0.0);
         Ok(())
@@ -86,6 +87,7 @@ pub unsafe extern "C" fn dirt_slab_view(p: *mut DirtSlab, f: u32, ptr: *mut *mut
     with_slab!(p, |s| {
         if ptr.is_null() || len.is_null() { return Err(null("ptr / len")); }
         let v = match f { FX => &mut s.x, FP => &mut s.p, FV => &mut s.v, FH => &mut s.h, FF => &mut s.f, FD => &mut s.d,
+            FC => &mut s.ground.coarse,
             k => return Err(invalid(format!("no slab field {k}"))) };
         *ptr = v.as_mut_ptr();
         *len = v.len();

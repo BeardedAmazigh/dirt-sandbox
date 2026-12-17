@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define DIRT_FFI_ABI_VERSION 2u
+#define DIRT_FFI_ABI_VERSION 3u
 
 typedef enum DirtStatus {
     DIRT_OK = 0,
@@ -121,7 +121,8 @@ typedef enum DirtSlabField {
     DIRT_SLAB_X = 0, DIRT_SLAB_P = 1, DIRT_SLAB_V = 2, /* 4 floats per grain; sized by dirt_slab_ensure */
     DIRT_SLAB_H = 3, /* whole-map heights (t_v * t_v), or empty when the slab holds tiles */
     DIRT_SLAB_F = 4, /* bucket shapes */
-    DIRT_SLAB_D = 5  /* the step's records (68 floats each) */
+    DIRT_SLAB_D = 5, /* the step's records (68 floats each) */
+    DIRT_SLAB_COARSE = 6 /* the ground's coarse grid (every 8th vertex, (t_n/8+1)^2 floats; fixed size) */
 } DirtSlabField;
 typedef struct DirtSlabCounts { uint32_t m, g, n_b, n_bed, bk_off, bed_off, bed_h_off; } DirtSlabCounts;
 
