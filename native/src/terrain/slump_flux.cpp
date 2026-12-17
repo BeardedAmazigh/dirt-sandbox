@@ -145,8 +145,17 @@ int FluxSlump::relax(Ground& g, int iterations, Changes* changes) {
             const uint32_t b = apply_list_[k];
             const Rect a = apply_[b];
             Rect changed{-1, -1, -1, -1};
+            // This block's own slot, if it was scanned: most lookups land in it.
+            const int32_t own_slot = slot_of_[b];
+            const Slot* own = own_slot >= 0 ? slots_[size_t(own_slot)].get() : nullptr;
+            const int32_t ox = int32_t(b % bs_) * rb, oz = int32_t(b / bs_) * rb;
             auto send = [&](int32_t x, int32_t z, int d, float* soil_part) -> float {
                 // What vertex (x, z) sends in direction d this iteration (0 if it was not scanned).
+                if (own && x >= own->scan[0] && x <= own->scan[2] && z >= own->scan[1] && z <= own->scan[3]) {
+                    const int32_t l = (z - oz) * kSide + (x - ox);
+                    if (soil_part) *soil_part = own->soil_out[l];
+                    return own->out[l][d];
+                }
                 if (x < 1 || z < 1 || x > n - 1 || z > n - 1) return 0;
                 const uint32_t ob = uint32_t(std::min(bs - 1, z / rb) * bs + std::min(bs - 1, x / rb));
                 const int32_t si = slot_of_[ob];

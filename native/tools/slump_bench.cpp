@@ -12,9 +12,12 @@
 #include "terrain/slump_reference.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <format>
+#include <fstream>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -31,14 +34,36 @@ struct Result {
     double ms = 0;  // wall time to settle, best of the repeats
 };
 
+using Mark = std::function<void(uint32_t, uint32_t)>;
+using Build = std::function<void(terrain::Ground&, const Mark&)>;
+
+// Benchmark only (not a browser reference scene): 256 of the dump scene's columns at once, 30 m apart
+// over the whole map, so that hundreds of blocks are active and threads have work to share.
+void build_wide(terrain::Ground& g, const Mark& mark) {
+    scenes::build(scenes::kScenes[0], g, [](uint32_t, uint32_t) {});  // fresh ground
+    std::fill(g.loose.begin(), g.loose.end(), 0.f);
+    for (int gz = 0; gz < 16; ++gz)
+        for (int gx = 0; gx < 16; ++gx) {
+            const int cx = 70 + gx * 120, cz = 70 + gz * 120;
+            for (int iz = cz - 4; iz <= cz + 4; ++iz)
+                for (int ix = cx - 4; ix <= cx + 4; ++ix) {
+                    const double dx = (ix - cx) * 0.25, dz = (iz - cz) * 0.25;
+                    if (std::sqrt(dx * dx + dz * dz) <= 1) {
+                        g.loose[g.index(uint32_t(ix), uint32_t(iz))] = 4;
+                        mark(uint32_t(ix), uint32_t(iz));
+                    }
+                }
+        }
+}
+
 template <class Slumper>
-Result run_cpu(const char* who, const scenes::Scene& sc, int repeat, auto make) {
+Result run_cpu(const char* who, const Build& build, int repeat, auto make) {
     Result r{who};
     r.ms = 1e300;
     for (int k = 0; k < repeat; ++k) {
         terrain::Ground g;
         Slumper s = make(g);
-        scenes::build(sc, g, [&](uint32_t x, uint32_t z) { s.mark(x, z); });
+        build(g, [&](uint32_t x, uint32_t z) { s.mark(x, z); });
         const auto t0 = Clock::now();
         int steps = 0;
         while (s.dirty_blocks() > 0 && steps < kMaxSteps) { s.relax(g, kIters); ++steps; }
@@ -79,13 +104,19 @@ int main(int argc, char** argv) {
     std::printf("CPU threads: %u   GPU: %s\n", threads, adapter.c_str());
     std::string json = std::format("{{\n  \"threads\": {},\n  \"gpu\": \"{}\",\n  \"scenes\": [", threads, adapter);
     bool first_scene = true;
-    for (const auto& sc : scenes::kScenes) {
+    struct Case { const char* name; const char* what; Build build; };
+    std::vector<Case> cases;
+    for (const auto& sc : scenes::kScenes)
+        cases.push_back({sc.name, sc.what, [&sc](terrain::Ground& g, const Mark& m) { scenes::build(sc, g, m); }});
+    cases.push_back({"wide", "256 dump columns at once, 30 m apart over the whole map", build_wide});
+    for (const auto& sc : cases) {
+        const Build& build = sc.build;
         std::vector<Result> rows;
-        rows.push_back(run_cpu<terrain::ReferenceSlump>("reference (browser)", sc, repeat,
+        rows.push_back(run_cpu<terrain::ReferenceSlump>("reference (browser)", build, repeat,
                                                         [](terrain::Ground& g) { return terrain::ReferenceSlump(g); }));
-        rows.push_back(run_cpu<terrain::FluxSlump>("flux, 1 thread", sc, repeat,
+        rows.push_back(run_cpu<terrain::FluxSlump>("flux, 1 thread", build, repeat,
                                                    [](terrain::Ground& g) { return terrain::FluxSlump(g); }));
-        rows.push_back(run_cpu<terrain::FluxSlump>(std::format("flux, {} threads", threads).c_str(), sc, repeat,
+        rows.push_back(run_cpu<terrain::FluxSlump>(std::format("flux, {} threads", threads).c_str(), build, repeat,
                                                    [&](terrain::Ground& g) { return terrain::FluxSlump(g, {}, &jobs); }));
         if (gs) {
             // Same steps as the CPU flux version (they agree to a step or so), recorded in one list,
@@ -97,7 +128,7 @@ int main(int argc, char** argv) {
             for (int k = 0; k < repeat; ++k) {
                 terrain::Ground g;
                 std::vector<uint8_t> blocks(size_t(bs) * bs, 0);
-                scenes::build(sc, g, [&](uint32_t x, uint32_t z) {
+                build(g, [&](uint32_t x, uint32_t z) {
                     blocks[std::min(bs - 1, z / terrain::kBlock) * bs + std::min(bs - 1, x / terrain::kBlock)] = 1;
                 });
                 if (!gs->upload(*dev, *ring, g, blocks)) break;
@@ -124,10 +155,7 @@ int main(int argc, char** argv) {
     }
     json += "\n  ]\n}\n";
     if (!json_path.empty()) {
-        if (FILE* f = std::fopen(json_path.c_str(), "wb")) {
-            std::fwrite(json.data(), 1, json.size(), f);
-            std::fclose(f);
-        }
+        std::ofstream(json_path, std::ios::binary) << json;
     }
     return 0;
 }
