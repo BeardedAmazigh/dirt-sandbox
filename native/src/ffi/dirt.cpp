@@ -60,6 +60,24 @@ Result<DirtBody> Physics::add_heightfield(uint32_t nr, uint32_t nc, std::span<co
         return std::unexpected(r.error());
     return b;
 }
+Result<DirtCollider> Physics::set_heightfield(DirtBody body, DirtCollider replace, uint32_t nr, uint32_t nc,
+                                              std::span<const float> h, std::array<float, 3> scale,
+                                              std::array<float, 3> t, float friction, uint32_t groups) {
+    if (h.size() != size_t(nr + 1) * (nc + 1))
+        return std::unexpected(Error{DIRT_ERR_INVALID, std::format("{} heights for {} x {} cells", h.size(), nr, nc)});
+    DirtCollider c = 0;
+    if (auto r = ok(dirt_physics_set_heightfield(raw(), body, replace, nr, nc, h.data(), scale.data(), t.data(), friction,
+                                                 groups, &c));
+        !r)
+        return std::unexpected(r.error());
+    return c;
+}
+Result<> Physics::remove_collider(DirtCollider c, bool wake_up) {
+    return ok(dirt_physics_remove_collider(raw(), c, wake_up ? 1 : 0));
+}
+Result<> Physics::set_collider_groups(DirtCollider c, uint32_t groups) {
+    return ok(dirt_physics_set_collider_groups(raw(), c, groups));
+}
 Result<> Physics::remove_body(DirtBody b) { return ok(dirt_physics_remove_body(raw(), b)); }
 Result<> Physics::read_poses(std::span<const DirtBody> bodies, std::span<float> out) {
     if (out.size() < bodies.size() * 7) return std::unexpected(Error{DIRT_ERR_INVALID, "out holds fewer than 7 floats per body"});

@@ -81,6 +81,15 @@ else()
   target_compile_options(dirt_mapgen_tests PRIVATE -ffp-contract=off)
 endif()
 add_test(NAME mapgen COMMAND dirt_mapgen_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+# The ground's physics collider: native terrain -> Rapier through the FFI, against the browser.
+add_executable(dirt_colliders_tests tests/colliders_tests.cpp)
+target_link_libraries(dirt_colliders_tests PRIVATE dirt_engine dirt_terrain)
+if(MSVC)
+  target_compile_options(dirt_colliders_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_colliders_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME colliders COMMAND dirt_colliders_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
 # The application's diagnostic world (portable: no window or GPU), and its tests.
 add_library(dirt_world STATIC src/app/diag_world.cpp)

@@ -9,7 +9,7 @@ Each step has its own branch, made from the one before it:
 | Step | Branch | Content |
 |---|---|---|
 | 4.1 | `native/phase4-mapgen` | Map generation |
-| 4.2 | (next) | Terrain wired to Rapier: collider tiles from the native terrain, through the FFI |
+| 4.2 | `native/phase4-colliders` | Terrain wired to Rapier: collider tiles from the native terrain, through the FFI |
 | 4.3 | | Soil grains: the GPU path and `dirt_core`'s CPU path |
 | 4.4 | | One simulation loop in the app: fixed steps, terrain edits, slumping, water, grains |
 
@@ -76,3 +76,61 @@ The test was checked by breaking the port on purpose:
 | browser (node, 1 thread) | 3.5 s for the map |
 | native, 1 thread | 1.7 s |
 | native, 4 threads | 0.5 s (rows shared out; the result is bit-identical) |
+
+Windows CI (MSVC, run 50031751826): identical results; 2.6 s on 1 thread, 1.1 s on 4.
+
+## 4.2 Terrain colliders
+
+`native/src/sim/terrain_colliders.hpp` (`sim::TerrainColliders`) ports the browser's
+`Terrain.rebuildCollider` and the collider half of `Terrain.update`:
+
+- the ground is 32 × 32 Rapier heightfield tiles of 64 cells;
+- each tile has its own fixed body. Rapier wakes everything touching a body whose colliders change,
+  so one shared body would wake the whole map at every dig;
+- friction is 0.9, with the terrain collision group;
+- edited tiles are rebuilt at most every 0.1 s, removing the old collider without waking anything, in
+  the browser's order.
+
+The heights come from the native terrain (3.3) built from the native map (4.1).
+
+### FFI additions (ABI version 2)
+
+- `dirt_physics_set_heightfield`: gives an existing body a heightfield collider with a translation,
+  friction and collision groups, and can replace the body's previous collider. Before this, the FFI
+  could only make a new body per heightfield.
+- `dirt_physics_remove_collider`, with or without waking.
+- `dirt_physics_set_collider_groups`: groups packed as in `src/groups.ts` (memberships << 16 | filter),
+  unpacked the way rapier.js does it.
+
+The heights are copied into Rapier, which owns its heightfields. That is 65 × 65 floats (17 KB) per
+tile, and only edited tiles are copied. Nothing else crosses the boundary per step.
+
+### Test (`tests/colliders_tests.cpp`, `tests/reference/make_colliders_reference.ts`)
+
+The browser side runs its real `Terrain` and Rapier world on the real map. It drops 26 bodies in three
+places: the meadow on the corner of four tiles, the quarry face and a river bank. Two of them carry
+the game's collision groups: a machine hull, and a tyre (which in the game feels the ground through
+rays). Each step runs `terrain.update(1/60)` and `world.step()`. After 90 steps it digs a pit under one
+cluster and dumps spoil on another, then settles the ground every step for 150 more. It casts 300
+rays before the edits and 300 after.
+
+The native side does the same with the native map, terrain and colliders, through the FFI.
+
+Result (Linux, local):
+
+- all 1,024 tiles built; 7 rebuilt after the edits;
+- 600 rays: all distances and hit tiles identical;
+- 16 pose records of 26 bodies: **every value identical to the bit**;
+- the hull rests on the ground and the tyre falls through it, as in the game.
+
+The test was checked by breaking things on purpose. These were caught:
+
+- a rebuild cadence of 0.05 s instead of 0.1 s;
+- a friction of 0.8;
+- no dump;
+- the wrong terrain membership bit.
+
+These made no difference in this scene, and the doc says so rather than claim more:
+
+- waking bodies when the old collider is removed (the new collider's contacts wake them anyway);
+- a terrain filter without the terrain bit (terrain never meets terrain).

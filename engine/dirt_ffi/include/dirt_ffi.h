@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define DIRT_FFI_ABI_VERSION 1u
+#define DIRT_FFI_ABI_VERSION 2u
 
 typedef enum DirtStatus {
     DIRT_OK = 0,
@@ -48,6 +48,7 @@ size_t dirt_last_error(char *buf, size_t cap);
 typedef struct DirtPhysics DirtPhysics;
 typedef uint64_t DirtBody;
 typedef uint64_t DirtCollider;
+#define DIRT_NONE UINT64_MAX /* no body / collider */
 
 typedef enum DirtBodyKind { DIRT_BODY_DYNAMIC = 0, DIRT_BODY_FIXED = 1, DIRT_BODY_KINEMATIC_POSITION = 2, DIRT_BODY_KINEMATIC_VELOCITY = 3 } DirtBodyKind;
 typedef struct DirtBodyDesc {
@@ -85,6 +86,18 @@ DirtStatus dirt_physics_add_collider(DirtPhysics *w, DirtBody body, const DirtCo
 DirtStatus dirt_physics_add_heightfield(DirtPhysics *w, uint32_t nrows, uint32_t ncols, const float *heights,
                                         const float *scale, const float *position, float friction,
                                         DirtBody *out_body, DirtCollider *out_collider);
+/* Gives an existing body a heightfield collider at translation[3] (relative to the body), with friction
+   and collision groups (packed as the game's groups.ts: memberships << 16 | filter). heights as in
+   dirt_physics_add_heightfield. If replace is not DIRT_NONE, that collider is removed first without
+   waking anything (world.removeCollider(old, false)). (ABI 2) */
+DirtStatus dirt_physics_set_heightfield(DirtPhysics *w, DirtBody body, DirtCollider replace, uint32_t nrows,
+                                        uint32_t ncols, const float *heights, const float *scale,
+                                        const float *translation, float friction, uint32_t groups,
+                                        DirtCollider *out);
+/* Sets a collider's collision groups (packed as groups.ts). (ABI 2) */
+DirtStatus dirt_physics_set_collider_groups(DirtPhysics *w, DirtCollider collider, uint32_t groups);
+/* Removes one collider; wake_up != 0 wakes its body's island. (ABI 2) */
+DirtStatus dirt_physics_remove_collider(DirtPhysics *w, DirtCollider collider, uint8_t wake_up);
 DirtStatus dirt_physics_remove_body(DirtPhysics *w, DirtBody body);
 /* Poses of n bodies, 7 floats each into out: x, y, z, qx, qy, qz, qw. */
 DirtStatus dirt_physics_read_poses(DirtPhysics *w, const DirtBody *bodies, size_t n, float *out);

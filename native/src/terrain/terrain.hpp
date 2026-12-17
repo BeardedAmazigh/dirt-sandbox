@@ -101,6 +101,12 @@ public:
         return r;
     }
     /// Collider tiles (64 cells) touched since the last call; clears the flags.
+    /// Whether any collider tile changed (the browser's `colliderDirty`, set with every tile mark).
+    bool tiles_dirty() const {
+        for (const uint8_t d : tile_dirty_)
+            if (d) return true;
+        return false;
+    }
     std::vector<int> take_dirty_tiles() {
         std::vector<int> out;
         for (int t = 0; t < TILES * TILES; ++t)

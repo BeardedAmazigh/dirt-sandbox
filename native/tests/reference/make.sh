@@ -26,3 +26,8 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_mapgen_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
+# The collider reference runs the browser's Terrain and Rapier world on the real map with bodies and edits.
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_colliders_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"

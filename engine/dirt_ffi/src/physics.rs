@@ -194,6 +194,66 @@ pub unsafe extern "C" fn dirt_physics_add_heightfield(
     })
 }
 
+/// Rapier collision groups from the game's packed form (`groups.ts`): memberships in the high 16 bits,
+/// filter in the low 16, tested with "and", as rapier.js unpacks `setCollisionGroups(groups)`.
+fn groups(g: u32) -> InteractionGroups {
+    InteractionGroups::new(Group::from_bits_retain(g >> 16), Group::from_bits_retain(g & 0xffff), InteractionTestMode::And)
+}
+
+/// Gives an existing body a heightfield collider, as the game's terrain tiles do: `heights` has
+/// (nrows + 1) × (ncols + 1) values, column-major (rows along z), copied into Rapier; `scale` as
+/// Rapier's; the collider sits at `translation` relative to the body, with `friction` and collision
+/// `groups` (packed, see `groups`). When `replace` names a collider, it is removed first without
+/// waking anything, as `world.removeCollider(old, false)` does (pass UINT64_MAX for none). `out`
+/// receives the new collider's handle.
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_set_heightfield(
+    w: *mut DirtPhysics, body: u64, replace: u64, nrows: u32, ncols: u32, heights: *const f32, scale: *const f32,
+    translation: *const f32, friction: f32, groups_packed: u32, out: *mut u64,
+) -> DirtStatus {
+    with_world!(w, |s| {
+        if out.is_null() { return Err(null("out")); }
+        if nrows == 0 || ncols == 0 { return Err(invalid("a heightfield needs at least one cell each way")); }
+        let parent = body_handle(body);
+        if s.bodies.get(parent).is_none() { return Err(Fail(DirtStatus::ErrNotFound, format!("no body {body:#x}"))); }
+        let (r, c) = (nrows as usize + 1, ncols as usize + 1);
+        let h = slice(heights, r * c, "heights")?;
+        let sc = slice(scale, 3, "scale")?;
+        let t = slice(translation, 3, "translation")?;
+        finite(h, "heights")?; finite(sc, "scale")?; finite(t, "translation")?;
+        if replace != u64::MAX {
+            let old = ColliderHandle::from_raw_parts(replace as u32, (replace >> 32) as u32);
+            s.colliders.remove(old, &mut s.islands, &mut s.bodies, &mut s.soft_bodies, false)
+                .ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no collider {replace:#x}")))?;
+        }
+        let coll = ColliderBuilder::heightfield(Array2::new(r, c, h.to_vec()), Vector::new(sc[0], sc[1], sc[2]))
+            .translation(Vector::new(t[0], t[1], t[2])).friction(friction).collision_groups(groups(groups_packed)).build();
+        *out = coll_u64(s.colliders.insert_with_parent(coll, parent, &mut s.bodies));
+        Ok(())
+    })
+}
+
+/// Sets a collider's collision groups (packed as `groups`), as `collider.setCollisionGroups(g)`.
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_set_collider_groups(w: *mut DirtPhysics, collider: u64, groups_packed: u32) -> DirtStatus {
+    with_world!(w, |s| {
+        let h = ColliderHandle::from_raw_parts(collider as u32, (collider >> 32) as u32);
+        let c = s.colliders.get_mut(h).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no collider {collider:#x}")))?;
+        c.set_collision_groups(groups(groups_packed));
+        Ok(())
+    })
+}
+
+/// Removes one collider; `wake_up` wakes its body's island, as `world.removeCollider(c, wakeUp)`.
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_remove_collider(w: *mut DirtPhysics, collider: u64, wake_up: u8) -> DirtStatus {
+    with_world!(w, |s| {
+        let h = ColliderHandle::from_raw_parts(collider as u32, (collider >> 32) as u32);
+        s.colliders.remove(h, &mut s.islands, &mut s.bodies, &mut s.soft_bodies, wake_up != 0)
+            .map(|_| ()).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no collider {collider:#x}")))
+    })
+}
+
 /// Removes a body and its colliders.
 #[no_mangle]
 pub unsafe extern "C" fn dirt_physics_remove_body(w: *mut DirtPhysics, body: u64) -> DirtStatus {

@@ -24,7 +24,7 @@ pub mod physics;
 pub mod slab;
 
 /// Bumped on any change to the header that breaks callers built against the previous one.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

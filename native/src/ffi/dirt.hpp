@@ -50,6 +50,14 @@ public:
     /// A fixed body holding a heightfield tile; heights column-major, (nrows+1)*(ncols+1).
     Result<DirtBody> add_heightfield(uint32_t nrows, uint32_t ncols, std::span<const float> heights,
                                      std::array<float, 3> scale, std::array<float, 3> position, float friction);
+    /// Gives an existing body a heightfield collider (a terrain tile), replacing `replace` (removed
+    /// without waking anything) unless it is DIRT_NONE. groups packed as groups.ts.
+    Result<DirtCollider> set_heightfield(DirtBody body, DirtCollider replace, uint32_t nrows, uint32_t ncols,
+                                         std::span<const float> heights, std::array<float, 3> scale,
+                                         std::array<float, 3> translation, float friction, uint32_t groups);
+    Result<> remove_collider(DirtCollider c, bool wake_up);
+    /// Collision groups, packed as groups.ts (memberships << 16 | filter).
+    Result<> set_collider_groups(DirtCollider c, uint32_t groups);
     Result<> remove_body(DirtBody b);
     /// Poses of many bodies in one call: 7 floats per body.
     Result<> read_poses(std::span<const DirtBody> bodies, std::span<float> out);
