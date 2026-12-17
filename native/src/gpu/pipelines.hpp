@@ -17,6 +17,8 @@ struct Bytecode {
 };
 
 Result<Pipeline> compute_pipeline(ID3D12Device* d, Bytecode cs, const wchar_t* name);
+/// A compute pipeline on an existing root signature (several shaders sharing one).
+Result<Pipeline> compute_pipeline(ID3D12Device* d, ID3D12RootSignature* root, Bytecode cs, const wchar_t* name);
 Result<Pipeline> fullscreen_pipeline(ID3D12Device* d, Bytecode vs, Bytecode ps, DXGI_FORMAT rtv, const wchar_t* name);
 
 /// The compiled shaders of this build.
@@ -26,6 +28,11 @@ Bytecode diagnostic_grains_cs();
 Bytecode blit_vs();
 Bytecode blit_ps();
 Bytecode fill_test_cs();
+Bytecode slump_build_list_cs();
+Bytecode slump_write_args_cs();
+Bytecode slump_sends_cs();
+Bytecode slump_gather_cs();
+Bytecode slump_commit_cs();
 }  // namespace shaders
 
 }  // namespace gpu

@@ -37,7 +37,7 @@ jobs:
       - name: Smoke report
         if: always()
         shell: bash
-        run: cat native/build/smoke_report.json || true
+        run: cat native/build/smoke_report.json native/build/slump_bench.json || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -46,6 +46,7 @@ jobs:
             native/build/Release/dirt_native.exe
             native/build/smoke_report.json
             native/build/smoke_report.bmp
+            native/build/slump_bench.json
           if-no-files-found: warn
       - name: Preview release (direct download of dirt_native.exe)
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/native/')
@@ -56,8 +57,9 @@ jobs:
           mkdir -p preview
           cp native/build/Release/dirt_native.exe preview/
           cp native/build/smoke_report.json preview/ci_smoke_report.json
+          cp native/build/Release/dirt_slump_bench.exe preview/
           cat > preview/README.txt <<'TXT'
-          Dirt Sandbox native engine - Phase 2 foundation preview (diagnostics only, not the game yet)
+          Dirt Sandbox native engine - foundation preview (diagnostics only, not the game yet)
 
           Double-click dirt_native.exe. Needs Windows 10/11 64-bit and a Direct3D 12 GPU.
           Keys: F1 overlay, R drop again, V vsync on/off, Esc quit.
@@ -65,6 +67,10 @@ jobs:
           Performance report (open a terminal in this folder):
             dirt_native.exe --smoke 600 --report report.json
           then send report.json. Other options: --no-vsync  --warp (software GPU)  --size W H
+
+          Ground slumping benchmark (browser method vs new CPU threads vs GPU), takes about a minute:
+            dirt_slump_bench.exe --json slump_bench.json
+          then send slump_bench.json.
           TXT
           (cd preview && 7z a -tzip ../dirt-native-windows.zip . > /dev/null)
           tag=native-preview
