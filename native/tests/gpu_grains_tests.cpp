@@ -17,6 +17,7 @@
 //     from each other (times a small factor);
 //   - basic sanity at every step: the grain count, no NaN, speeds within the solver's cap.
 #include "core/jobs.hpp"
+#include "sim/granular.hpp"
 #include "sim/grains_mirror.hpp"
 #include "terrain/mapgen.hpp"
 #include "terrain/terrain.hpp"
@@ -305,6 +306,98 @@ void judge(const char* who, const Result& r, const Ref& ref) {
         CHECK(r.m[k] <= tol, "{}: {} > {}", kNames[k], r.m[k], tol);
     }
 }
+/// Watches a backend for the closed-loop test: how late read-backs arrive, how many steps were refused.
+class Watch final : public sim::GrainBackend {
+public:
+    explicit Watch(std::unique_ptr<sim::GrainBackend> b) : b_(std::move(b)) {}
+    uint32_t max() const override { return b_->max(); }
+    bool busy() const override { return b_->busy(); }
+    bool lost() const override { return b_->lost(); }
+    void set_shapes(std::span<const float> d) override { b_->set_shapes(d); }
+    int64_t step(const sim::StepInput& in) override {
+        const int64_t s = b_->step(in);
+        if (s < 0) ++refused; else last = s;
+        return s;
+    }
+    std::optional<sim::Snapshot> take_snapshot() override {
+        auto s = b_->take_snapshot();
+        if (s) { max_lag = std::max<int64_t>(max_lag, last - s->seq); ++taken; }
+        return s;
+    }
+    sim::GrainBackend& inner() { return *b_; }
+    int64_t last = 0, max_lag = 0, refused = 0, taken = 0;
+
+private:
+    std::unique_ptr<sim::GrainBackend> b_;
+};
+
+/// The game side (sim::GranularSim) on a solver, closed loop and without waiting: a heap of grains is
+/// spilled and left to settle into the ground. Every grain's volume must end up in the ground or still
+/// be a grain.
+struct Loop {
+    uint32_t spilled = 0, left = 0;
+    double error = 0, peak = 0;   // volume not accounted for (m3); the heap's height (m)
+    int64_t max_lag = 0, refused = 0, taken = 0;
+    bool lost = false;
+    double seconds = 0;
+};
+Loop closed_loop(const terrain::Fields& fields, std::function<std::unique_ptr<sim::GrainBackend>(sim::GrainGround)> make,
+                 std::function<void(sim::GrainBackend&)> wait) {
+    Loop out;
+    T t{terrain::CompactStore(fields)};
+    const double cx = 40.5, cz = -27.25;  // meadow
+    const int i0 = int((cx + T::HALF) / T::CELL), k0 = int((cz + T::HALF) / T::CELL), w = 48;
+    auto ground_volume = [&] {
+        double v = 0;
+        for (int z = k0 - w; z <= k0 + w; ++z)
+            for (int x = i0 - w; x <= i0 + w; ++x) { const size_t i = t.index(x, z); v += (double(t.soil(i)) + t.loose(i)) * T::CELL * T::CELL; }
+        return v;
+    };
+    auto peak = [&] {
+        double p = 0;
+        for (int z = k0 - w; z <= k0 + w; ++z)
+            for (int x = i0 - w; x <= i0 + w; ++x) p = std::max(p, double(t.loose(t.index(x, z))));
+        return p;
+    };
+    const double v0 = ground_volume(), p0 = peak();
+    sim::GrainGround g{T::N, T::CELL, T::HALF, [&t](size_t i) { return t.height(i); }, [&t] { return t.take_gpu_rect(); }};
+    auto owned = std::make_unique<Watch>(make(std::move(g)));
+    Watch* watch = owned.get();
+    sim::GranularSim<T> sim(t, std::move(owned));
+    uint32_t a = 12345;
+    auto rnd = [&a] { a = a * 1664525u + 1013904223u; return double(a >> 8) / 16777216.0; };
+    const double h0 = t.height_at(cx, cz);
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int s = 0; s < 600; ++s) {
+        if (s < 30)
+            for (int k = 0; k < 50; ++k)
+                if (sim.spill(cx + (rnd() - 0.5) * 1.2, h0 + 0.5 + s * 0.06 + rnd() * 0.2, cz + (rnd() - 0.5) * 1.2, (rnd() - 0.5) * 0.4, -1, (rnd() - 0.5) * 0.4))
+                    ++out.spilled;
+        sim.step(1.0 / 60);
+        if (watch->lost()) { out.lost = true; break; }
+    }
+    wait(watch->inner());
+    out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    out.left = sim.count();
+    out.error = (ground_volume() - v0) + out.left * sim::grain::VOL - out.spilled * sim::grain::VOL;
+    out.peak = peak() - p0;
+    out.max_lag = watch->max_lag;
+    out.refused = watch->refused;
+    out.taken = watch->taken;
+    return out;
+}
+
+void judge_loop(const char* who, const Loop& l) {
+    std::printf("[%s, closed loop] %u grains spilled, %u still grains after 600 steps (%.1f s); heap %.3f m high; "
+                "volume unaccounted for %.2e m3; read-backs %lld, at most %lld steps late; %lld steps refused (busy)\n",
+                who, l.spilled, l.left, l.seconds, l.peak, l.error, (long long)l.taken, (long long)l.max_lag, (long long)l.refused);
+    CHECK(!l.lost, "the solver was lost");
+    CHECK(l.spilled == 1500, "{}", l.spilled);
+    // Float storage of the ground (about 1e-7 relative per cell) is the only loss.
+    CHECK(std::fabs(l.error) < 1e-4, "volume: {}", l.error);
+    CHECK(l.left < l.spilled / 10, "most grains should have settled into the ground: {} left", l.left);
+    CHECK(l.peak > 0.15 && l.peak < 1.5, "heap height {}", l.peak);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -355,9 +448,9 @@ int main(int argc, char** argv) {
     std::printf("dirt GPU grain solver tests\n");
     // The ground: the native map, which must be the browser's to the bit.
     std::vector<float> h0;
+    core::Jobs jobs(4);
+    const auto fields = mapgen::build_map(&jobs);
     {
-        core::Jobs jobs(4);
-        const auto fields = mapgen::build_map(&jobs);
         T t{terrain::CompactStore(fields)};
         h0.resize(size_t(T::V) * T::V);
         uint32_t hh = 0x811c9dc5u;
@@ -390,6 +483,9 @@ int main(int argc, char** argv) {
     std::printf("  ranks reversed (contacts summed in another order): measures differ from the browser by");
     for (int k : {1, 3, 9}) std::printf(" %s %.2e;", kNames[k], rv.m[k]);
     std::printf(" one step from step 256: largest %.2e m\n", rv.one_step.size() > 5 ? rv.one_step[5].largest : -1.0);
+    reverse = false;
+    const Loop lm = closed_loop(fields, mirror.make, mirror.wait);
+    judge_loop("C++ mirror", lm);
 
 #ifdef DIRT_GPU_GRAINS
     auto dev = gpu::Device::create({warp, debug});
@@ -412,6 +508,12 @@ int main(int argc, char** argv) {
     const Result g = run(recs, ref, h0, prm, gpu_ops);
     CHECK(err.empty(), "{}", err);
     judge("Direct3D 12 (shaders/grains.hlsl)", g, ref);
+    // Closed loop, without waiting: read-backs arrive late and steps are refused when four are queued,
+    // as in the game. The heap must come out like the mirror's.
+    const Loop lg = closed_loop(fields, gpu_ops.make, gpu_ops.wait);
+    judge_loop("Direct3D 12", lg);
+    CHECK(err.empty(), "{}", err);
+    CHECK(std::fabs(lg.peak - lm.peak) < 0.25 * lm.peak, "heap height {} vs the mirror's {}", lg.peak, lm.peak);
 #endif
     std::printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
