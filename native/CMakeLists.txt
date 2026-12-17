@@ -46,6 +46,21 @@ add_executable(dirt_ffi_tests tests/ffi_tests.cpp)
 target_link_libraries(dirt_ffi_tests PRIVATE dirt_engine)
 add_test(NAME ffi COMMAND dirt_ffi_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
+# Terrain: ground slumping (the browser's reference port; the flux versions), portable.
+add_library(dirt_terrain STATIC src/terrain/slump_reference.cpp)
+target_include_directories(dirt_terrain PUBLIC src)
+target_compile_features(dirt_terrain PUBLIC cxx_std_23)
+# The reference port must round exactly as JavaScript does: no fused multiply-adds.
+if(MSVC)
+  target_compile_options(dirt_terrain PRIVATE /W4 /permissive- /utf-8 /fp:precise /fp:contract-)
+else()
+  target_compile_options(dirt_terrain PRIVATE -Wall -Wextra -ffp-contract=off)
+endif()
+add_executable(dirt_slump_tests tests/slump_tests.cpp)
+target_include_directories(dirt_slump_tests PRIVATE tests)
+target_link_libraries(dirt_slump_tests PRIVATE dirt_terrain)
+add_test(NAME slump COMMAND dirt_slump_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+
 # The application's diagnostic world (portable: no window or GPU), and its tests.
 add_library(dirt_world STATIC src/app/diag_world.cpp)
 target_link_libraries(dirt_world PUBLIC dirt_engine)

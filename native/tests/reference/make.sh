@@ -7,3 +7,7 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_slump_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"
