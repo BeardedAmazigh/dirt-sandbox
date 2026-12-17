@@ -87,8 +87,10 @@ public:
 
     /// Signals the fence on the queue and returns the value; `wait` blocks the CPU until it passes.
     uint64_t signal();
-    Result<> wait(uint64_t value);
-    Result<> wait_idle() { return wait(signal()); }
+    /// Waits for the fence to reach `value`; fails after `timeout_ms` (a long single submission, such as a
+    /// benchmark on the software GPU, may need more than the default).
+    Result<> wait(uint64_t value, uint32_t timeout_ms = 10000);
+    Result<> wait_idle(uint32_t timeout_ms = 10000) { return wait(signal(), timeout_ms); }
     uint64_t completed() const { return fence_->GetCompletedValue(); }
     /// Executes one command list (closed by the caller).
     void submit(ID3D12CommandList* cl);

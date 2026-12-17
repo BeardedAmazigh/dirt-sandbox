@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <format>
 #include <utility>
 
 #include "profile.hpp"
@@ -159,13 +160,14 @@ uint64_t Device::signal() {
     return next_;
 }
 
-Result<> Device::wait(uint64_t value) {
+Result<> Device::wait(uint64_t value, uint32_t timeout_ms) {
     if (fence_->GetCompletedValue() >= value) return {};
     ZoneScopedN("GPU wait");
     if (auto r = check(fence_->SetEventOnCompletion(value, event_), "SetEventOnCompletion"); !r) return r;
     // A removed device never signals: time out and report why instead of hanging.
-    if (WaitForSingleObject(event_, 10000) != WAIT_OBJECT_0)
-        return std::unexpected(Error{device_->GetDeviceRemovedReason(), "GPU did not finish within 10 s"});
+    if (WaitForSingleObject(event_, timeout_ms) != WAIT_OBJECT_0)
+        return std::unexpected(
+            Error{device_->GetDeviceRemovedReason(), std::format("GPU did not finish within {} ms", timeout_ms)});
     return {};
 }
 

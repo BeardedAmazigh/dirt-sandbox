@@ -147,11 +147,16 @@ int main(int argc, char** argv) {
                 gs->record(*cl, uint32_t(r.steps * kIters));
                 const auto t0 = Clock::now();
                 if (auto e = ring->end(*dev); !e) { fail("submit", e.error()); break; }
-                if (auto w = dev->wait_idle(); !w) { fail("wait", w.error()); break; }
+                // One list holds every step of the case: on the software GPU the wide case can take
+                // well over the default 10 s.
+                if (auto w = dev->wait_idle(300000); !w) { fail("wait", w.error()); break; }
                 r.ms = std::min(r.ms, std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
             }
             if (r.ms < 1e300) rows.push_back(r);
-            if (gpu_failed) gs.reset();
+            if (gpu_failed) {
+                (void)dev->wait_idle(600000);  // never free GPU objects the GPU may still be using
+                gs.reset();
+            }
         }
         std::printf("%s: %s\n", sc.name, sc.what);  // results
         json += std::format("{}\n    {{\"name\": \"{}\", \"results\": [", first_scene ? "" : ",", sc.name);
