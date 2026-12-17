@@ -47,12 +47,13 @@ set(DIRT_SHADER_OUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${DIRT_SHADER_OUT})
 set(DIRT_SHADER_HEADERS "")
 # dirt_shader(<file.hlsl> <entry> <profile> <C name>)
+# Extra dxc options may follow the name (e.g. -Gis).
 function(dirt_shader file entry profile name)
   set(src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${file})
   set(out ${DIRT_SHADER_OUT}/${name}.h)
   add_custom_command(OUTPUT ${out}
     COMMAND ${DIRT_DXC} -nologo -T ${profile} -E ${entry} -HV 2021 -O3 -WX -Zpr -Qstrip_debug -Qstrip_reflect
-            -Fh ${out} -Vn ${name} ${src}
+            ${ARGN} -Fh ${out} -Vn ${name} ${src}
     DEPENDS ${src} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common.hlsli
     COMMENT "HLSL ${file}:${entry} (${profile})" VERBATIM)
   set(DIRT_SHADER_HEADERS ${DIRT_SHADER_HEADERS} ${out} PARENT_SCOPE)
@@ -65,10 +66,13 @@ dirt_shader(fill_test.hlsl main cs_6_0 g_fill_test_cs)
 foreach(e build_list write_args sends gather commit)
   dirt_shader(slump.hlsl ${e} cs_6_0 g_slump_${e}_cs)
 endforeach()
+foreach(e init bed flux depth summary wet)
+  dirt_shader(water.hlsl ${e}_main cs_6_0 g_water_${e}_cs -Gis)
+endforeach()
 add_custom_target(dirt_shaders DEPENDS ${DIRT_SHADER_HEADERS})
 
 # ---- GPU layer (Direct3D 12)
-add_library(dirt_gpu STATIC src/gpu/d3d12.cpp src/gpu/pipelines.cpp src/gpu/slump_gpu.cpp)
+add_library(dirt_gpu STATIC src/gpu/d3d12.cpp src/gpu/pipelines.cpp src/gpu/slump_gpu.cpp src/gpu/water_gpu.cpp)
 add_dependencies(dirt_gpu dirt_shaders)
 target_include_directories(dirt_gpu PUBLIC src ${DIRT_SHADER_OUT})
 target_compile_definitions(dirt_gpu PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
@@ -93,6 +97,10 @@ add_executable(dirt_gpu_slump_tests tests/gpu_slump_tests.cpp)
 target_include_directories(dirt_gpu_slump_tests PRIVATE tests)
 target_link_libraries(dirt_gpu_slump_tests PRIVATE dirt_gpu)
 add_test(NAME gpu_slump COMMAND dirt_gpu_slump_tests --warp)
+add_executable(dirt_gpu_water_tests tests/gpu_water_tests.cpp)
+target_include_directories(dirt_gpu_water_tests PRIVATE tests)
+target_link_libraries(dirt_gpu_water_tests PRIVATE dirt_gpu)
+add_test(NAME gpu_water COMMAND dirt_gpu_water_tests --warp ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 # The slumping benchmark (CPU reference, flux 1 thread / all threads, GPU). CI runs it once on WARP
 # to see that it works; its numbers only mean something on real hardware.
 add_executable(dirt_slump_bench tools/slump_bench.cpp)

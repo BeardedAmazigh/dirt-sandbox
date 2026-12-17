@@ -1,0 +1,78 @@
+// Free water on the GPU (shaders/water.hlsl): the browser's WaterGpu, pass for pass. Everything lives
+// on the GPU: the beds are computed there from the ground's own buffers (no CPU bed grid), the
+// starting water is spread there from the CPU water's 0.5 m hand-over, and nothing is read back per
+// tick except the browser's band of the coarse summary (96 rows every other tick, collected a frame
+// later without waiting) for the game's own questions (is this wheel in water?).
+#pragma once
+
+#include "gpu/d3d12.hpp"
+#include "gpu/pipelines.hpp"
+#include "gpu/slump_gpu.hpp"
+#include "water/water_common.hpp"
+
+#include <array>
+#include <vector>
+
+namespace gpu {
+
+class GpuWater {
+public:
+    using Ground = GpuSlump::Ground;
+    static constexpr uint32_t kBand = 96;  // coarse rows read back per band
+
+    /// Builds the beds from `ground` and the water from `init`. Uploads once, then waits.
+    static Result<GpuWater> create(Device& d, FrameRing& ring, Ground ground, const water::Coarse& init);
+
+    /// The ground changed in the vertex rectangle: its beds are rebuilt at the next tick.
+    void surface_changed(int x0, int z0, int x1, int z1);
+    /// A machine part dragging the water at world (x, z) (as WaterGpu.push): acts in the next tick.
+    void push(double x, double z, float vx, float vz, float strength);
+    /// One 30 Hz tick: beds if changed, two steps, the summary, and every other tick a band of it copied
+    /// for reading back. `slot` is the FrameRing slot the list belongs to.
+    void record_tick(ID3D12GraphicsCommandList* cl, uint32_t slot);
+    /// The wet map for the terrain (the browser refreshes it a few times a second).
+    void record_wet(ID3D12GraphicsCommandList* cl);
+
+    /// Summary rows of a band: coarse rows [b0, b0 + rows), CS float4 each.
+    struct Band {
+        uint32_t b0 = 0, rows = 0;
+        std::vector<water::F4> data;
+    };
+    /// The band copied in `slot`'s previous frame, if any (call after FrameRing::begin waited for it).
+    bool collect(uint32_t slot, Band& out);
+
+    /// Whole-grid copies, waiting for the GPU: for tests only.
+    struct Snapshot {
+        std::vector<float> wet, depth;           // fine
+        std::vector<water::F4> flux;        // fine
+        std::vector<water::F4> summary;     // coarse
+        std::vector<uint8_t> wet_map;            // coarse
+    };
+    Result<> download(Device& d, FrameRing& ring, Snapshot& s);
+
+    Resource& state() { return state_[cur_]; }  // float2 per fine cell: wet, depth
+    Resource& flux() { return flux_[cur_]; }    // float4 per fine cell
+    Resource& bed() { return bed_; }            // float per fine cell
+    uint64_t bytes() const { return bytes_; }
+
+private:
+    GpuWater() = default;
+    void record_bed(ID3D12GraphicsCommandList* cl, uint32_t a0, uint32_t b0, uint32_t a1, uint32_t b1);
+    void bind(ID3D12GraphicsCommandList* cl);
+
+    Ground ground_{};
+    Com<ID3D12RootSignature> root_;
+    Pipeline init_, bed_pass_, flux_pass_, depth_pass_, summary_pass_, wet_pass_;
+    std::array<Resource, 2> state_, flux_;
+    Resource bed_, statics_, summary_, wet_map_;
+    std::array<Resource, FrameRing::kFrames> push_buf_, band_buf_;
+    std::array<void*, FrameRing::kFrames> push_map_{};
+    std::array<int32_t, FrameRing::kFrames> band_b0_{};  // -1: nothing copied in that slot
+    std::vector<water::Push> pushes_;
+    std::array<int32_t, 4> bed_dirty_{0, 0, -1, -1};
+    uint32_t cur_ = 0, band_ = 0;
+    bool read_skip_ = false;
+    uint64_t bytes_ = 0;
+};
+
+}  // namespace gpu

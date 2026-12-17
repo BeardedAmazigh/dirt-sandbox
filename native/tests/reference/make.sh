@@ -11,3 +11,8 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_slump_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
+# The water reference runs the browser's WebGL2 water in headless Chromium (needs Playwright's Chromium).
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_water_reference.ts" --format iife --platform browser -o "$out/water.js" >/dev/null
+node "$here/run_water_reference.mjs" "$out/water.js" "$here/../data"
+rm -rf "$out"

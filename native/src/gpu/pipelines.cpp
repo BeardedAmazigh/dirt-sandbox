@@ -11,6 +11,12 @@
 #include "g_slump_gather_cs.h"
 #include "g_slump_sends_cs.h"
 #include "g_slump_write_args_cs.h"
+#include "g_water_init_cs.h"
+#include "g_water_bed_cs.h"
+#include "g_water_flux_cs.h"
+#include "g_water_depth_cs.h"
+#include "g_water_summary_cs.h"
+#include "g_water_wet_cs.h"
 
 namespace gpu {
 
@@ -25,6 +31,12 @@ Bytecode slump_write_args_cs() { return {g_slump_write_args_cs, sizeof g_slump_w
 Bytecode slump_sends_cs() { return {g_slump_sends_cs, sizeof g_slump_sends_cs}; }
 Bytecode slump_gather_cs() { return {g_slump_gather_cs, sizeof g_slump_gather_cs}; }
 Bytecode slump_commit_cs() { return {g_slump_commit_cs, sizeof g_slump_commit_cs}; }
+Bytecode water_init_cs() { return {g_water_init_cs, sizeof g_water_init_cs}; }
+Bytecode water_bed_cs() { return {g_water_bed_cs, sizeof g_water_bed_cs}; }
+Bytecode water_flux_cs() { return {g_water_flux_cs, sizeof g_water_flux_cs}; }
+Bytecode water_depth_cs() { return {g_water_depth_cs, sizeof g_water_depth_cs}; }
+Bytecode water_summary_cs() { return {g_water_summary_cs, sizeof g_water_summary_cs}; }
+Bytecode water_wet_cs() { return {g_water_wet_cs, sizeof g_water_wet_cs}; }
 }  // namespace shaders
 
 static Result<Com<ID3D12RootSignature>> root_from(ID3D12Device* d, Bytecode b) {

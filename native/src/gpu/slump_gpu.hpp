@@ -32,6 +32,10 @@ public:
     /// Copies the ground back, and returns how many blocks changed in the last iteration (0 =
     /// settled). Waits: for tests and benchmarks only.
     Result<uint32_t> download(Device& d, FrameRing& ring, terrain::Ground& g);
+    /// The ground's per-vertex heights on the GPU (rock, soil, loose), for other GPU passes (water beds)
+    /// to read in place. Their state is tracked in the Resources; leave them as you found them.
+    struct Ground { Resource* rock; Resource* soil; Resource* loose; uint32_t verts; };
+    Ground ground() { return {&rock_, &soil_, &loose_, v_}; }
     /// Video memory held (bytes).
     uint64_t bytes() const { return bytes_; }
 

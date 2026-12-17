@@ -33,6 +33,12 @@ Bytecode slump_write_args_cs();
 Bytecode slump_sends_cs();
 Bytecode slump_gather_cs();
 Bytecode slump_commit_cs();
+Bytecode water_init_cs();
+Bytecode water_bed_cs();
+Bytecode water_flux_cs();
+Bytecode water_depth_cs();
+Bytecode water_summary_cs();
+Bytecode water_wet_cs();
 }  // namespace shaders
 
 }  // namespace gpu
