@@ -2,7 +2,9 @@
 // browser's GrainBackend (src/sim/grainLayout.ts), and that file's data layout.
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -39,6 +41,18 @@ struct GrainParams {
     double r, cell_s, gy, mu_s, mu_k, mu_g, omega, v_max, v_fresh, dv_max, damp, plate, under_floor;
     uint32_t iters;
 };
+
+/// The ground as a solver reads it: vertex heights, and the vertices changed since the last call
+/// (x0, z0, x1, z1; the browser's Terrain.takeGpuRect).
+struct GrainGround {
+    int n_cells;         // ground cells a side
+    double cell, half;   // cell size, half the map (m)
+    std::function<double(size_t)> height;
+    std::function<std::optional<std::array<int, 4>>()> take_rect;
+};
+
+/// Steps queued on a solver before the game holds back (grainLayout.ts MAX_BEHIND).
+inline constexpr int MAX_BEHIND = 4;
 
 class GrainBackend {
 public:

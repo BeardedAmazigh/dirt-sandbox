@@ -32,7 +32,11 @@ out="$(mktemp -d)"
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
 # The grains reference runs the browser's GranularSim (synchronous backend: coordinator plus 4 slabs) on the real map.
+# It also writes the solver's input stream, which the browser's own GPU solver (src/gpu/grainsGpu.ts) is then fed
+# in headless Chromium (WebGPU on its software adapter): grains_stream.f32 and grains_gpu_ref.f32.
 out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_grains_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
-(cd "$root" && node "$out/make.mjs" "$here/../data")
+(cd "$root" && GRAINS_STREAM="$out" node "$out/make.mjs" "$here/../data")
+"$root/node_modules/.bin/rolldown" "$here/grains_gpu_page.ts" --format iife --platform browser -o "$out/page.js" >/dev/null
+node "$here/run_grains_gpu_reference.mjs" "$out/page.js" "$out" "$here/../data"
 rm -rf "$out"

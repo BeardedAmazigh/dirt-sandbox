@@ -26,12 +26,7 @@ namespace sim {
 
 class ThreadGrains final : public GrainBackend {
 public:
-    struct Ground {
-        int n_cells;         // ground cells a side
-        double cell, half;   // cell size, half the map (m)
-        std::function<double(size_t)> height;                         // vertex heights
-        std::function<std::optional<std::array<int, 4>>()> take_rect;  // vertices changed since the last call
-    };
+    using Ground = GrainGround;
     /// `slabs`: most slabs a step is cut into (the browser's thread count). `jobs` may be null (serial).
     static dirt::Result<std::unique_ptr<ThreadGrains>> create(const GrainParams& p, Ground ground, uint32_t slabs, core::Jobs* jobs);
 

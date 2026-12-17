@@ -19,6 +19,10 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { writeFileSync } from 'node:fs';
+// GRAINS_STREAM=<dir>: also write the solver's input stream (stream.f32) and the starting ground (heights.f32)
+// there, for make_grains_gpu_reference (the browser's GPU solver fed the same steps).
+const streamDir = process.env.GRAINS_STREAM;
+const stream: number[] = [];
 import { Terrain, N } from '../../../src/terrain';
 import { Clods } from '../../../src/dirt';
 import { GranularSim, Bucket, Bed, BedSpec, GRAIN_R } from '../../../src/granular';
@@ -59,13 +63,15 @@ class SyncGrains implements GrainBackend {
     this.H = new Float32Array(this.V * this.V);
     for (let i = 0; i < this.H.length; i++) this.H[i] = terrain.height(i);
     terrain.takeGpuRect();
+    if (streamDir) writeFileSync(`${streamDir}/heights.f32`, this.H);
     this.C = new JsCoordinator(prm);
     for (let k = 0; k < K; k++) this.slabs.push(new Slab(prm, this.H)); // every thread's copy of the map is the same
     this.iters = cfg.iters;
   }
   private iters: number;
   get lastSeq() { return this.seq; }
-  setShapes(F: Float32Array) { for (const s of this.slabs) s.F = F; }
+  private shapes: Float32Array | null = null;
+  setShapes(F: Float32Array) { for (const s of this.slabs) s.F = F; this.shapes = F; }
   step(o: StepInput): number {
     const seq = ++this.seq;
     // The ground's changed rows (as WorkerGrains.ground for threads holding the whole map).
@@ -73,6 +79,17 @@ class SyncGrains implements GrainBackend {
     if (r) {
       const V = this.V, z0 = Math.max(0, r[1]), z1 = Math.min(V - 1, r[3]), x0 = Math.max(0, r[0]), x1 = Math.min(V - 1, r[2]);
       for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) { const i = z * V + x; this.H[i] = this.terrain.height(i); }
+    }
+    if (streamDir) {
+      // Per step: new shapes (length, or -1), the ground cells changed (rectangle and values, or -1), the step.
+      if (this.shapes) { stream.push(this.shapes.length); for (const f of this.shapes) stream.push(f); this.shapes = null; } else stream.push(-1);
+      if (r) {
+        const V = this.V, z0 = Math.max(0, r[1]), z1 = Math.min(V - 1, r[3]), x0 = Math.max(0, r[0]), x1 = Math.min(V - 1, r[2]);
+        stream.push(x0, z0, x1, z1);
+        for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) stream.push(this.H[z * V + x]);
+      } else stream.push(-1);
+      stream.push(o.n, o.h, o.substeps, o.nB, o.nBed, o.nOps, o.bkOff, o.bedOff, o.bedHOff, o.opsOff, o.len);
+      for (let i = 0; i < o.len; i++) stream.push(o.data[i]);
     }
     const D = o.data.slice(0, o.len);
     this.last = { dHash: hashF32(D, D.length), len: o.len, nOps: o.nOps, T: 0 };
@@ -369,6 +386,15 @@ put(clodLog.length, ...clodLog, cutLog.length, ...cutLog);
 put(0x444e45);
 const dir = process.argv[2] ?? '.';
 writeFileSync(`${dir}/grains_ref.f64`, new Float64Array(out));
+if (streamDir) {
+  // Header: magic, steps, the solver's parameters (GpuParams, in this order).
+  const c = (S.solverParams as () => GpuParams).call(sim);
+  const head = [0x4753, STEPS, c.max, c.R, c.cellS, c.gy, c.muS, c.muK, c.muG, c.omega, c.vMax, c.vFresh, c.dvMax, c.damp, c.plate, c.underFloor, c.iters];
+  const f = new Float32Array(stream.length + head.length);
+  f.set(head); f.set(stream, head.length);
+  writeFileSync(`${streamDir}/stream.f32`, f);
+  console.log(`solver stream: ${stream.length} floats`);
+}
 console.log(`${STEPS} steps in ${((Date.now() - tStart) / 1000).toFixed(1)} s; most grains ${maxN}, most slabs ${maxT}, final ${n}; ` +
   `excavated ${sim.excavated.toFixed(3)} m³, bed poured ${bed.poured.toFixed(3)} m³, ${clodLog.length / 4} clods, ${out.length} values`);
 console.log(`most in bucket ${maxLoad.toFixed(3)}, small bucket ${maxLoadB.toFixed(3)}, bed ${maxBed.toFixed(3)} m³, blade dragged ${maxDrag.toFixed(3)}; steps at the budget ${fullSteps}`);

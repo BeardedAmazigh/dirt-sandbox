@@ -17,6 +17,14 @@
 #include "g_water_depth_cs.h"
 #include "g_water_summary_cs.h"
 #include "g_water_wet_cs.h"
+#include "g_grains_edits_cs.h"
+#include "g_grains_clear_counts_cs.h"
+#include "g_grains_predict_cs.h"
+#include "g_grains_scan_cs.h"
+#include "g_grains_scatter_cs.h"
+#include "g_grains_contacts_cs.h"
+#include "g_grains_boundary_cs.h"
+#include "g_grains_finish_cs.h"
 
 namespace gpu {
 
@@ -37,6 +45,14 @@ Bytecode water_flux_cs() { return {g_water_flux_cs, sizeof g_water_flux_cs}; }
 Bytecode water_depth_cs() { return {g_water_depth_cs, sizeof g_water_depth_cs}; }
 Bytecode water_summary_cs() { return {g_water_summary_cs, sizeof g_water_summary_cs}; }
 Bytecode water_wet_cs() { return {g_water_wet_cs, sizeof g_water_wet_cs}; }
+Bytecode grains_edits_cs() { return {g_grains_edits_cs, sizeof g_grains_edits_cs}; }
+Bytecode grains_clear_counts_cs() { return {g_grains_clear_counts_cs, sizeof g_grains_clear_counts_cs}; }
+Bytecode grains_predict_cs() { return {g_grains_predict_cs, sizeof g_grains_predict_cs}; }
+Bytecode grains_scan_cs() { return {g_grains_scan_cs, sizeof g_grains_scan_cs}; }
+Bytecode grains_scatter_cs() { return {g_grains_scatter_cs, sizeof g_grains_scatter_cs}; }
+Bytecode grains_contacts_cs() { return {g_grains_contacts_cs, sizeof g_grains_contacts_cs}; }
+Bytecode grains_boundary_cs() { return {g_grains_boundary_cs, sizeof g_grains_boundary_cs}; }
+Bytecode grains_finish_cs() { return {g_grains_finish_cs, sizeof g_grains_finish_cs}; }
 }  // namespace shaders
 
 static Result<Com<ID3D12RootSignature>> root_from(ID3D12Device* d, Bytecode b) {

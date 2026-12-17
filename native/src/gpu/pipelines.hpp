@@ -39,6 +39,14 @@ Bytecode water_flux_cs();
 Bytecode water_depth_cs();
 Bytecode water_summary_cs();
 Bytecode water_wet_cs();
+Bytecode grains_edits_cs();
+Bytecode grains_clear_counts_cs();
+Bytecode grains_predict_cs();
+Bytecode grains_scan_cs();
+Bytecode grains_scatter_cs();
+Bytecode grains_contacts_cs();
+Bytecode grains_boundary_cs();
+Bytecode grains_finish_cs();
 }  // namespace shaders
 
 }  // namespace gpu
