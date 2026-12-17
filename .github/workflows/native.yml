@@ -37,7 +37,7 @@ jobs:
       - name: Smoke report
         if: always()
         shell: bash
-        run: cat native/build/smoke_report.json native/build/slump_bench.json || true
+        run: cat native/build/smoke_report.json native/build/slump_bench.json native/build/water_bench.json || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -47,6 +47,7 @@ jobs:
             native/build/smoke_report.json
             native/build/smoke_report.bmp
             native/build/slump_bench.json
+            native/build/water_bench.json
           if-no-files-found: warn
       - name: Preview release (direct download of dirt_native.exe)
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/native/')
@@ -58,6 +59,7 @@ jobs:
           cp native/build/Release/dirt_native.exe preview/
           cp native/build/smoke_report.json preview/ci_smoke_report.json
           cp native/build/Release/dirt_slump_bench.exe preview/
+          cp native/build/Release/dirt_water_bench.exe preview/
           cat > preview/README.txt <<'TXT'
           Dirt Sandbox native engine - foundation preview (diagnostics only, not the game yet)
 
@@ -71,6 +73,10 @@ jobs:
           Ground slumping benchmark (browser method vs new CPU threads vs GPU), takes about a minute:
             dirt_slump_bench.exe --json slump_bench.json
           then send slump_bench.json.
+
+          GPU water benchmark (cost of one water tick on your graphics card), takes a few seconds:
+            dirt_water_bench.exe --json water_bench.json
+          then send water_bench.json.
           TXT
           (cd preview && 7z a -tzip ../dirt-native-windows.zip . > /dev/null)
           tag=native-preview

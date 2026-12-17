@@ -1,6 +1,7 @@
 # Native engine, Phase 3: simulation on the native stack
 
-Branch `native/phase3-slumping` (from `native/phase2-foundation`). The browser game on `main` is
+Branches `native/phase3-slumping` (3.1, from `native/phase2-foundation`) and `native/phase3-water`
+(3.2, from 3.1). The browser game on `main` is
 unchanged and stays the reference implementation.
 
 Status levels used below, kept apart on purpose:
@@ -130,7 +131,80 @@ All three stay available, selectable, and covered by the tests.
 | slump_bench (runs once, WARP) | — |
 | app_smoke | — |
 
+## 3.2 GPU water
+
+The browser's GPU water (`src/gpu/waterGpu.ts`) is ported as it is. It uses the same "virtual
+pipes" shallow-water model on the 0.25 m grid, with the same passes, constants and rules. The only
+change is that WebGL fragment shaders become Direct3D 12 compute shaders (`native/shaders/water.hlsl`,
+`native/src/gpu/water_gpu.cpp`).
+
+| Pass | Browser | Native |
+|---|---|---|
+| Starting water | CPU fills fine textures from the CPU water's 0.5 m hand-over | `init`: the 0.5 m hand-over is uploaded once and spread on the GPU |
+| Beds | CPU array of 4.2 M floats, rebuilt from terrain heights and uploaded in rectangles | `bed`: computed on the GPU from the ground's own buffers (rock, soil, loose, held by `GpuSlump`), over the changed rectangle |
+| Flow | `FLUX_FS`, two steps per 30 Hz tick, machine pushes in the first | `flux`, the same |
+| Depth | `DEPTH_FS` | `depth`, the same |
+| Summary for the CPU | `SUMMARY_FS`; 96 rows read back every other tick, asynchronously | `summary`; the same band copied to a readback buffer and collected a frame later, without waiting |
+| Wet ground | `WET_FS` into a byte texture | `wet` into a byte buffer |
+
+**No CPU grid and no per-tick stall.** The CPU holds neither the fine water grid nor the bed grid.
+The only data coming back is the band the browser also reads (1.5 MB every other tick), and it is
+copied on the GPU and read a frame later, so the CPU never waits.
+
+The state, flux and bed buffers are exposed (`state()`, `flux()`, `bed()`) so the Phase 4 renderer
+can draw the surface straight from them, as the browser's `GpuWaterSurface` does.
+
+**Memory.** On the GPU:
+- water: 273 MB;
+- ground: 90.5 MB, shared with slumping.
+
+The browser's WebGL version needs about 370 MB for the same grid, because WebGL makes it use
+four-channel float textures for two-value state and three-value statics. This is still the largest
+single block of memory, and the first candidate for 3.3. That matters most on integrated GPUs such as
+the Ryzen 5 3400G's, which share system RAM.
+
+### Correctness
+
+Reference data comes from the browser's own `WaterGpu`, run unchanged in headless Chromium (WebGL2
+on its software renderer) by `native/tests/reference/make_water_reference.ts`. It covers five walled
+32 m scenes run for 240 ticks (8 s), with state, flux and summary snapshots after 1, 10, 60, 120 and
+240 ticks (2.9 M values):
+- **dambreak**: 1 m of water released into a dry basin;
+- **lake**: a 2 m lake at rest over a bumpy bed;
+- **river**: inflow down a 2% channel to an outflow;
+- **push**: two machine wheels dragging a lake;
+- **dig**: a trench cut through a wall at tick 61, which the water then floods.
+
+| Check | Result |
+|---|---|
+| CPU mirror (`src/water/water_mirror.cpp`, the shaders re-done in C++ single precision) vs browser, Linux and Windows | dambreak, push, dig: identical. Lake, river: within 5.4e-7 m depth, 2.8e-7 m³/s flow |
+| GPU (WARP) vs browser | dambreak, push, dig: identical. Lake, river: within 7.2e-7 m depth, 3.6e-7 m³/s flow |
+| Volume | equal to the browser's to 0.0001 m³ in every scene and snapshot |
+| Lake at rest | no flow at all (0.0) after 240 ticks |
+| Dig | no water past the wall before the dig; 44.7 m³ by tick 240 |
+| Band read back | bit for bit the summary rows on the GPU; 120 bands in 240 ticks, no waits |
+| Wet map | exact |
+
+The remaining differences come from `sin`, `pow` and the bed's float sums rounding differently in
+the last bit. Tests: `water` (mirror, 112 checks) and `gpu_water` (WARP, 107 checks).
+
+### Performance
+
+`dirt_water_bench` (in the preview zip) times one water tick with GPU timestamps: two steps of both
+passes over all 4.2 M cells, plus the summary. It also times the wet map, a 16 m bed rebuild, and the
+CPU time to record the tick.
+
+```
+dirt_water_bench.exe --json water_bench.json
+```
+
+The browser runs every cell every step, so the cost does not depend on how much water there is.
+That is kept, to preserve behaviour.
+
+On WARP (CI's software GPU) a tick takes about 400 ms, which says nothing about a real card. A
+mid-range discrete GPU should take a few milliseconds or less, given the memory traffic of roughly
+1 GB per tick. Real-hardware numbers are needed before any conclusion.
+
 ## Next
 
-- 3.2: GPU water port. Two HLSL passes, no CPU copy of the grid, no readback per tick.
 - 3.3: terrain memory reduction, only after regression tests cover all terrain functions.

@@ -138,6 +138,12 @@ void GpuWater::surface_changed(int x0, int z0, int x1, int z1) {
     else d = {std::min(d[0], a0), std::min(d[1], b0), std::max(d[2], a1), std::max(d[3], b1)};
 }
 
+void GpuWater::record_bed_now(ID3D12GraphicsCommandList* cl) {
+    if (bed_dirty_[2] < 0) return;
+    record_bed(cl, uint32_t(bed_dirty_[0]), uint32_t(bed_dirty_[1]), uint32_t(bed_dirty_[2]), uint32_t(bed_dirty_[3]));
+    bed_dirty_[2] = -1;
+}
+
 void GpuWater::push(double x, double z, float vx, float vz, float strength) {
     if (pushes_.size() >= water::kMaxPush) return;
     water::Push p{};
@@ -151,10 +157,7 @@ void GpuWater::push(double x, double z, float vx, float vz, float strength) {
 void GpuWater::record_tick(ID3D12GraphicsCommandList* cl, uint32_t slot) {
     ZoneScopedN("Water GPU record");
     Marker m(cl, L"Water tick");
-    if (bed_dirty_[2] >= 0) {
-        record_bed(cl, uint32_t(bed_dirty_[0]), uint32_t(bed_dirty_[1]), uint32_t(bed_dirty_[2]), uint32_t(bed_dirty_[3]));
-        bed_dirty_[2] = -1;
-    }
+    record_bed_now(cl);
     const uint32_t np = uint32_t(pushes_.size());
     if (np) std::memcpy(push_map_[slot], pushes_.data(), np * sizeof(water::Push));
     pushes_.clear();

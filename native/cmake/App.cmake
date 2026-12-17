@@ -106,6 +106,10 @@ add_test(NAME gpu_water COMMAND dirt_gpu_water_tests --warp ${CMAKE_CURRENT_SOUR
 add_executable(dirt_slump_bench tools/slump_bench.cpp)
 target_include_directories(dirt_slump_bench PRIVATE tests)
 target_link_libraries(dirt_slump_bench PRIVATE dirt_gpu)
+add_executable(dirt_water_bench tools/water_bench.cpp)
+target_include_directories(dirt_water_bench PRIVATE tests)
+target_link_libraries(dirt_water_bench PRIVATE dirt_gpu)
+add_test(NAME water_bench COMMAND dirt_water_bench --warp --ticks 30 --json ${CMAKE_CURRENT_BINARY_DIR}/water_bench.json)
 add_test(NAME slump_bench COMMAND dirt_slump_bench --warp --repeat 1 --json ${CMAKE_CURRENT_BINARY_DIR}/slump_bench.json)
 # The application, headless-ish: a few hundred frames on WARP, writing a JSON report.
 add_test(NAME app_smoke COMMAND dirt_native --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report.json)

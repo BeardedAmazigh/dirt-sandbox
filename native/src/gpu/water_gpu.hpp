@@ -25,6 +25,8 @@ public:
 
     /// The ground changed in the vertex rectangle: its beds are rebuilt at the next tick.
     void surface_changed(int x0, int z0, int x1, int z1);
+    /// Records the pending bed rebuild now (record_tick does it anyway; for timing it on its own).
+    void record_bed_now(ID3D12GraphicsCommandList* cl);
     /// A machine part dragging the water at world (x, z) (as WaterGpu.push): acts in the next tick.
     void push(double x, double z, float vx, float vz, float strength);
     /// One 30 Hz tick: beds if changed, two steps, the summary, and every other tick a band of it copied
