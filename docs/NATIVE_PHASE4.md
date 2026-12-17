@@ -217,7 +217,9 @@ At the end it compares the full arrays.
 It runs twice: 4 slabs on 4 threads, then serially. The two runs must be identical.
 
 Result (Linux, local): **0 of 640 steps differ**. At most 1,857 grains and 4 slabs; 0 reads outside
-the tile window; serial and threaded runs identical; the `acos` table matches. Windows CI: below.
+the tile window; serial and threaded runs identical; the `acos` table matches.
+
+Windows CI (MSVC, run 50043495442): the same, 0 steps differ; all 14 tests pass.
 
 The test was checked by breaking the port on purpose. Caught:
 
