@@ -47,6 +47,7 @@ Stats stats(std::vector<double> v) {
 
 int main(int argc, char** argv) {
     using namespace wscenes;
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::string json_path;
     bool warp = false;
     int ticks = 300;
@@ -113,7 +114,7 @@ int main(int argc, char** argv) {
     }
     MUST(dev->wait_idle());
     const Stats tk = stats(gpu_tick), wt = stats(gpu_wet), bd = stats(gpu_bed), rc = stats(cpu_record);
-    std::printf("water tick (GPU)   mean %.3f ms  median %.3f  p95 %.3f   (%zu ticks; 30 per second = %.1f%% of a 60 fps frame budget)\n",
+    std::printf("water tick (GPU)   mean %.3f ms  median %.3f  p95 %.3f   (%zu ticks; at 30 ticks a second: %.1f%% of the GPU's time)\n",
                 tk.mean, tk.median, tk.p95, gpu_tick.size(), tk.mean * 30 / 1000 * 100);
     std::printf("wet map (GPU)      mean %.3f ms\n", wt.mean);
     std::printf("beds, 16 m square  mean %.3f ms\n", bd.mean);
