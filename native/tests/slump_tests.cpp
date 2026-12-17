@@ -1,7 +1,13 @@
 // Ground slumping tests. Usage: dirt_slump_tests <data dir>
 //   1. The C++ reference port computes exactly what the browser computes (tests/data/slump_ref.f32,
 //      recorded from src/terrain.ts by tests/reference/make_slump_reference.ts).
+//   2. The flux version, against the reference: volume kept, settled (no slope left over the start
+//      angle), heaps of the same height, radius and flank angle, no directional bias; and the same
+//      result on 1 and 4 threads.
+#include "core/jobs.hpp"
+#include "slump_metrics.hpp"
 #include "slump_scenes.hpp"
+#include "terrain/slump_flux.hpp"
 #include "terrain/slump_reference.hpp"
 
 #include <bit>
@@ -11,6 +17,7 @@
 #include <format>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -95,12 +102,61 @@ void test_reference_matches_browser() {
     }
     CHECK(r.done());
 }
+template <class Slumper>
+int settle(Slumper& s, terrain::Ground& g, int max_steps = 600) {
+    int steps = 0;
+    while (s.dirty_blocks() > 0 && steps < max_steps) { s.relax(g, 4); ++steps; }
+    return steps;
+}
+
+void print(const char* who, int steps, const scenes::Metrics& m) {
+    std::printf("    %-9s %3d steps  volume %8.4f m3  top %.3f m  radius %.2f m  flank %.1f deg  steepest %.1f deg"
+                "  centre (%+.3f, %+.3f) m  reach +x %.2f -x %.2f +z %.2f -z %.2f  unstable %u\n",
+                who, steps, m.volume, m.top, m.radius, m.flank_deg, m.steepest_deg, m.cx, m.cz, m.reach[0], m.reach[1],
+                m.reach[2], m.reach[3], m.unstable);
+}
+
+void test_flux_against_reference() {
+    core::Jobs four(4);
+    for (const auto& sc : scenes::kScenes) {
+        std::printf("  %s: %s\n", sc.name, sc.what);
+        terrain::Ground ref, one, many;
+        terrain::ReferenceSlump rs(ref);
+        terrain::FluxSlump f1(one), f4(many, {}, &four);
+        scenes::build(sc, ref, [&](uint32_t x, uint32_t z) { rs.mark(x, z); });
+        scenes::build(sc, one, [&](uint32_t x, uint32_t z) { f1.mark(x, z); });
+        scenes::build(sc, many, [&](uint32_t x, uint32_t z) { f4.mark(x, z); });
+        const auto start = scenes::measure(sc, ref);
+        const int sr = settle(rs, ref), s1 = settle(f1, one), s4 = settle(f4, many);
+        const auto mr = scenes::measure(sc, ref), m1 = scenes::measure(sc, one);
+        print("reference", sr, mr);
+        print("flux", s1, m1);
+        CHECK(one.loose == many.loose && one.soil == many.soil && one.disturbed == many.disturbed && one.fresh == many.fresh,
+              "{}: 1 and 4 threads must agree bit for bit", sc.name);
+        CHECK(s1 < 600 && m1.unstable == 0, "{}: the flux version must settle ({} steps, {} unstable)", sc.name, s1, m1.unstable);
+        CHECK(std::abs(m1.volume - start.volume) < 1e-4 * std::max(1.0, std::abs(start.volume)) + 1e-4,
+              "{}: volume {} -> {}", sc.name, start.volume, m1.volume);
+        CHECK(std::abs(m1.top - mr.top) < 0.1 * std::max(0.5, std::abs(mr.top)), "{}: top {} vs {}", sc.name, m1.top, mr.top);
+        CHECK(std::abs(m1.radius - mr.radius) < 0.1 * mr.radius + 0.25, "{}: radius {} vs {}", sc.name, m1.radius, mr.radius);
+        CHECK(std::abs(m1.flank_deg - mr.flank_deg) < 3, "{}: flank {} vs {}", sc.name, m1.flank_deg, mr.flank_deg);
+        CHECK(m1.steepest_deg < 38.5 || std::string_view(sc.name) == "pit", "{}: steepest loose slope {}", sc.name, m1.steepest_deg);
+        const std::string_view name = sc.name;
+        if (name == "dump" || name == "pit" || name == "ridge") {
+            // Symmetric scenes: the heap must stay centred and reach equally far each way.
+            CHECK(std::hypot(m1.cx, m1.cz) < 0.01, "{}: centre moved ({}, {})", sc.name, m1.cx, m1.cz);
+            CHECK(std::abs(m1.reach[0] - m1.reach[1]) <= 0.25 && std::abs(m1.reach[2] - m1.reach[3]) <= 0.25, "{}: uneven reach", sc.name);
+        }
+        if (name == "mud") CHECK(m1.reach[1] > m1.reach[0] + 0.5, "mud must spread further on the wet side");
+        if (name == "slope") CHECK(m1.cx < 0, "the heap must move downhill (-x)");
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
     data_dir = argc > 1 ? argv[1] : "tests/data";
     const std::pair<const char*, void (*)()> tests[] = {
         {"reference port matches browser", test_reference_matches_browser},
+        {"flux version against the reference", test_flux_against_reference},
     };
     for (auto& [name, f] : tests) {
         const int before = failures;
