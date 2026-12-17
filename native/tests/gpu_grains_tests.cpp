@@ -39,6 +39,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -311,7 +312,11 @@ class Watch final : public sim::GrainBackend {
 public:
     explicit Watch(std::unique_ptr<sim::GrainBackend> b) : b_(std::move(b)) {}
     uint32_t max() const override { return b_->max(); }
-    bool busy() const override { return b_->busy(); }
+    bool busy() const override {
+        const bool b = b_->busy();
+        held += b;
+        return b;
+    }
     bool lost() const override { return b_->lost(); }
     void set_shapes(std::span<const float> d) override { b_->set_shapes(d); }
     int64_t step(const sim::StepInput& in) override {
@@ -326,6 +331,7 @@ public:
     }
     sim::GrainBackend& inner() { return *b_; }
     int64_t last = 0, max_lag = 0, refused = 0, taken = 0;
+    mutable int64_t held = 0;  // steps the game held because the solver was busy
 
 private:
     std::unique_ptr<sim::GrainBackend> b_;
@@ -333,11 +339,12 @@ private:
 
 /// The game side (sim::GranularSim) on a solver, closed loop and without waiting: a heap of grains is
 /// spilled and left to settle into the ground. Every grain's volume must end up in the ground or still
-/// be a grain.
+/// be a grain. Paced like the game, one step per 1/60 s frame (without pacing, 600 steps of the game
+/// side take a tenth of a second, and a GPU that is still on its first steps holds them all).
 struct Loop {
     uint32_t spilled = 0, left = 0;
     double error = 0, peak = 0;   // volume not accounted for (m3); the heap's height (m)
-    int64_t max_lag = 0, refused = 0, taken = 0;
+    int64_t max_lag = 0, refused = 0, taken = 0, held = 0;
     bool lost = false;
     double seconds = 0;
 };
@@ -375,6 +382,7 @@ Loop closed_loop(const terrain::Fields& fields, std::function<std::unique_ptr<si
                     ++out.spilled;
         sim.step(1.0 / 60);
         if (watch->lost()) { out.lost = true; break; }
+        std::this_thread::sleep_until(t0 + std::chrono::microseconds(int64_t(s + 1) * 1000000 / 60));
     }
     wait(watch->inner());
     out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -384,13 +392,14 @@ Loop closed_loop(const terrain::Fields& fields, std::function<std::unique_ptr<si
     out.max_lag = watch->max_lag;
     out.refused = watch->refused;
     out.taken = watch->taken;
+    out.held = watch->held;
     return out;
 }
 
 void judge_loop(const char* who, const Loop& l) {
     std::printf("[%s, closed loop] %u grains spilled, %u still grains after 600 steps (%.1f s); heap %.3f m high; "
-                "volume unaccounted for %.2e m3; read-backs %lld, at most %lld steps late; %lld steps refused (busy)\n",
-                who, l.spilled, l.left, l.seconds, l.peak, l.error, (long long)l.taken, (long long)l.max_lag, (long long)l.refused);
+                "volume unaccounted for %.2e m3; read-backs %lld, at most %lld steps late; %lld steps held (solver busy), %lld refused\n",
+                who, l.spilled, l.left, l.seconds, l.peak, l.error, (long long)l.taken, (long long)l.max_lag, (long long)l.held, (long long)l.refused);
     CHECK(!l.lost, "the solver was lost");
     CHECK(l.spilled == 1500, "{}", l.spilled);
     // Float storage of the ground (about 1e-7 relative per cell) is the only loss.
