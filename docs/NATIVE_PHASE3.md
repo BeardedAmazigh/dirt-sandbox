@@ -201,9 +201,18 @@ dirt_water_bench.exe --json water_bench.json
 The browser runs every cell every step, so the cost does not depend on how much water there is.
 That is kept, to preserve behaviour.
 
-On WARP (CI's software GPU) a tick takes about 400 ms, which says nothing about a real card. A
-mid-range discrete GPU should take a few milliseconds or less, given the memory traffic of roughly
-1 GB per tick. Real-hardware numbers are needed before any conclusion.
+On WARP (CI's software GPU) a tick takes about 400 ms, which says nothing about a real card. An
+estimate from memory traffic gives an idea of the range:
+- about 0.9–1 GB moved per tick (two steps of two passes over 4.2 M cells, about 100 bytes per cell
+  per step);
+- a discrete card with 200–400 GB/s should therefore take a few milliseconds per tick;
+- the Ryzen 5 3400G's integrated GPU shares about 40 GB/s with the CPU, which puts a tick at roughly
+  25 ms. At 30 ticks a second that is most of the frame.
+
+The browser on that machine pays the same cost, which fits the 20–24 FPS reported there. If the
+benchmark confirms it, the obvious remedy is to skip tiles that are dry, with no water near them.
+Nothing can change in those cells, so the results stay identical. That is an optimisation proposal for
+after the measurements, not something done here.
 
 ## Next
 
