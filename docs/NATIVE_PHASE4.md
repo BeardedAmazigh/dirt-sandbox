@@ -11,7 +11,7 @@ Each step has its own branch, made from the one before it:
 | 4.1 | `native/phase4-mapgen` | Map generation |
 | 4.2 | `native/phase4-colliders` | Terrain wired to Rapier: collider tiles from the native terrain, through the FFI |
 | 4.3a | `native/phase4-grains` | Soil grains, game side, on `dirt_core`'s CPU solver (coordinator plus slabs on worker threads) |
-| 4.3b | | Soil grains on the GPU (the HLSL port of the browser's WebGPU solver) |
+| 4.3b | `native/phase4-grains-gpu` | Soil grains on the GPU (the HLSL port of the browser's WebGPU solver) |
 | 4.4 | | One simulation loop in the app: fixed steps, terrain edits, slumping, water, grains |
 
 Status levels as in Phase 3: **builds**, **correct** (CI, against the browser), **faster** (only
@@ -259,3 +259,180 @@ These made no difference, and why:
 About 1.0 s for the 640 steps on 4 threads, 1.2–1.3 s serially. At most 1,857 grains, so the solver
 is too small here for threads to pay much. Real-hardware numbers come with 4.4, where the app runs the
 grains every frame.
+
+## 4.3b Soil grains on the GPU
+
+The browser's GPU grain solver (`src/gpu/grainsGpu.ts`, WebGPU) is ported as it is:
+
+- `native/shaders/grains.hlsl` holds its eight compute passes:
+  - `edits`: the game's changes to the grain list;
+  - `clear_counts`, `predict`, `scan`, `scatter`: a counting sort into a spatial hash;
+  - `contacts`: grain on grain, all grains at once (Jacobi);
+  - `boundary`: buckets, truck beds and the ground;
+  - `finish`: new velocities and ages.
+
+  The buffers, layout, constants and order of operations are the same.
+- `native/src/gpu/grains_gpu.{hpp,cpp}` (`gpu::GpuGrains`) is a `sim::GrainBackend`, so the game side
+  from 4.3a (`sim::GranularSim`) drives it exactly as it drives the CPU solver.
+- `native/src/sim/grains_mirror.{hpp,cpp}` (`sim::MirrorGrains`) is the same passes in C++ single
+  precision. It checks the shader's logic on any machine, Linux included, and documents what the GPU does.
+
+| | Browser | Native |
+|---|---|---|
+| Step data, edits, records | written with `queue.writeBuffer` | copied from a per-slot upload buffer |
+| Ground | whole map once, then the changed rectangle's whole rows | whole map once, then only the changed cells |
+| Parameters per substep | one uniform buffer per substep | root constants, set per substep |
+| Read-back | positions and velocities of the first n grains into one of 6 staging buffers, `mapAsync` | the same two copies into each slot's read-back buffer, collected once its fence has passed |
+| Queued steps | at most 4 (`MAX_BEHIND`); then the game's next step carries the time | the same |
+| Skipped read-backs | when no staging buffer is free | never: a slot is reused only once its step is collected |
+
+The CPU never waits for the GPU. Each step records and submits its own command list on the device's
+queue, as the browser submits its own command buffer. Step 4.4 decides whether the frame's list carries
+it instead.
+
+**Memory** (32,768 grains, as the browser):
+- state: 2 MB;
+- hash and sort: 0.9 MB;
+- ground heights: 16.8 MB (the browser holds the same, plus a CPU copy, which the native side does not need);
+- read-backs: 6 × 1 MB;
+- upload buffers: grown as needed.
+
+### Why the check cannot be bit for bit
+
+A grain's rank in its hash cell comes from an atomic counter. That rank sets the order in which its
+contacts are summed, so the last bit of the result can change from run to run, on any GPU. Grains are
+chaotic, so such a difference grows.
+
+The browser shows this itself. Its reference was run twice on the same software GPU:
+- the runs differ in the last bit from step 1 or 2;
+- they differ by 0.1 mm by step 12, and by centimetres by step 32;
+- after a few hundred steps, some grains have taken different paths and are metres apart.
+
+Averages such as the heap's mean height still agree within millimetres.
+
+### Reference
+
+1. `make_grains_reference.ts` (4.3a) also writes, when asked, everything the solver receives in its
+   scene (`tests/data/grains_stream.f32`, 3.9 MB): the shapes, every step's data and edits, and the
+   ground cells that changed.
+2. `run_grains_gpu_reference.mjs` feeds that stream to the browser's own `GpuGrains`, unchanged, in
+   headless Chromium (WebGPU on its software adapter). It does so twice and writes
+   `tests/data/grains_gpu_ref.f32`:
+   - per step: 12 physical measures from both runs;
+   - at 32 steps: every grain's position and velocity from run A;
+   - the largest difference between the two runs at those steps.
+
+The solvers are driven open loop: each gets the same steps, whatever it returns. The native ground
+is built by the native map generation (4.1) and checked to be the browser's to the bit.
+
+### Checks (`tests/gpu_grains_tests.cpp`)
+
+`grains_mirror` runs on every platform; `gpu_grains` runs the HLSL on WARP in CI. Each solver gets:
+
+1. **Every step:** the right grain count, every value finite, every speed within the solver's cap.
+2. **Steps 1–4:** every grain within max(10 µm, 20 × the browser's own run-to-run difference).
+3. **One step from the browser's own state**, at ten points across the run (steps 16, 32, 64, 128,
+   256, 320, 384, 448, 512, 576):
+   - a fresh solver gets the ground and shapes as they were, and the browser's grains;
+   - it takes the next step, and every grain must be within 10 µm of the browser's next state.
+
+   No chaos builds up in one step, so this checks closely every kind of contact the scene has at
+   that moment: buckets digging and carrying, the blade, the flipped bucket on the ground, the
+   tipping bed, the heap.
+4. **The whole run:** for each of the 12 measures (mean position, rms and top speed, age, lowest
+   and highest grain, mean height above the ground, grains more than 1 cm into the ground, mean
+   vertical speed, fast grains), the mean distance from the browser's run A over the 640 steps must
+   be at most 3 × the browser's own A-to-B distance, plus a small floor.
+5. **Mirror only:** a second run must be identical.
+
+### Results
+
+**C++ mirror vs the browser's WebGPU solver** (Linux, local):
+
+- **step 1:** 150 grains, every one identical to the bit (except where the browser's two runs
+  themselves differed);
+- **steps 1–4:** within 1 µm;
+- **one step from the browser's state:** identical to the bit at 7 of the 10 points; at most 0.48 µm
+  at the other 3;
+- **the whole run:** every measure within the browser's own spread, for example:
+
+| Measure | Mirror vs browser | Browser vs itself |
+|---|---|---|
+| Mean height | 11.7 mm | 16.8 mm |
+| rms speed | 0.040 m/s | 0.039 m/s |
+| Grains in the ground | 1.7 | 0.5 |
+
+- **bias:** none. On average the mirror has 0.5 fewer grains in the ground than the browser, not more.
+- **contact order alone:** with its ranks reversed (contacts summed in another order), the mirror
+  moves away from the browser by the same amounts.
+- **repeatability:** a second run is identical.
+
+**`shaders/grains.hlsl` on Direct3D 12** (WARP, Windows CI run 50054611278):
+
+- **steps 1–4:** the same as the browser's own run-to-run difference (0.06–0.24 µm);
+- **one step from the browser's state: identical to the bit at all 10 points.** The HLSL on
+  Microsoft's software GPU and the browser's WGSL on Chromium's software GPU compute the same floats.
+- **the whole run:** every measure within bounds:
+
+| Measure | WARP vs browser | Browser vs itself |
+|---|---|---|
+| Mean height | 25.1 mm | 16.8 mm |
+| rms speed | 0.029 m/s | 0.039 m/s |
+| Grains in the ground | 0.53 | 0.52 |
+
+- **time:** 640 steps in 8.4 s on WARP, waiting for each step's read-back. That says nothing about a
+  real GPU.
+
+The C++ mirror gives the same results on Windows (MSVC) as on Linux (GCC).
+
+### Closed loop
+
+The tests above drive the solver open loop and wait for every step. The game does neither:
+
+- `sim::GranularSim` steps without waiting;
+- read-backs arrive late and it replays its edits since the step they show;
+- when four steps are queued, the solver refuses the next and the following step carries the time.
+
+A second test runs exactly that, paced like the game at one step per 1/60 s frame. On a meadow,
+1,500 grains are spilled over half a second and left to settle for ten seconds. Every grain's volume
+must then be accounted for, either in the ground or as a grain still moving, and the heap must look
+like the mirror's.
+
+| Closed loop (CI run 50059209458) | C++ mirror | Direct3D 12 on WARP |
+|---|---|---|
+| Grains left after 10 s | 0 | 0 |
+| Volume unaccounted for | 1.2e-9 m³ | 1.1e-8 m³ (of 6.1 m³) |
+| Heap height | 0.90 m | 0.84 m |
+| Read-backs | 599, on time | 577, at most 2 steps late |
+| Steps held (four queued) | 0 | 3 |
+
+This test caught a trap in its own first version. Unpaced, 600 game steps take a tenth of a second.
+WARP was still on its first four steps, so the game side, rightly, held every step after them. The
+real game cannot run that fast, so the test now runs at the game's pace.
+
+### Speed
+
+Nothing can be concluded yet:
+
+- WARP takes 7–8 s for the 640 steps of the scene, waiting for each read-back;
+- the browser's software GPU takes 14 s.
+
+Both are software. The solver's work is the browser's, per step:
+
+- clearing and scanning 65,536 hash cells, twice;
+- 12 passes over the grains: predict, scatter, 4 × (contacts, boundary), finish;
+- a read-back of 32 bytes per grain.
+
+Real numbers come with 4.4, when the app runs the grains every frame on your hardware.
+
+### Not done here
+
+- **Where the step is recorded.** Each step submits its own command list. 4.4 decides whether the
+  frame's list carries it, next to the water and slumping.
+- **The ground on the GPU is held twice.** The grains keep their own height buffer (16.8 MB), as in
+  the browser. Slumping and water already hold rock, soil and loose on the GPU (3.2), so the grains
+  could read heights from those instead. That is a 4.4 decision, since it changes when the grains see
+  a dig: at once rather than with the next step's upload.
+- **The per-step read-back of every grain stays.** The audit's proposal to move grain logic (bucket
+  membership, settling, baking) to the GPU would remove it. It is new code with only statistical
+  equivalence, so it waits for the performance phase and your measurements.
