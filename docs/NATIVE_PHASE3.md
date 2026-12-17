@@ -1,7 +1,7 @@
 # Native engine, Phase 3: simulation on the native stack
 
-Branches `native/phase3-slumping` (3.1, from `native/phase2-foundation`) and `native/phase3-water`
-(3.2, from 3.1). The browser game on `main` is
+Branches `native/phase3-slumping` (3.1, from `native/phase2-foundation`), `native/phase3-water`
+(3.2, from 3.1) and `native/phase3-terrain-memory` (3.3, from 3.2). The browser game on `main` is
 unchanged and stays the reference implementation.
 
 Status levels used below, kept apart on purpose:
@@ -214,6 +214,95 @@ benchmark confirms it, the obvious remedy is to skip tiles that are dry, with no
 Nothing can change in those cells, so the results stay identical. That is an optimisation proposal for
 after the measurements, not something done here.
 
+## 3.3 Terrain memory
+
+The terrain object (`src/terrain.ts`) is now ported to C++ as `terrain::TerrainT<Store>`
+(`native/src/terrain/terrain.hpp`). It is a line-for-line port of every function the game calls:
+take, cut, deposit, depositAt, loosen, bladeCut, press, trample, relax, the height/rock/water queries,
+topsoil, total material, and the version and dirty-rectangle book-keeping. The storage is a template
+parameter, so the same code runs on two layouts:
+
+- `PlainStore`: the browser's arrays, 29 bytes a vertex;
+- `CompactStore`: the reduced layout below.
+
+### Regression tests first
+
+The tests were written and passing on the plain layout before the compact one existed.
+`tests/reference/make_terrain_reference.ts` builds the browser's real `Terrain` (real map generation,
+real Rapier world) in node and picks six 128 × 128 windows of the real map: road, yard, field, beach,
+river bank and bare rock. In each window it runs a script of about 300 calls:
+
+- probes at 81 points (heightAt, rockAt, waterAt, topsoil, height, groundVersion, takeGpuRect);
+- bucket cuts and takes, deposits and exact drops, a ripper line, 24 dozer blade steps (forwards and
+  backing);
+- track presses, trampling, steps and presses across a road or yard edge on both sides of the
+  hard-ground cut-off (pavedK 120 and 121);
+- relaxation throughout, with the beach half under water.
+
+It records every return value and all 11 fields before and after. `tests/terrain_tests.cpp` replays
+the same script in both layouts and requires every value to be bit-identical (doubles compared as
+bits).
+
+Result (Linux, local): 6 windows × 2343–2372 results, **0 differ** in either layout; all fields
+identical before and after.
+
+The test was itself checked by breaking the port on purpose. Each of these deliberate changes made
+it fail:
+
+- one constant in depositAt;
+- a heap factor changed by 1e-7;
+- the blade sequence counter;
+- the paved threshold moved to 119, 121 or 255.
+
+The first version of the script missed the 121 change. The road-edge steps were added for that.
+
+### What the fields are used for (from the browser code)
+
+- `rock`, `bed`, `water`, `paved`, `pavedK` and `sand` are written only by map generation; play never
+  changes them.
+- `water` here is the map's static water level, not the water simulation (relax takes "submerged" from
+  the simulation through a callback).
+- `fresh` is only ever set to 1 and never decays: a flag.
+- `bed` is read only by topsoil, used only to place scenery at load.
+
+### The compact layout
+
+| Field | Browser | Compact |
+|---|---|---|
+| rock, bed, soil, loose | f32 | f32 (dense) |
+| disturbed, pressed | u8 | u8 (dense) |
+| fresh | f32 | 1 byte flag (dense) |
+| water | f32 | f32 in sparse 32 × 32 tiles |
+| paved, pavedK, sand | u8 | u8 in sparse 32 × 32 tiles |
+
+Sparse tiles exist only where a layer is not at its default: on the real map, water 364, paved 275,
+pavedK 275 and sand 436 of 4,225 tiles.
+
+`rock` and `bed` stay f32. The audit hoped to derive rock from bed, but on the real map
+rock ≠ fround(bed − deep) at 148,790 vertices. Bed also crosses zero, so a few bits of offset cannot
+rebuild it. Every saving kept is lossless.
+
+Measured on the real map (2049² = 4,198,401 vertices):
+
+| | Size |
+|---|---|
+| browser layout | 116.1 MB (29 B/vertex) |
+| compact | 78.5 MB: 76.1 MB dense (19 B/vertex) + 2.45 MB sparse |
+| saving | 37.6 MB (32%) |
+
+That is less than the audit's estimate of 14 bytes a vertex, which assumed rock could be derived.
+The browser also keeps 33.6 MB of shading caches next to the terrain. Those belong to the renderer,
+not the simulation, so they are not counted and not ported here.
+
+### Not done here
+
+- The slumping code (3.1) still uses its own `Ground` struct. Joining it to `TerrainT` belongs with
+  the Phase 4 integration, so 3.1's validated code is not touched now.
+- The native app does not yet run gameplay on the terrain; that is Phase 4.
+
 ## Next
 
-- 3.3: terrain memory reduction, only after regression tests cover all terrain functions.
+
+- Real-hardware results from `dirt_slump_bench` and `dirt_water_bench` (in the native-preview zip) to
+  settle the "faster" questions of 3.1 and 3.2.
+- Phase 4: run gameplay on the native terrain, slumping and water, and render them.

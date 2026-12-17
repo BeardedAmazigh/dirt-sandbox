@@ -16,3 +16,8 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_water_reference.ts" --format iife --platform browser -o "$out/water.js" >/dev/null
 node "$here/run_water_reference.mjs" "$out/water.js" "$here/../data"
 rm -rf "$out"
+# The terrain reference builds the browser's real map and Terrain in node (about 5 s).
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_terrain_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"
