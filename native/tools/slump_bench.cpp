@@ -60,6 +60,7 @@ template <class Slumper>
 Result run_cpu(const char* who, const Build& build, int repeat, auto make) {
     Result r{who};
     r.ms = 1e300;
+    std::printf("  running %s\n", who);
     for (int k = 0; k < repeat; ++k) {
         terrain::Ground g;
         Slumper s = make(g);
@@ -85,6 +86,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-gpu") use_gpu = false;
         else if (a == "--repeat" && i + 1 < argc) repeat = std::max(1, std::atoi(argv[++i]));
     }
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash must not swallow what was printed before it
     const uint32_t threads = std::max(1u, std::thread::hardware_concurrency());
     core::Jobs jobs(threads);
     std::optional<gpu::Device> dev;
@@ -111,6 +113,7 @@ int main(int argc, char** argv) {
     cases.push_back({"wide", "256 dump columns at once, 30 m apart over the whole map", build_wide});
     for (const auto& sc : cases) {
         const Build& build = sc.build;
+        std::printf("%s ...\n", sc.name);
         std::vector<Result> rows;
         rows.push_back(run_cpu<terrain::ReferenceSlump>("reference (browser)", build, repeat,
                                                         [](terrain::Ground& g) { return terrain::ReferenceSlump(g); }));
@@ -122,6 +125,7 @@ int main(int argc, char** argv) {
             // Same steps as the CPU flux version (they agree to a step or so), recorded in one list,
             // timed from submit to finish: what a frame would pay, without any readback.
             Result r{"flux, GPU"};
+            std::printf("  running flux, GPU\n");
             r.steps = rows[1].steps;
             r.ms = 1e300;
             const uint32_t bs = 2048 / terrain::kBlock;
@@ -141,7 +145,7 @@ int main(int argc, char** argv) {
             }
             if (r.ms < 1e300) rows.push_back(r);
         }
-        std::printf("%s: %s\n", sc.name, sc.what);
+        std::printf("%s: %s\n", sc.name, sc.what);  // results
         json += std::format("{}\n    {{\"name\": \"{}\", \"results\": [", first_scene ? "" : ",", sc.name);
         first_scene = false;
         for (size_t i = 0; i < rows.size(); ++i) {
