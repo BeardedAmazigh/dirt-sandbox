@@ -105,7 +105,7 @@ int main(int argc, char** argv) {
     }
     std::printf("CPU threads: %u   GPU: %s\n", threads, adapter.c_str());
     std::string json = std::format("{{\n  \"threads\": {},\n  \"gpu\": \"{}\",\n  \"scenes\": [", threads, adapter);
-    bool first_scene = true;
+    bool first_scene = true, gpu_failed = false;
     struct Case { const char* name; const char* what; Build build; };
     std::vector<Case> cases;
     for (const auto& sc : scenes::kScenes)
@@ -135,15 +135,23 @@ int main(int argc, char** argv) {
                 build(g, [&](uint32_t x, uint32_t z) {
                     blocks[std::min(bs - 1, z / terrain::kBlock) * bs + std::min(bs - 1, x / terrain::kBlock)] = 1;
                 });
-                if (!gs->upload(*dev, *ring, g, blocks)) break;
+                // A failure is reported with the device's state, and ends GPU timing for the rest of the run.
+                auto fail = [&](const char* step, const gpu::Error& e) {
+                    std::printf("  flux, GPU FAILED at %s: %s (device removed reason 0x%08lx)\n", step,
+                                gpu::describe(e).c_str(), static_cast<unsigned long>(dev->removed_reason()));
+                    gpu_failed = true;
+                };
+                if (auto u = gs->upload(*dev, *ring, g, blocks); !u) { fail("upload", u.error()); break; }
                 auto cl = ring->begin(*dev);
-                if (!cl) break;
+                if (!cl) { fail("begin", cl.error()); break; }
                 gs->record(*cl, uint32_t(r.steps * kIters));
                 const auto t0 = Clock::now();
-                if (!ring->end(*dev) || !dev->wait_idle()) break;
+                if (auto e = ring->end(*dev); !e) { fail("submit", e.error()); break; }
+                if (auto w = dev->wait_idle(); !w) { fail("wait", w.error()); break; }
                 r.ms = std::min(r.ms, std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
             }
             if (r.ms < 1e300) rows.push_back(r);
+            if (gpu_failed) gs.reset();
         }
         std::printf("%s: %s\n", sc.name, sc.what);  // results
         json += std::format("{}\n    {{\"name\": \"{}\", \"results\": [", first_scene ? "" : ",", sc.name);
@@ -161,5 +169,6 @@ int main(int argc, char** argv) {
     if (!json_path.empty()) {
         std::ofstream(json_path, std::ios::binary) << json;
     }
-    return 0;
+    std::printf("finished%s\n", gpu_failed ? " (GPU rows missing: see FAILED above)" : "");
+    return gpu_failed ? 1 : 0;
 }
