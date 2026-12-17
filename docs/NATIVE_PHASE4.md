@@ -123,6 +123,8 @@ Result (Linux, local):
 - 16 pose records of 26 bodies: **every value identical to the bit**;
 - the hull rests on the ground and the tyre falls through it, as in the game.
 
+Windows CI (MSVC, run 50034869568): the same, all 13 tests pass.
+
 The test was checked by breaking things on purpose. These were caught:
 
 - a rebuild cadence of 0.05 s instead of 0.1 s;
