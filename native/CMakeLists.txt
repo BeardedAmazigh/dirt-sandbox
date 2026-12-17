@@ -7,6 +7,9 @@
 #   dirt_native      the application: SDL3 window and input, Direct3D 12, HLSL, Dear ImGui (Windows)
 #   dirt_gpu_tests   Direct3D 12 compute tests, run on WARP in CI (Windows)
 cmake_minimum_required(VERSION 3.25)
+# Windows: the C/C++ runtime linked in (/MT), so dirt_native.exe runs without the Visual C++
+# redistributable. The Rust library is built to match (+crt-static below).
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 project(dirt_native VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
@@ -25,6 +28,9 @@ FetchContent_Declare(Corrosion GIT_REPOSITORY https://github.com/corrosion-rs/co
 FetchContent_MakeAvailable(Corrosion)
 corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../engine/Cargo.toml
                        CRATES dirt_ffi PROFILE native CRATE_TYPES staticlib)
+if(MSVC)
+  corrosion_add_target_rustflags(dirt_ffi "-Ctarget-feature=+crt-static")
+endif()
 
 add_library(dirt_engine STATIC src/ffi/dirt.cpp)
 target_include_directories(dirt_engine PUBLIC src ${CMAKE_CURRENT_SOURCE_DIR}/../engine/dirt_ffi/include)

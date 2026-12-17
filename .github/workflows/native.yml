@@ -9,6 +9,9 @@ on:
     paths: ['native/**', 'engine/**', '.github/workflows/native.yml']
   workflow_dispatch:
 
+permissions:
+  contents: write  # the preview release (Windows job, last step)
+
 concurrency:
   group: native-${{ github.ref }}
   cancel-in-progress: true
@@ -44,6 +47,35 @@ jobs:
             native/build/smoke_report.json
             native/build/smoke_report.bmp
           if-no-files-found: warn
+      - name: Preview release (direct download of dirt_native.exe)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/native/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p preview
+          cp native/build/Release/dirt_native.exe preview/
+          cp native/build/smoke_report.json preview/ci_smoke_report.json
+          cat > preview/README.txt <<'TXT'
+          Dirt Sandbox native engine - Phase 2 foundation preview (diagnostics only, not the game yet)
+
+          Double-click dirt_native.exe. Needs Windows 10/11 64-bit and a Direct3D 12 GPU.
+          Keys: F1 overlay, R drop again, V vsync on/off, Esc quit.
+
+          Performance report (open a terminal in this folder):
+            dirt_native.exe --smoke 600 --report report.json
+          then send report.json. Other options: --no-vsync  --warp (software GPU)  --size W H
+          TXT
+          (cd preview && 7z a -tzip ../dirt-native-windows.zip . > /dev/null)
+          tag=native-preview
+          notes="Native engine preview from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}: diagnostics only (docs/NATIVE_PHASE2.md). Download dirt-native-windows.zip, unzip, run dirt_native.exe."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dirt-native-windows.zip --clobber
+            gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"
+          else
+            gh release create "$tag" dirt-native-windows.zip --prerelease --target "$GITHUB_SHA" \
+              --title "Native engine preview (Windows)" --notes "$notes"
+          fi
 
   linux:
     # The portable part (the C ABI, browser parity, the diagnostic world) on a second compiler.
