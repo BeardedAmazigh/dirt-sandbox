@@ -534,7 +534,29 @@ The demo scene runs with the grains on the GPU solver and the water on the GPU, 
 - most grains settle;
 - neither the device nor the grain solver is lost.
 
-WINDOWS_RESULTS
+Results (Windows CI, run 50537522965, WARP):
+
+| Check | Result |
+|---|---|
+| GPU ground vs terrain | **0 of 3 layers differ**, after 324 rectangle uploads (1.58 MB in all) |
+| Water along the trench (ground, depth) | 0 m: −0.69, dry; 2 m: −0.91, dry; **4 m: −1.42, 0.13 m; 6 m: −1.76, 0.45 m** (dry land before the dig); 8–12 m: the river, 0.99–1.17 m |
+| Water | 450 ticks over 900 frames (30 Hz), 224 bands read back |
+| Grains (GPU solver) | 400 poured, 0 left; volume unaccounted for 1.65e-4 m³ (the terrain's own drift, as on the CPU) |
+| Lost device or solver | none |
+
+The video memory is 321 MB: the ground mirror 50 MB, the water's fine grids the rest.
+
+All 20 tests pass on Windows, all 11 on Linux. Under MSVC, as on Linux, the starting water is
+bit-exact (all nine arrays) and the world reference shows no difference.
+
+The app smoke run (300 frames on WARP) wrote:
+- 300 steps, 150 water ticks, 74 bands;
+- 299 ground uploads, 1,067 collider tiles rebuilt;
+- 400 grains poured on the GPU solver, 30 still in play;
+- water 0.24 m deep in the trench at the end;
+- a frame of 349,277 water pixels, 571,728 ground pixels and 595 grain pixels.
+
+The `--diag` smoke run (the Phase 2 scene) passes as before.
 
 ### The app
 
