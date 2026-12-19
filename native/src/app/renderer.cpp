@@ -11,7 +11,7 @@ namespace {
 using terrain::colour::hex;
 constexpr uint32_t kFrames = gpu::FrameRing::kFrames;
 constexpr int kChunks = Renderer::Terrain::N / render::kChunkCells;  // 32 a side
-constexpr uint32_t kConstBytes = 512;                                 // FrameConstants, padded for a CBV
+constexpr uint32_t kConstBytes = 256;                                 // FrameConstants: one CBV block
 constexpr uint32_t kListBytes = kChunks * kChunks * 4;
 constexpr uint32_t kSlotBytes = kConstBytes + kListBytes;             // a multiple of 256
 static_assert(kSlotBytes % 256 == 0);
@@ -36,7 +36,7 @@ struct FrameConstants {
     uint32_t chunks, n_grains;
     float pad[2];
 };
-static_assert(sizeof(FrameConstants) == 272 && sizeof(FrameConstants) <= kConstBytes);
+static_assert(sizeof(FrameConstants) == 256 && sizeof(FrameConstants) <= kConstBytes);
 F3 f3(const render::Vec3& v) { return {float(v.x), float(v.y), float(v.z)}; }
 F3 f3(const terrain::Rgb& c) { return {float(c.r), float(c.g), float(c.b)}; }
 
