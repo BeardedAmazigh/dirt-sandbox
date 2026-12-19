@@ -12,7 +12,7 @@ Each step has its own branch, made from the one before it:
 | 4.2 | `native/phase4-colliders` | Terrain wired to Rapier: collider tiles from the native terrain, through the FFI |
 | 4.3a | `native/phase4-grains` | Soil grains, game side, on `dirt_core`'s CPU solver (coordinator plus slabs on worker threads) |
 | 4.3b | `native/phase4-grains-gpu` | Soil grains on the GPU (the HLSL port of the browser's WebGPU solver) |
-| 4.4 | | One simulation loop in the app: fixed steps, terrain edits, slumping, water, grains |
+| 4.4 | `native/phase4-loop` | One simulation loop in the app: fixed steps, terrain edits, slumping, water, grains |
 
 Status levels as in Phase 3: **builds**, **correct** (CI, against the browser), **faster** (only
 real-hardware benchmarks can say).
@@ -436,3 +436,130 @@ Real numbers come with 4.4, when the app runs the grains every frame on your har
 - **The per-step read-back of every grain stays.** The audit's proposal to move grain logic (bucket
   membership, settling, baking) to the GPU would remove it. It is new code with only statistical
   equivalence, so it waits for the performance phase and your measurements.
+
+## 4.4 One simulation loop
+
+`sim::World` (`src/sim/world.{hpp,cpp}`) owns the game's simulation and steps it in the browser's
+order (`src/main.ts`, `physicsStep` and `frame`). Each fixed step is 1/60 s, at most two a frame,
+taken from the frame's dt (clamped to 0.1 s, with the browser's accumulator):
+
+| # | Browser | Native |
+|---|---|---|
+| 1 | machines step | `World::before_step` (scripted actors until the machines come in Phase 6) |
+| 2 | `grains.step(PHYSICS_DT)` | `GranularSim::step`, on the CPU solver or the GPU's (4.3a, 4.3b) |
+| 3 | `world.step(...)` | `dirt::Physics::step` (Rapier through the FFI) |
+| 4 | `terrain.relax(4)` | `TerrainT::relax(4)`, the browser's own slumping |
+| per frame | `terrain.update(dt)`: `onSurfaceChanged(rect ± 3)`, colliders at most every 0.1 s | `World::frame` returns the rectangle; `TerrainColliders::update` |
+| per frame | `water.update(dt)` (GPU: 30 Hz ticks, at most two) | `gpu::WorldGpu::record` |
+
+The ground reads "under water" (loose soil slumps as mud) from the water's coarse depths, as
+`main.ts` sets it: `depthAt(x, z) > 0.08`. The depths start as the starting water's. They are then
+replaced band by band as the GPU water reads them back, as in the browser's GPU mode.
+
+Not stepped here: boulders, trees, props, the sleeper, machines. They are game objects, not part of
+the simulation migration, and come with the machines (Phase 6).
+
+### The starting water (`src/water/water_init.cpp`)
+
+The GPU water needs the browser's starting state: the river's channel full at its design level, its
+current and per-cell roughness, shore hollows filled, the lake with its springs. This is a port of the
+`WaterSim` constructor on the 0.5 m grid, bit-exact. `tests/water_init_tests.cpp` compares all nine
+arrays by hash with the browser's own `WaterSim` built on the real map in node
+(`make_water_init_reference.ts`), and every wet cell value by value. On Linux all nine arrays match,
+across 47,550 wet cells and 13,870 m³ of water.
+
+### The GPU half (`src/gpu/world_gpu.{hpp,cpp}`)
+
+- **Ground mirror.** Rock, soil and loose per vertex, 3 × 16.8 MB in video memory. It is uploaded
+  whole once, then each frame only the rectangle `World::frame` hands out. The GPU water's beds read
+  it in place, as they read the slumping's buffers in Phase 3. The upload ring has one staging buffer
+  per frame in flight, grown on demand.
+- **Water.** `gpu::GpuWater` (3.2), started from the starting water. Ticks run at 30 Hz from the
+  frame's dt, at most two a frame (`WaterSim.updateGpu`). Its band of read-back depths goes into the
+  world (`World::set_depth`).
+- The grains stay on their own path (4.3b): each step submits its own list and keeps its own height
+  copy, which is refreshed from the terrain's edit rectangle at the step. Sharing the mirror would
+  make the grains see a dig a frame later or earlier than the browser's grains do. So the two copies
+  stay until a measurement says the 16.8 MB matters.
+
+### Reference test (`tests/sim_world_tests.cpp`, `make_world_reference.ts`)
+
+The browser's own `Terrain`, Rapier world, `GranularSim` (on the synchronous soil threads, now shared
+with the grains reference in `tests/reference/sync_grains.ts`) and starting water run on the real
+map, in `main.ts`'s order, through 440 frames of uneven length (1/144 s to 0.12 s), 600 steps in all.
+
+The scene is on a river bank found on the map:
+- a trench dug from dry land into the river, with its spoil heaped beside it, slumping as mud where
+  it is under water;
+- 400 grains poured onto the spoil, which land, settle and bake into the ground;
+- 16 bodies dropped along the trench and later into it.
+
+Every call the scene makes is recorded with its result, and the native test replays the same calls.
+What must match, bit for bit:
+- after every step: every body pose (7,680), the grain count and a hash of every position, and a hash
+  of the soil and loose layers over a 40 × 40 m window;
+- after every frame: the number of steps and the changed-surface rectangle (214 of them);
+- at the end: the total material, every grain and every window value.
+
+**Result (Linux): no difference anywhere.** 600 steps take 0.18 s here, on the CPU solver with
+4 slabs.
+
+Fault injection (each changes one thing in `world.cpp`):
+
+| Fault | Caught |
+|---|---|
+| `relax(3)` instead of `relax(4)` | step 33 (ground), then the surface rectangle, then the grains |
+| "under water" ignored (no mud) | step 128 (ground) |
+| no two-step cap on the accumulator | step 12 |
+| surface rectangle widened by 2 instead of 3 | frame 0 |
+| three steps a frame instead of two | step 7 |
+| dt not clamped to 0.1 s | **not caught**: with the two-step cap, the clamp only changes the collider timer by 0.02 s here, which never changes a rebuild in this scene |
+
+The same test also runs `sim::RiverbankDemo` (the app's scripted scene, the reference scene driven
+procedurally) on the CPU solver for 900 frames:
+- the trench floor ends 0.45 m below the river's surface, so water has to run in;
+- the grains' volume is all accounted for. The terrain's f32 layers drift by 1.65e-4 m³ over this
+  scene on their own: the same figure without grains. The browser's arrays are f32 too, and the
+  reference shows the native terrain rounds as it does.
+
+### GPU test (`tests/gpu_world_tests.cpp`, WARP)
+
+The demo scene runs with the grains on the GPU solver and the water on the GPU, paced at 60 Hz for
+900 frames. Checks:
+- the GPU's ground equals the terrain's, all three layers, byte for byte;
+- water stands in the part of the trench that was dry land;
+- the river keeps its depth;
+- bands come back;
+- the grains' volume is accounted for, to the terrain's f32 drift;
+- most grains settle;
+- neither the device nor the grain solver is lost.
+
+WINDOWS_RESULTS
+
+### The app
+
+`dirt_native` now runs the world by default. The view is a top-down compute pass drawn straight from
+the simulation's GPU buffers (`shaders/world_view.hlsl`): the ground mirror shaded with 0.5 m
+contours, the water's depths over it, and the grains. The overlay shows each part's time per step,
+water ticks, bands, uploads and video memory. Options:
+- `--cpu-grains` puts the grains on the CPU solver;
+- `--diag` runs the Phase 2 scene, with its own smoke test.
+
+The smoke run checks:
+- the steps, water ticks and bands, ground uploads and collider rebuilds;
+- that the frame shows ground, water and grains.
+
+This view is a diagnostic, not the game's renderer (Phase 6), and the scripted scene stands in for the
+machines. No gameplay was added.
+
+### Open points
+
+- **Slumping alternatives in the loop.** The loop uses the browser's own `relax(4)`, which is
+  requirement 2 and the bit-exact path. The flux and GPU versions (3.1) work on their own `Ground`
+  arrays. Running them in the loop means having the terrain share those arrays, or copying a window
+  each step. Both alternatives stay benchmarked (`slump_bench`) and can be wired in when you choose
+  one from your hardware numbers.
+- **The grain step on the frame's list**, and **one ground copy for grains and water**: kept apart, as
+  above.
+- **Speed.** Real numbers now come from the app itself on your machine (overlay, or `--smoke N
+  --report file.json`, which records the per-step times). WARP and the CI runners only say it works.

@@ -71,7 +71,7 @@ private:
     gpu::Pipeline view_, view_grains_;
     gpu::Resource view_grains_buf_;  // upload: the grains' positions, a region per frame in flight
     float* view_grains_map_ = nullptr;
-    uint32_t view_grains_ = 0;       // drawn this frame
+    uint32_t view_count_ = 0;        // grains drawn this frame
     double sim_ms_ = 0;              // smoothed
     std::string versions_;
 

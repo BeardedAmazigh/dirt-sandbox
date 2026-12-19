@@ -432,9 +432,9 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     }
     // The grains as the game side has them now, into this frame's region (x, y, z, 0).
     const auto& x = sim_->grains().positions();
-    view_grains_ = std::min(sim_->grains().count(), kMaxViewGrains);
+    view_count_ = std::min(sim_->grains().count(), kMaxViewGrains);
     float* g = view_grains_map_ + size_t(slot) * kMaxViewGrains * 4;
-    for (uint32_t i = 0; i < view_grains_; ++i) {
+    for (uint32_t i = 0; i < view_count_; ++i) {
         g[i * 4] = x[size_t(i) * 3];
         g[i * 4 + 1] = x[size_t(i) * 3 + 1];
         g[i * 4 + 2] = x[size_t(i) * 3 + 2];
@@ -442,7 +442,7 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     }
     const uint32_t w = swap_->width(), h = swap_->height();
     using T = sim::World::Terrain;
-    const ViewConstants c{w, h, uint32_t(T::V), view_grains_, world_metres_per_px(w, h), float(demo_.x),
+    const ViewConstants c{w, h, uint32_t(T::V), view_count_, world_metres_per_px(w, h), float(demo_.x),
                           float(demo_.z + demo_.dir * 5), float(T::CELL), float(T::HALF), float(sim::grain::R), {0, 0}};
     gpu::Marker m(cl, L"World view");
     timer_->begin(cl, slot, "world view");
@@ -464,9 +464,9 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     uavb.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     uavb.UAV.pResource = scene_.get();
     cl->ResourceBarrier(1, &uavb);
-    if (view_grains_) {
+    if (view_count_) {
         cl->SetPipelineState(view_grains_.pso.Get());  // same root signature: bindings stay
-        cl->Dispatch((view_grains_ + 63) / 64, 1, 1);
+        cl->Dispatch((view_count_ + 63) / 64, 1, 1);
     }
     for (int k = 0; k < 4; ++k) reads[k]->transition(cl, was[k]);
     timer_->end(cl, slot);
@@ -562,7 +562,7 @@ void App::smoke_checks() {
     expect(wgpu_->stats().uploads > 0, "the ground mirror was never updated");
     expect(s.tiles_rebuilt > 1024, std::format("{} collider tiles rebuilt", s.tiles_rebuilt));
     expect(capture_.water_pixels > 1000, std::format("{} water pixels in the frame", capture_.water_pixels));
-    expect(view_grains_ == 0 || capture_.grain_pixels > 20, std::format("{} grain pixels for {} grains", capture_.grain_pixels, view_grains_));
+    expect(view_count_ == 0 || capture_.grain_pixels > 20, std::format("{} grain pixels for {} grains", capture_.grain_pixels, view_count_));
 }
 
 gpu::Result<> App::capture_check() {
@@ -646,9 +646,9 @@ void App::write_report(int exit_code) {
     if (world_) {
         const auto& s = world_->stats();
         scene = std::format(
-            R"("scene": "phase 2 diagnostics",
+            R"J("scene": "phase 2 diagnostics",
   "rapier": {{"bodies": {}, "colliders": {}, "awake": {}, "rays": {}, "rays_hit": {}, "last_step_ms": {:.4f}}},
-  "grains": {{"count": {}, "heap_top_m": {:.3f}, "ground_misses": {}, "last_step_ms": {:.4f}}},)",
+  "grains": {{"count": {}, "heap_top_m": {:.3f}, "ground_misses": {}, "last_step_ms": {:.4f}}},)J",
             s.rapier.bodies, s.rapier.colliders, s.rapier.awake, s.rays, s.rays_hit, s.rapier_ms, world_->grain_count(),
             s.heap_top, s.ground_misses, s.grains_ms);
     } else if (sim_) {
@@ -656,12 +656,12 @@ void App::write_report(int exit_code) {
         const auto& g = wgpu_->stats();
         auto rc = sim_->physics().counts();
         scene = std::format(
-            R"("scene": "phase 4 world (scripted river-bank trench)",
+            R"J("scene": "phase 4 world (scripted river-bank trench)",
   "world": {{"steps": {}, "frames": {}, "collider_tiles_rebuilt": {}, "rapier_bodies": {}, "rapier_colliders": {},
             "last_step_ms": {{"scene": {:.4f}, "grains": {:.4f}, "rapier": {:.4f}, "slumping": {:.4f}}}, "colliders_ms": {:.4f}}},
   "grains": {{"solver": "{}", "in_play": {}, "poured": {}}},
   "water": {{"ticks": {}, "bands": {}, "ground_uploads": {}, "ground_uploaded_mb": {:.3f}, "trench_depth_m": {:.3f},
-            "gpu_mb": {:.1f}}},)",
+            "gpu_mb": {:.1f}}},)J",
             s.steps, s.frames, s.tiles_rebuilt, rc ? rc->bodies : 0, rc ? rc->colliders : 0, s.actors_ms, s.grains_ms,
             s.rapier_ms, s.relax_ms, s.colliders_ms, gpu_grains_ ? "gpu" : "cpu", sim_->grains().count(), demo_.spilled,
             g.ticks, g.bands, g.uploads, g.uploaded_bytes / 1048576.0, double(sim_->depth_at(demo_.x, demo_.z + demo_.dir * 5)),
