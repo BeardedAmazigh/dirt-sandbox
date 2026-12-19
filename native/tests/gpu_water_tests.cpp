@@ -129,12 +129,6 @@ int main(int argc, char** argv) {
                               std::memcmp(s.summary.data(), ps.summary.data(), s.summary.size() * 16) == 0;
             layout_diffs += !same;
             CHECK(same, "tick {}: the tiled in-place and ping-pong layouts differ", t);
-            std::printf("  tick %3d: %lld of %u tiles worked (%.1f%%)\n", t, static_cast<long long>(water.active_tiles()),
-                        gpu::GpuWater::kTiles, 100.0 * double(water.active_tiles()) / gpu::GpuWater::kTiles);
-            // The first tick works every tile; later ones only those that can change.
-            CHECK(t == 1 ? water.active_tiles() == int64_t(gpu::GpuWater::kTiles)
-                         : water.active_tiles() > 0 && water.active_tiles() < int64_t(gpu::GpuWater::kTiles),
-                  "tick {}: {} tiles worked", t, water.active_tiles());
         }
         // This tick's band (if it copied one) must be the summary rows it copied.
         if (water.collect(slot, band)) {
@@ -142,6 +136,13 @@ int main(int argc, char** argv) {
             CHECK(std::memcmp(band.data.data(), s.summary.data() + size_t(band.b0) * water::kCoarse, band.data.size() * 16) == 0,
                   "band at rows {} differs from the summary", band.b0);
         }
+        // This tick's tile count came back with it (collect above). The first tick works every tile;
+        // later ones only those that can change.
+        std::printf("  tick %3d: %lld of %u tiles worked (%.1f%%)\n", t, static_cast<long long>(water.active_tiles()),
+                    gpu::GpuWater::kTiles, 100.0 * double(water.active_tiles()) / gpu::GpuWater::kTiles);
+        CHECK(t == 1 ? water.active_tiles() == int64_t(gpu::GpuWater::kTiles)
+                     : water.active_tiles() > 0 && water.active_tiles() < int64_t(gpu::GpuWater::kTiles),
+              "tick {}: {} tiles worked", t, water.active_tiles());
         for (size_t k = 0; k < kScenes.size(); ++k) {
             const auto& sc = kScenes[k];
             const float* r = ref.data() + (snap * kScenes.size() + k) * kPerScene;

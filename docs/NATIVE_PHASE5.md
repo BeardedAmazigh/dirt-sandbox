@@ -12,6 +12,7 @@ Status levels as before: **builds**, **correct** (CI), **faster** (only real-har
 | 5.1 | `native/phase5-measure` | Run measurements: the metrics of §11.2 in the overlay, the JSON report and a per-frame CSV |
 | 5.2 | `native/phase5-measure` | Memory by part: CPU terrain store, GPU water, ground mirror, grains, view |
 | 5.3 | `native/phase5-measure` | GPU water in place: one state and one flux buffer instead of two of each (−96 MB, same results bit for bit) |
+| 5.4 | `native/phase5-measure` | GPU water in tiles: only the 16 × 16-cell tiles that can change are worked (same results bit for bit) |
 
 ## Where Phase 5 starts
 
@@ -140,6 +141,47 @@ CI result (run 50544208348, WARP), 21/21 tests pass:
 | App peak VRAM (WARP) | 380 → 284 MB |
 | App scene | unchanged: 150 ticks, 74 bands, trench depth 0.235 m, every smoke check passes |
 | Tick time on WARP | in place 197 ms, ping-pong 217 ms (a software GPU: not a performance result) |
+
+## 5.4 GPU water in tiles (chunking)
+
+Until now the water passes covered all 4.2 million cells, twice a tick, as in the browser. Most of the
+map is dry. A dry cell with no wetness and no flows, whose neighbours are dry, is left exactly as it
+was by a step:
+- the flux pass writes 0 flows for a dry cell;
+- the depth pass, with no inflow, keeps depth 0, and wetness 0 stays 0.
+
+Skipping it therefore changes nothing. With the in-place layout (5.3), a skipped cell keeps its
+values with no copy.
+
+| Pass | What it does |
+|---|---|
+| depth (each step) | flags the cell's 16 × 16 tile if, after the step, the cell holds water, wetness still drying, flows, or is a river cell (a river cell's level follows its bed, which digging can lower) |
+| build (each tick) | one thread per tile: listed if it or one of its four neighbours was flagged in the previous tick; clears its flag for this tick |
+| args | the indirect dispatch: a thread group per listed tile |
+| flux, depth, summary | run on the list (`ExecuteIndirect`); a tile's 8 × 8 coarse cells for the summary |
+
+Why the neighbours suffice: water moves at most one cell a step, two a tick, and a tile is 16 cells
+wide. A cell's four neighbours are in its own tile or in the four next to it. The first tick works
+every cell, so every summary starts written. Two flag buffers alternate, so a tile never reads a flag
+that is being cleared. Cost: 128 KB of flags, a 64 KB list, and a 16,384-thread pass a tick.
+
+- `gpu::GpuWater::Layout::tiles` is the default. `in_place` (5.3) and `ping_pong` (3.2) remain.
+- `active_tiles()` is read back with the band, never waited on. It is shown in the overlay, the
+  report (`water.tiles_worked`) and `water_bench.json`.
+- The smoke test checks that some, but not all, tiles are worked.
+
+CI result (WARP):
+
+| Check | Result |
+|---|---|
+| Tiled against ping-pong (every cell), whole grids | **identical at 5 of 5 snapshots** (depth, wet, flux, summary), on the five scenes with the dig and the pushes |
+| Tiles worked, water test scenes | 2.2–2.7 % (357–440 of 16,384) |
+| Tiles worked, the app's whole map (river, lake, trench) | 7.7 % (1,264 of 16,384) |
+| App scene | unchanged: 150 ticks, 74 bands, trench depth 0.235 m |
+| Work on WARP (not a speed result) | water bench tick 15 ms against 381 ms for every cell; app "water + ground" pass p99 51 ms, from 279 ms |
+
+The work drops in proportion to the wet area. How that turns into time on a real GPU (each listed tile
+is one 256-thread group, and the build pass is fixed cost) is for your `water_bench.json`.
 
 ## Not done, and why
 
