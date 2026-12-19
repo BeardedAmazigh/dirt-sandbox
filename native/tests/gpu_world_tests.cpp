@@ -9,11 +9,13 @@
 // surface rectangle, ground mirror upload, water beds, water ticks, band read back, world depths.
 //
 // Checks: the GPU's copy of the ground is the terrain's, bit for bit; water stands in the dry part of the
-// trench; the river keeps its depth; the grains' volume is all accounted for and most have settled; the
+// trench; the river keeps its depth; the grains' volume is accounted for (to the terrain's f32 drift) and
+// most have settled; the
 // device and the grain solver are never lost.
 #include "core/jobs.hpp"
 #include "gpu/grains_gpu.hpp"
 #include "gpu/world_gpu.hpp"
+#include "sim/riverbank_demo.hpp"
 #include "terrain/mapgen.hpp"
 
 #include <chrono>
@@ -89,35 +91,8 @@ int main(int argc, char** argv) {
     using T = sim::World::Terrain;
 
     // The scene, driven from the world's step (before grains, Rapier and slumping, as the machines are).
-    uint32_t spilled = 0;
-    uint32_t seed = 99;
-    auto rnd = [&] {
-        seed += 0x6d2b79f5u;
-        uint32_t x = seed;
-        x = (x ^ (x >> 15)) * (x | 1u);
-        x ^= x + (x ^ (x >> 7)) * (x | 61u);
-        return double(x ^ (x >> 14)) / 4294967296.0;
-    };
-    w.before_step = [&](sim::World& world) {
-        const uint64_t s = world.stats().steps;
-        const double len = 10;
-        if (s < 240) {
-            const double cz = sz + dir * (double(s) / 240) * len;
-            const int ix = int(std::lround((sx + T::HALF) / T::CELL)), iz = int(std::lround((cz + T::HALF) / T::CELL));
-            double vol = 0;
-            for (int dz = -1; dz <= 1; ++dz)
-                for (int dx = -1; dx <= 1; ++dx) vol += t.take(ix + dx, iz + dz, 0.03);
-            if (vol > 0) t.deposit(sx + 2.5, cz, vol);
-        }
-        if (s >= 30 && s < 270 && s % 3 == 0) {
-            const double cz = sz + dir * (double(s) / 270) * len;
-            for (int k = 0; k < 5; ++k) {
-                const double x = sx + 2.5 + (rnd() - 0.5) * 0.8, z = cz + (rnd() - 0.5) * 0.8;
-                const double y = t.height_at(x, z) + 1.2 + k * 0.12;
-                if (world.grains().spill(x, y, z, (rnd() - 0.5) * 0.6, -rnd() * 0.5, (rnd() - 0.5) * 0.6)) ++spilled;
-            }
-        }
-    };
+    sim::RiverbankDemo demo{sx, sz, dir};
+    w.before_step = [&](sim::World& world) { demo(world, world.stats().steps); };
     const double v0 = t.total_material();
 
     // 900 frames at 60 Hz, paced as the game is (the GPU grain solver runs a few steps behind).
@@ -186,10 +161,14 @@ int main(int argc, char** argv) {
 
     // The grains: all their volume accounted for, most settled into the ground.
     const uint32_t left = w.grains().count();
+    const uint32_t spilled = demo.spilled;
     const double err = (t.total_material() - v0) + left * sim::grain::VOL - spilled * sim::grain::VOL;
     std::printf("  grains: %u spilled, %u still grains; volume unaccounted for %.2e m3\n", spilled, left, err);
-    CHECK(spilled == 400, "{} grains spilled", spilled);
-    CHECK(std::fabs(err) < 1e-4, "volume {}", err);
+    CHECK(spilled == sim::RiverbankDemo::GRAINS, "{} grains spilled", spilled);
+    // The terrain's f32 layers drift by about 1.7e-4 m3 over this scene's slumping on their own (the same
+    // scene without grains, tests/sim_world_tests.cpp; the browser's arrays are f32 too): the grains may add
+    // little to that.
+    CHECK(std::fabs(err) < 1e-3, "volume {}", err);
     CHECK(left < spilled / 10, "{} grains left", left);
 
     const auto& s = w.stats();

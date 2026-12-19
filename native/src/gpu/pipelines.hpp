@@ -25,6 +25,8 @@ Result<Pipeline> fullscreen_pipeline(ID3D12Device* d, Bytecode vs, Bytecode ps, 
 namespace shaders {
 Bytecode diagnostic_cs();
 Bytecode diagnostic_grains_cs();
+Bytecode world_view_cs();
+Bytecode world_view_grains_cs();
 Bytecode blit_vs();
 Bytecode blit_ps();
 Bytecode fill_test_cs();

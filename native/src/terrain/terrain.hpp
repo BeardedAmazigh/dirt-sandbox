@@ -191,12 +191,12 @@ public:
         const double h = volume / (CELL * CELL);
         const double ws[4] = {(1 - fx) * (1 - fz), fx * (1 - fz), (1 - fx) * fz, fx * fz};
         static constexpr int ofs[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
-        const bool small = volume < 0.02;
+        const bool little = volume < 0.02;
         for (int k = 0; k < 4; ++k) {
             const int jx = ix + ofs[k][0], jz = iz + ofs[k][1];
             const size_t j = index(jx, jz);
             loose_[j] = float(loose_[j] + h * ws[k]);
-            if (small) {
+            if (little) {
                 if (ws[k] > 0.25) {
                     disturbed_[j] = uint8_t(std::min(255, disturbed_[j] + 90));
                     mark_dirty(jx, jz);

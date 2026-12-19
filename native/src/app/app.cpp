@@ -1,6 +1,7 @@
 #include "app/app.hpp"
 
 #include "profile.hpp"
+#include "terrain/mapgen.hpp"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -20,6 +21,7 @@ constexpr uint32_t kMaxBodies = 64;
 constexpr double kStep = 1.0 / 60;
 constexpr int kMaxStepsPerFrame = 4;
 constexpr float kViewCentreX = 4.f, kViewCentreZ = 0.f;  // between the Rapier tile (0, 0) and the grains (8, 0)
+constexpr uint32_t kMaxViewGrains = 32768;  // sim::grain::MAX
 
 std::string err(const gpu::Error& e) { return gpu::describe(e); }
 std::string err(const dirt::Error& e) { return std::format("{} ({})", e.message, dirt::status_name(e.status)); }
@@ -31,6 +33,13 @@ struct DiagConstants {
     float grain_r, pad[2];
 };
 static_assert(sizeof(DiagConstants) == 12 * 4);
+struct ViewConstants {
+    uint32_t width, height, verts, n_grains;
+    float metres_per_px, centre_x, centre_z, cell, half_extent, grain_r, pad[2];
+};
+static_assert(sizeof(ViewConstants) == 12 * 4);
+// The world view: 44 x 25 m around the demo's trench, wherever the window's shape puts the rest.
+float world_metres_per_px(uint32_t w, uint32_t h) { return std::max(44.f / float(w), 25.f / float(h)); }
 
 float metres_per_px(uint32_t w, uint32_t h) { return std::max(19.f / float(w), 10.f / float(h)); }
 
@@ -72,13 +81,16 @@ std::expected<void, std::string> App::init(const Options& o) {
     // ---- The Rust libraries first: nothing else matters if the boundary is wrong.
     if (auto r = dirt::check_abi(); !r) return std::unexpected("Rust library: " + err(r.error()));
     versions_ = std::string(dirt::versions());
-    auto w = DiagWorld::create(o.grains);
-    if (!w) return std::unexpected("diagnostic world: " + err(w.error()));
-    world_.emplace(std::move(*w));
+    if (o.diag) {
+        auto w = DiagWorld::create(o.grains);
+        if (!w) return std::unexpected("diagnostic world: " + err(w.error()));
+        world_.emplace(std::move(*w));
+    }
 
     // ---- Window
     if (!SDL_Init(SDL_INIT_VIDEO)) return std::unexpected(std::string("SDL_Init: ") + SDL_GetError());
-    window_ = SDL_CreateWindow("Dirt Sandbox (native, Phase 2 diagnostics)", int(o.width), int(o.height),
+    window_ = SDL_CreateWindow(o.diag ? "Dirt Sandbox (native, Phase 2 diagnostics)" : "Dirt Sandbox (native, Phase 4 simulation)",
+                               int(o.width), int(o.height),
                                SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!window_) return std::unexpected(std::string("SDL_CreateWindow: ") + SDL_GetError());
     auto hwnd = static_cast<HWND>(
@@ -105,15 +117,9 @@ std::expected<void, std::string> App::init(const Options& o) {
     if (!timer) return std::unexpected(err(timer.error()));
     timer_.emplace(std::move(*timer));
 
-    auto diag = gpu::compute_pipeline(d.raw(), gpu::shaders::diagnostic_cs(), L"diagnostic view");
-    auto grains = gpu::compute_pipeline(d.raw(), gpu::shaders::diagnostic_grains_cs(), L"diagnostic grains");
     auto blit = gpu::fullscreen_pipeline(d.raw(), gpu::shaders::blit_vs(), gpu::shaders::blit_ps(),
                                          gpu::Swapchain::kFormat, L"blit");
-    if (!diag) return std::unexpected(err(diag.error()));
-    if (!grains) return std::unexpected(err(grains.error()));
     if (!blit) return std::unexpected(err(blit.error()));
-    diag_ = std::move(*diag);
-    grains_ = std::move(*grains);
     blit_ = std::move(*blit);
 
     auto uav = srv_->alloc();
@@ -123,29 +129,39 @@ std::expected<void, std::string> App::init(const Options& o) {
     scene_srv_ = *srv_slot;
     if (auto r = create_scene_texture(swap_->width(), swap_->height()); !r) return std::unexpected(err(r.error()));
 
-    // Upload buffers. The heights never change: written once.
-    auto hs = world_->heights();
-    auto heights = d.buffer(hs.size_bytes(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                            D3D12_RESOURCE_FLAG_NONE, L"heights");
-    auto bodies = d.buffer(kFrames * kMaxBodies * 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                           D3D12_RESOURCE_FLAG_NONE, L"bodies");
-    auto gbuf = d.buffer(uint64_t(kFrames) * std::max(o.grains, 1u) * 16, D3D12_HEAP_TYPE_UPLOAD,
-                         D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, L"grains");
-    if (!heights) return std::unexpected(err(heights.error()));
-    if (!bodies) return std::unexpected(err(bodies.error()));
-    if (!gbuf) return std::unexpected(err(gbuf.error()));
-    heights_ = std::move(*heights);
-    bodies_ = std::move(*bodies);
-    grains_buf_ = std::move(*gbuf);
-    void* p = nullptr;
-    D3D12_RANGE none{0, 0};
-    if (auto r = gpu::check(heights_.res->Map(0, &none, &p), "Map heights"); !r) return std::unexpected(err(r.error()));
-    std::memcpy(p, hs.data(), hs.size_bytes());
-    heights_.res->Unmap(0, nullptr);
-    if (auto r = gpu::check(bodies_.res->Map(0, &none, &p), "Map bodies"); !r) return std::unexpected(err(r.error()));
-    bodies_map_ = static_cast<float*>(p);
-    if (auto r = gpu::check(grains_buf_.res->Map(0, &none, &p), "Map grains"); !r) return std::unexpected(err(r.error()));
-    grains_map_ = static_cast<float*>(p);
+    if (!o.diag) {
+        if (auto r = init_world(); !r) return r;
+    } else {
+        auto diag = gpu::compute_pipeline(d.raw(), gpu::shaders::diagnostic_cs(), L"diagnostic view");
+        auto grains = gpu::compute_pipeline(d.raw(), gpu::shaders::diagnostic_grains_cs(), L"diagnostic grains");
+        if (!diag) return std::unexpected(err(diag.error()));
+        if (!grains) return std::unexpected(err(grains.error()));
+        diag_ = std::move(*diag);
+        grains_ = std::move(*grains);
+        // Upload buffers. The heights never change: written once.
+        auto hs = world_->heights();
+        auto heights = d.buffer(hs.size_bytes(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                D3D12_RESOURCE_FLAG_NONE, L"heights");
+        auto bodies = d.buffer(kFrames * kMaxBodies * 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                               D3D12_RESOURCE_FLAG_NONE, L"bodies");
+        auto gbuf = d.buffer(uint64_t(kFrames) * std::max(o.grains, 1u) * 16, D3D12_HEAP_TYPE_UPLOAD,
+                             D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, L"grains");
+        if (!heights) return std::unexpected(err(heights.error()));
+        if (!bodies) return std::unexpected(err(bodies.error()));
+        if (!gbuf) return std::unexpected(err(gbuf.error()));
+        heights_ = std::move(*heights);
+        bodies_ = std::move(*bodies);
+        grains_buf_ = std::move(*gbuf);
+        void* p = nullptr;
+        D3D12_RANGE none{0, 0};
+        if (auto r = gpu::check(heights_.res->Map(0, &none, &p), "Map heights"); !r) return std::unexpected(err(r.error()));
+        std::memcpy(p, hs.data(), hs.size_bytes());
+        heights_.res->Unmap(0, nullptr);
+        if (auto r = gpu::check(bodies_.res->Map(0, &none, &p), "Map bodies"); !r) return std::unexpected(err(r.error()));
+        bodies_map_ = static_cast<float*>(p);
+        if (auto r = gpu::check(grains_buf_.res->Map(0, &none, &p), "Map grains"); !r) return std::unexpected(err(r.error()));
+        grains_map_ = static_cast<float*>(p);
+    }
 
     // ---- Dear ImGui
     IMGUI_CHECKVERSION();
@@ -168,6 +184,42 @@ std::expected<void, std::string> App::init(const Options& o) {
     return {};
 }
 
+std::expected<void, std::string> App::init_world() {
+    ZoneScopedN("World init");
+    auto& d = *dev_;
+    jobs_ = std::make_unique<core::Jobs>();
+    sim::World::Options wo{jobs_.get(), 4, {}};
+    if (!opt_.cpu_grains)
+        wo.backend = [this](sim::GrainGround g) -> dirt::Result<std::unique_ptr<sim::GrainBackend>> {
+            auto r = gpu::GpuGrains::create(*dev_, sim::grain::params(), std::move(g));
+            if (!r) return std::unexpected(dirt::Error{DIRT_ERR_INVALID, "GPU grain solver: " + gpu::describe(r.error())});
+            gpu_grains_ = r->get();
+            return std::unique_ptr<sim::GrainBackend>(std::move(*r));
+        };
+    auto w = sim::World::create(mapgen::build_map(jobs_.get()), std::move(wo));
+    if (!w) return std::unexpected("world: " + err(w.error()));
+    sim_ = std::move(*w);
+    sim_->before_step = [this](sim::World& world) { demo_(world, world.stats().steps); };
+    auto wg = gpu::WorldGpu::create(d, *ring_, *sim_);
+    if (!wg) return std::unexpected("world (GPU): " + err(wg.error()));
+    wgpu_ = std::move(*wg);
+    auto view = gpu::compute_pipeline(d.raw(), gpu::shaders::world_view_cs(), L"world view");
+    auto vg = gpu::compute_pipeline(d.raw(), gpu::shaders::world_view_grains_cs(), L"world view grains");
+    if (!view) return std::unexpected(err(view.error()));
+    if (!vg) return std::unexpected(err(vg.error()));
+    view_ = std::move(*view);
+    view_grains_ = std::move(*vg);
+    auto gb = d.buffer(uint64_t(kFrames) * kMaxViewGrains * 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                       D3D12_RESOURCE_FLAG_NONE, L"view grains");
+    if (!gb) return std::unexpected(err(gb.error()));
+    view_grains_buf_ = std::move(*gb);
+    void* p = nullptr;
+    D3D12_RANGE none{0, 0};
+    if (auto r = gpu::check(view_grains_buf_.res->Map(0, &none, &p), "Map view grains"); !r) return std::unexpected(err(r.error()));
+    view_grains_map_ = static_cast<float*>(p);
+    return {};
+}
+
 App::~App() {
     if (dev_) (void)dev_->wait_idle();
     if (imgui_) {
@@ -177,6 +229,10 @@ App::~App() {
     }
     if (bodies_map_) bodies_.res->Unmap(0, nullptr);
     if (grains_map_) grains_buf_.res->Unmap(0, nullptr);
+    if (view_grains_map_) view_grains_buf_.res->Unmap(0, nullptr);
+    // The world's GPU half and its grain solver go before the device.
+    wgpu_.reset();
+    sim_.reset();
     // GPU objects go before the window they present to.
     swap_.reset();
     if (window_) SDL_DestroyWindow(window_);
@@ -225,7 +281,7 @@ int App::run() {
                 case SDL_EVENT_KEY_DOWN:
                     if (e.key.key == SDLK_ESCAPE) quit_ = true;
                     else if (e.key.key == SDLK_F1) show_overlay_ = !show_overlay_;
-                    else if (e.key.key == SDLK_R) (void)world_->reset();
+                    else if (e.key.key == SDLK_R && world_) (void)world_->reset();
                     else if (e.key.key == SDLK_V) opt_.vsync = !opt_.vsync;
                     break;
                 default: break;
@@ -253,18 +309,7 @@ int App::run() {
 
     if (opt_.smoke_frames) {
         if (auto r = capture_check(); !r) failures_.push_back("capture: " + err(r.error()));
-        // What the run must show: the window, the GPU and both Rust libraries all worked.
-        const auto& s = world_->stats();
-        auto expect = [&](bool ok, std::string what) { if (!ok) failures_.push_back(std::move(what)); };
-        expect(frames_ == opt_.smoke_frames, std::format("ran {} of {} frames", frames_, opt_.smoke_frames));
-        expect(steps_ >= opt_.smoke_frames, std::format("only {} fixed steps", steps_));
-        expect(s.rapier.bodies == DiagWorld::kBodies + 1, std::format("Rapier has {} bodies", s.rapier.bodies));
-        expect(s.rays == 16 && s.rays_hit == 16, std::format("{} of {} rays hit the heightfield", s.rays_hit, s.rays));
-        expect(s.ground_misses == 0, std::format("{} grain ground misses", s.ground_misses));
-        expect(s.heap_top > 0.f && s.heap_top < 4.5f, std::format("grain column did not collapse ({} m)", s.heap_top));
-        expect(gpu_ms_ > 0, "no GPU timestamps");
-        expect(capture_.grain_pixels > 50, std::format("{} grain pixels in the frame", capture_.grain_pixels));
-        expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
+        smoke_checks();
     }
     const int code = failures_.empty() ? 0 : 1;
     write_report(code);
@@ -273,63 +318,49 @@ int App::run() {
 
 gpu::Result<> App::frame(double dt) {
     ZoneScopedN("Frame");
-    // Fixed 60 Hz simulation steps, at most 4 per frame (slower machines run slower, not unstable).
-    accumulator_ = std::min(accumulator_ + dt, kStep * kMaxStepsPerFrame);
     const uint64_t t0 = SDL_GetPerformanceCounter();
-    while (accumulator_ >= kStep - 1e-9) {
-        if (auto r = world_->step(); !r) return std::unexpected(gpu::Error{E_FAIL, "diagnostic world: " + err(r.error())});
-        accumulator_ -= kStep;
-        ++steps_;
+    std::optional<std::array<int, 4>> surface;
+    if (world_) {
+        // Fixed 60 Hz simulation steps, at most 4 per frame (slower machines run slower, not unstable).
+        accumulator_ = std::min(accumulator_ + dt, kStep * kMaxStepsPerFrame);
+        while (accumulator_ >= kStep - 1e-9) {
+            if (auto r = world_->step(); !r) return std::unexpected(gpu::Error{E_FAIL, "diagnostic world: " + err(r.error())});
+            accumulator_ -= kStep;
+            ++steps_;
+        }
+    } else {
+        // The game's loop: its fixed steps (at most two a frame, as the browser), then the terrain's frame half.
+        auto fr = sim_->frame(dt);
+        if (!fr) return std::unexpected(gpu::Error{E_FAIL, "world: " + err(fr.error())});
+        steps_ += uint64_t(fr->steps);
+        surface = fr->surface;
+        if (sim_->grains().backend().lost())
+            return std::unexpected(gpu::Error{E_FAIL, "the grain solver was lost" + (gpu_grains_ ? ": " + gpu_grains_->error() : std::string())});
     }
     const double wms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
     world_ms_ += (wms - world_ms_) * 0.05;
 
+    const uint32_t slot = ring_->slot();
     auto cl_r = ring_->begin(*dev_);
     if (!cl_r) return std::unexpected(cl_r.error());
     ID3D12GraphicsCommandList* cl = *cl_r;
-    const uint32_t slot = ring_->slot();
     timer_->collect(slot);
     if (timer_->total_ms() > 0) gpu_ms_ += (timer_->total_ms() - gpu_ms_) * 0.05;
-
-    // This frame's data, straight into its region of the upload buffers.
-    float* bodies = bodies_map_ + size_t(slot) * kMaxBodies * 4;
-    if (auto r = world_->body_spheres(std::span(bodies, kMaxBodies * 4)); !r)
-        return std::unexpected(gpu::Error{E_FAIL, err(r.error())});
-    auto grains = world_->grains();
-    if (!grains) return std::unexpected(gpu::Error{E_FAIL, err(grains.error())});
-    float* gdst = grains_map_ + size_t(slot) * opt_.grains * 4;
-    std::memcpy(gdst, grains->data(), grains->size_bytes());
 
     ImGui_ImplDX12_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
-    if (show_overlay_) overlay();
+    if (show_overlay_) {
+        if (world_) overlay();
+        else world_overlay();
+    }
     ImGui::Render();
 
-    const uint32_t w = swap_->width(), h = swap_->height();
-    DiagConstants c{w, h, DiagWorld::kBodies, DiagWorld::kCells, DiagWorld::kExtent, metres_per_px(w, h),
-                    kViewCentreX, kViewCentreZ, world_->grain_count(), DiagWorld::kGrainR, {0, 0}};
     ID3D12DescriptorHeap* heaps[] = {srv_->raw()};
     cl->SetDescriptorHeaps(1, heaps);
-    {
-        gpu::Marker m(cl, L"Diagnostic view");
-        timer_->begin(cl, slot, "diagnostic view");
-        cl->SetComputeRootSignature(diag_.root.Get());
-        cl->SetComputeRoot32BitConstants(0, 12, &c, 0);
-        cl->SetComputeRootShaderResourceView(1, heights_.res->GetGPUVirtualAddress());
-        cl->SetComputeRootShaderResourceView(2, bodies_.res->GetGPUVirtualAddress() + uint64_t(slot) * kMaxBodies * 16);
-        cl->SetComputeRootShaderResourceView(3, grains_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * opt_.grains * 16);
-        cl->SetComputeRootDescriptorTable(4, scene_uav_.gpu);
-        cl->SetPipelineState(diag_.pso.Get());
-        cl->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
-        D3D12_RESOURCE_BARRIER uavb{};
-        uavb.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        uavb.UAV.pResource = scene_.get();
-        cl->ResourceBarrier(1, &uavb);
-        cl->SetPipelineState(grains_.pso.Get());  // same root signature: bindings stay
-        cl->Dispatch((world_->grain_count() + 63) / 64, 1, 1);
-        timer_->end(cl, slot);
-    }
+    if (auto r = world_ ? diag_view(cl, slot) : world_view(cl, slot, surface, dt); !r) return r;
+
+    const uint32_t w = swap_->width(), h = swap_->height();
     scene_.transition(cl, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     auto& back = swap_->back();
     back.transition(cl, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -355,6 +386,91 @@ gpu::Result<> App::frame(double dt) {
     timer_->resolve(cl, slot);
     if (auto r = ring_->end(*dev_); !r) return r;
     return swap_->present(opt_.vsync);
+}
+
+gpu::Result<> App::diag_view(ID3D12GraphicsCommandList* cl, uint32_t slot) {
+    // This frame's data, straight into its region of the upload buffers.
+    float* bodies = bodies_map_ + size_t(slot) * kMaxBodies * 4;
+    if (auto r = world_->body_spheres(std::span(bodies, kMaxBodies * 4)); !r)
+        return std::unexpected(gpu::Error{E_FAIL, err(r.error())});
+    auto grains = world_->grains();
+    if (!grains) return std::unexpected(gpu::Error{E_FAIL, err(grains.error())});
+    float* gdst = grains_map_ + size_t(slot) * opt_.grains * 4;
+    std::memcpy(gdst, grains->data(), grains->size_bytes());
+
+    const uint32_t w = swap_->width(), h = swap_->height();
+    DiagConstants c{w, h, DiagWorld::kBodies, DiagWorld::kCells, DiagWorld::kExtent, metres_per_px(w, h),
+                    kViewCentreX, kViewCentreZ, world_->grain_count(), DiagWorld::kGrainR, {0, 0}};
+    gpu::Marker m(cl, L"Diagnostic view");
+    timer_->begin(cl, slot, "diagnostic view");
+    cl->SetComputeRootSignature(diag_.root.Get());
+    cl->SetComputeRoot32BitConstants(0, 12, &c, 0);
+    cl->SetComputeRootShaderResourceView(1, heights_.res->GetGPUVirtualAddress());
+    cl->SetComputeRootShaderResourceView(2, bodies_.res->GetGPUVirtualAddress() + uint64_t(slot) * kMaxBodies * 16);
+    cl->SetComputeRootShaderResourceView(3, grains_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * opt_.grains * 16);
+    cl->SetComputeRootDescriptorTable(4, scene_uav_.gpu);
+    cl->SetPipelineState(diag_.pso.Get());
+    cl->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+    D3D12_RESOURCE_BARRIER uavb{};
+    uavb.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    uavb.UAV.pResource = scene_.get();
+    cl->ResourceBarrier(1, &uavb);
+    cl->SetPipelineState(grains_.pso.Get());  // same root signature: bindings stay
+    cl->Dispatch((world_->grain_count() + 63) / 64, 1, 1);
+    timer_->end(cl, slot);
+    return {};
+}
+
+gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, const std::optional<std::array<int, 4>>& surface,
+                              double dt) {
+    // The world's GPU half: read-back depths in, the changed ground up, the water's ticks.
+    {
+        timer_->begin(cl, slot, "water + ground");
+        auto r = wgpu_->record(cl, slot, dt, surface);
+        timer_->end(cl, slot);
+        if (!r) return r;
+    }
+    // The grains as the game side has them now, into this frame's region (x, y, z, 0).
+    const auto& x = sim_->grains().positions();
+    view_grains_ = std::min(sim_->grains().count(), kMaxViewGrains);
+    float* g = view_grains_map_ + size_t(slot) * kMaxViewGrains * 4;
+    for (uint32_t i = 0; i < view_grains_; ++i) {
+        g[i * 4] = x[size_t(i) * 3];
+        g[i * 4 + 1] = x[size_t(i) * 3 + 1];
+        g[i * 4 + 2] = x[size_t(i) * 3 + 2];
+        g[i * 4 + 3] = 0;
+    }
+    const uint32_t w = swap_->width(), h = swap_->height();
+    using T = sim::World::Terrain;
+    const ViewConstants c{w, h, uint32_t(T::V), view_grains_, world_metres_per_px(w, h), float(demo_.x),
+                          float(demo_.z + demo_.dir * 5), float(T::CELL), float(T::HALF), float(sim::grain::R), {0, 0}};
+    gpu::Marker m(cl, L"World view");
+    timer_->begin(cl, slot, "world view");
+    auto gr = wgpu_->ground();
+    gpu::Resource* reads[4] = {gr.rock, gr.soil, gr.loose, &wgpu_->water().state()};
+    D3D12_RESOURCE_STATES was[4];
+    for (int k = 0; k < 4; ++k) {
+        was[k] = reads[k]->state;
+        reads[k]->transition(cl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    cl->SetComputeRootSignature(view_.root.Get());
+    cl->SetComputeRoot32BitConstants(0, 12, &c, 0);
+    for (uint32_t k = 0; k < 4; ++k) cl->SetComputeRootShaderResourceView(1 + k, reads[k]->res->GetGPUVirtualAddress());
+    cl->SetComputeRootShaderResourceView(5, view_grains_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * kMaxViewGrains * 16);
+    cl->SetComputeRootDescriptorTable(6, scene_uav_.gpu);
+    cl->SetPipelineState(view_.pso.Get());
+    cl->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+    D3D12_RESOURCE_BARRIER uavb{};
+    uavb.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    uavb.UAV.pResource = scene_.get();
+    cl->ResourceBarrier(1, &uavb);
+    if (view_grains_) {
+        cl->SetPipelineState(view_grains_.pso.Get());  // same root signature: bindings stay
+        cl->Dispatch((view_grains_ + 63) / 64, 1, 1);
+    }
+    for (int k = 0; k < 4; ++k) reads[k]->transition(cl, was[k]);
+    timer_->end(cl, slot);
+    return {};
 }
 
 void App::overlay() {
@@ -386,6 +502,67 @@ void App::overlay() {
     ImGui::Separator();
     ImGui::TextDisabled("F1 overlay  R drop again  V vsync  Esc quit");
     ImGui::End();
+}
+
+void App::world_overlay() {
+    const auto& info = dev_->info();
+    const auto mem = dev_->memory();
+    const auto& s = sim_->stats();
+    const auto& gs = wgpu_->stats();
+    ImGui::SetNextWindowPos({10, 10}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowBgAlpha(0.8f);
+    ImGui::Begin("Native engine: Phase 4 simulation", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::Text("%.0f FPS  frame %.2f ms  CPU %.2f ms  GPU %.3f ms", frame_ms_ > 0 ? 1000.0 / frame_ms_ : 0.0, frame_ms_,
+                cpu_frame_ms_, gpu_ms_);
+    for (auto& sp : timer_->last()) ImGui::Text("  GPU %-16s %.3f ms", sp.name, sp.ms);
+    ImGui::Separator();
+    ImGui::Text("Adapter: %s%s", info.name.c_str(), info.software ? " (software)" : "");
+    ImGui::Text("VRAM: %.0f MB used of %.0f MB budget; ground mirror and water %.0f MB, grains %.1f MB", mem.local_usage / 1048576.0,
+                mem.local_budget / 1048576.0, wgpu_->bytes() / 1048576.0, gpu_grains_ ? gpu_grains_->bytes() / 1048576.0 : 0.0);
+    ImGui::Text("Present: %s%s", opt_.vsync ? "vsync" : "no vsync", info.tearing ? ", tearing allowed" : "");
+    ImGui::Separator();
+    ImGui::Text("Fixed steps: %llu (60 Hz, at most 2 a frame); world %.2f ms a frame (CPU)", static_cast<unsigned long long>(s.steps), world_ms_);
+    ImGui::Text("  last step: scene %.2f  grains %.2f  Rapier %.2f  slumping %.2f ms; colliders %.2f ms (%llu tiles rebuilt)",
+                s.actors_ms, s.grains_ms, s.rapier_ms, s.relax_ms, s.colliders_ms, static_cast<unsigned long long>(s.tiles_rebuilt));
+    ImGui::Text("Grains: %u in play on the %s solver (%u poured)", sim_->grains().count(), gpu_grains_ ? "GPU" : "CPU", demo_.spilled);
+    ImGui::Text("Water (GPU): %llu ticks at 30 Hz, %llu bands read back; ground uploads %llu (%.2f MB)",
+                static_cast<unsigned long long>(gs.ticks), static_cast<unsigned long long>(gs.bands),
+                static_cast<unsigned long long>(gs.uploads), gs.uploaded_bytes / 1048576.0);
+    ImGui::Text("Trench water depth: %.2f m", double(sim_->depth_at(demo_.x, demo_.z + demo_.dir * 5)));
+    ImGui::Separator();
+    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured (no machines until Phase 6)");
+    ImGui::TextDisabled("F1 overlay  V vsync  Esc quit");
+    ImGui::End();
+}
+
+void App::smoke_checks() {
+    // What the run must show: the window, the GPU and the simulation all worked.
+    auto expect = [&](bool ok, std::string what) { if (!ok) failures_.push_back(std::move(what)); };
+    expect(frames_ == opt_.smoke_frames, std::format("ran {} of {} frames", frames_, opt_.smoke_frames));
+    expect(gpu_ms_ > 0, "no GPU timestamps");
+    expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
+    if (world_) {
+        const auto& s = world_->stats();
+        expect(steps_ >= opt_.smoke_frames, std::format("only {} fixed steps", steps_));
+        expect(s.rapier.bodies == DiagWorld::kBodies + 1, std::format("Rapier has {} bodies", s.rapier.bodies));
+        expect(s.rays == 16 && s.rays_hit == 16, std::format("{} of {} rays hit the heightfield", s.rays_hit, s.rays));
+        expect(s.ground_misses == 0, std::format("{} grain ground misses", s.ground_misses));
+        expect(s.heap_top > 0.f && s.heap_top < 4.5f, std::format("grain column did not collapse ({} m)", s.heap_top));
+        expect(capture_.grain_pixels > 50, std::format("{} grain pixels in the frame", capture_.grain_pixels));
+        return;
+    }
+    // The game's loop: every frame's steps ran (smoke frames are 1/60 s), the demo poured its grains,
+    // the water ran and came back, and the frame shows ground, water and grains.
+    const auto& s = sim_->stats();
+    expect(s.steps + 2 >= opt_.smoke_frames, std::format("only {} fixed steps", s.steps));
+    expect(opt_.smoke_frames < sim::RiverbankDemo::STEPS || demo_.spilled == sim::RiverbankDemo::GRAINS,
+           std::format("{} grains poured", demo_.spilled));
+    expect(wgpu_->stats().ticks * 2 + 2 >= opt_.smoke_frames, std::format("{} water ticks", wgpu_->stats().ticks));
+    expect(wgpu_->stats().bands > 0, "no water bands read back");
+    expect(wgpu_->stats().uploads > 0, "the ground mirror was never updated");
+    expect(s.tiles_rebuilt > 1024, std::format("{} collider tiles rebuilt", s.tiles_rebuilt));
+    expect(capture_.water_pixels > 1000, std::format("{} water pixels in the frame", capture_.water_pixels));
+    expect(view_grains_ == 0 || capture_.grain_pixels > 20, std::format("{} grain pixels for {} grains", capture_.grain_pixels, view_grains_));
 }
 
 gpu::Result<> App::capture_check() {
@@ -425,10 +602,12 @@ gpu::Result<> App::capture_check() {
         for (uint32_t x = 0; x < w; ++x) {
             const uint8_t* px = bytes + size_t(y) * fp.Footprint.RowPitch + size_t(x) * 4;
             const int r = px[0], g = px[1], b = px[2];
-            // The background is one exact colour; anything else east of the terrain tile is a grain.
+            // The background is one exact colour. Phase 2 scene: anything else east of the terrain tile is a
+            // grain. The world: grains are the only bright orange, water the only blue.
             const float wx = kViewCentreX + (float(x) + 0.5f - 0.5f * float(w)) * mpp;
             if (std::abs(r - bg[0]) <= 1 && std::abs(g - bg[1]) <= 1 && std::abs(b - bg[2]) <= 1) ++capture_.background_pixels;
-            else if (wx > 0.5f * DiagWorld::kExtent + 0.2f) ++capture_.grain_pixels;
+            else if (world_ ? wx > 0.5f * DiagWorld::kExtent + 0.2f : r > 200) ++capture_.grain_pixels;
+            else if (!world_ && b > r + 15) ++capture_.water_pixels;
             else ++capture_.terrain_pixels;
             uint8_t* o = &bgr[(size_t(h - 1 - y) * w + x) * 3];
             o[0] = uint8_t(b);
@@ -462,7 +641,32 @@ void App::write_report(int exit_code) {
     if (opt_.report.empty()) return;
     const auto& info = dev_ ? dev_->info() : gpu::AdapterInfo{};
     const auto mem = dev_ ? dev_->memory() : gpu::MemoryInfo{};
-    const auto& s = world_->stats();
+    // What ran: the Phase 2 scene, or the game's world.
+    std::string scene;
+    if (world_) {
+        const auto& s = world_->stats();
+        scene = std::format(
+            R"("scene": "phase 2 diagnostics",
+  "rapier": {{"bodies": {}, "colliders": {}, "awake": {}, "rays": {}, "rays_hit": {}, "last_step_ms": {:.4f}}},
+  "grains": {{"count": {}, "heap_top_m": {:.3f}, "ground_misses": {}, "last_step_ms": {:.4f}}},)",
+            s.rapier.bodies, s.rapier.colliders, s.rapier.awake, s.rays, s.rays_hit, s.rapier_ms, world_->grain_count(),
+            s.heap_top, s.ground_misses, s.grains_ms);
+    } else if (sim_) {
+        const auto& s = sim_->stats();
+        const auto& g = wgpu_->stats();
+        auto rc = sim_->physics().counts();
+        scene = std::format(
+            R"("scene": "phase 4 world (scripted river-bank trench)",
+  "world": {{"steps": {}, "frames": {}, "collider_tiles_rebuilt": {}, "rapier_bodies": {}, "rapier_colliders": {},
+            "last_step_ms": {{"scene": {:.4f}, "grains": {:.4f}, "rapier": {:.4f}, "slumping": {:.4f}}}, "colliders_ms": {:.4f}}},
+  "grains": {{"solver": "{}", "in_play": {}, "poured": {}}},
+  "water": {{"ticks": {}, "bands": {}, "ground_uploads": {}, "ground_uploaded_mb": {:.3f}, "trench_depth_m": {:.3f},
+            "gpu_mb": {:.1f}}},)",
+            s.steps, s.frames, s.tiles_rebuilt, rc ? rc->bodies : 0, rc ? rc->colliders : 0, s.actors_ms, s.grains_ms,
+            s.rapier_ms, s.relax_ms, s.colliders_ms, gpu_grains_ ? "gpu" : "cpu", sim_->grains().count(), demo_.spilled,
+            g.ticks, g.bands, g.uploads, g.uploaded_bytes / 1048576.0, double(sim_->depth_at(demo_.x, demo_.z + demo_.dir * 5)),
+            wgpu_->bytes() / 1048576.0);
+    }
     std::string fails;
     for (auto& f : failures_) fails += std::format("{}\"{}\"", fails.empty() ? "" : ", ", json_escape(f));
     std::string spans;
@@ -481,9 +685,8 @@ void App::write_report(int exit_code) {
   "frames": {}, "fixed_steps": {}, "window": [{}, {}],
   "timing_ms_smoothed": {{"frame_cpu": {:.3f}, "world": {:.3f}, "gpu": {:.4f}}},
   "gpu_spans_last_frame": [{}],
-  "rapier": {{"bodies": {}, "colliders": {}, "awake": {}, "rays": {}, "rays_hit": {}, "last_step_ms": {:.4f}}},
-  "grains": {{"count": {}, "heap_top_m": {:.3f}, "ground_misses": {}, "last_step_ms": {:.4f}}},
-  "capture": {{"done": {}, "grain_pixels": {}, "terrain_pixels": {}, "background_pixels": {}}},
+  {}
+  "capture": {{"done": {}, "grain_pixels": {}, "terrain_pixels": {}, "water_pixels": {}, "background_pixels": {}}},
   "note": "WARP and CI runners measure correctness, not performance"
 }}
 )",
@@ -492,9 +695,8 @@ void App::write_report(int exit_code) {
         (info.feature_level >> 8) & 0xF, info.shader_model >> 4, info.shader_model & 0xF, int(info.binding_tier),
         info.wave_lanes_min, info.wave_lanes_max, info.tearing, mem.local_usage / 1048576.0, mem.local_budget / 1048576.0,
         mem.shared_usage / 1048576.0, frames_, steps_, swap_ ? swap_->width() : 0, swap_ ? swap_->height() : 0,
-        cpu_frame_ms_, world_ms_, gpu_ms_, spans, s.rapier.bodies, s.rapier.colliders, s.rapier.awake, s.rays, s.rays_hit,
-        s.rapier_ms, world_->grain_count(), s.heap_top, s.ground_misses, s.grains_ms, capture_.done,
-        capture_.grain_pixels, capture_.terrain_pixels, capture_.background_pixels);
+        cpu_frame_ms_, world_ms_, gpu_ms_, spans, scene, capture_.done,
+        capture_.grain_pixels, capture_.terrain_pixels, capture_.water_pixels, capture_.background_pixels);
 }
 
 }  // namespace app

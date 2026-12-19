@@ -60,6 +60,8 @@ function(dirt_shader file entry profile name)
 endfunction()
 dirt_shader(diagnostic.hlsl main cs_6_0 g_diagnostic_cs)
 dirt_shader(diagnostic.hlsl grains_main cs_6_0 g_diagnostic_grains_cs)
+dirt_shader(world_view.hlsl main cs_6_0 g_world_view_cs)
+dirt_shader(world_view.hlsl grains_main cs_6_0 g_world_view_grains_cs)
 dirt_shader(blit.hlsl vs_main vs_6_0 g_blit_vs)
 dirt_shader(blit.hlsl ps_main ps_6_0 g_blit_ps)
 dirt_shader(fill_test.hlsl main cs_6_0 g_fill_test_cs)
@@ -85,11 +87,15 @@ if(MSVC)
   target_compile_options(dirt_gpu PUBLIC /W4 /permissive- /utf-8 /Zc:__cplusplus)
 endif()
 
+# The game loop's GPU half (sim::World with the ground mirror and the GPU water).
+add_library(dirt_gpu_world STATIC src/gpu/world_gpu.cpp)
+target_link_libraries(dirt_gpu_world PUBLIC dirt_gpu dirt_sim)
+
 # ---- The application
 target_compile_definitions(dirt_world PUBLIC DIRT_HAS_TRACY)
 target_link_libraries(dirt_world PUBLIC Tracy::TracyClient)
 add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/options.cpp)
-target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu dirt_imgui SDL3::SDL3-static Tracy::TracyClient)
+target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_imgui SDL3::SDL3-static Tracy::TracyClient)
 set_target_properties(dirt_native PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 # ---- GPU tests (WARP in CI; a hardware adapter with --hardware)
@@ -110,8 +116,6 @@ target_compile_options(dirt_gpu_grains_tests PRIVATE /fp:precise)
 target_link_libraries(dirt_gpu_grains_tests PRIVATE dirt_gpu dirt_sim)
 add_test(NAME gpu_grains COMMAND dirt_gpu_grains_tests --warp ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 # The game loop with its GPU half: sim::World with GPU grains, the ground mirror and the GPU water.
-add_library(dirt_gpu_world STATIC src/gpu/world_gpu.cpp)
-target_link_libraries(dirt_gpu_world PUBLIC dirt_gpu dirt_sim)
 add_executable(dirt_gpu_world_tests tests/gpu_world_tests.cpp)
 target_link_libraries(dirt_gpu_world_tests PRIVATE dirt_gpu_world)
 add_test(NAME gpu_world COMMAND dirt_gpu_world_tests --warp ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
@@ -125,5 +129,7 @@ target_include_directories(dirt_water_bench PRIVATE tests)
 target_link_libraries(dirt_water_bench PRIVATE dirt_gpu)
 add_test(NAME water_bench COMMAND dirt_water_bench --warp --ticks 30 --json ${CMAKE_CURRENT_BINARY_DIR}/water_bench.json)
 add_test(NAME slump_bench COMMAND dirt_slump_bench --warp --repeat 1 --json ${CMAKE_CURRENT_BINARY_DIR}/slump_bench.json)
-# The application, headless-ish: a few hundred frames on WARP, writing a JSON report.
+# The application, headless-ish: a few hundred frames on WARP, writing a JSON report (the game's world by
+# default; the Phase 2 scene with --diag).
 add_test(NAME app_smoke COMMAND dirt_native --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report.json)
+add_test(NAME app_smoke_diag COMMAND dirt_native --diag --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report_diag.json)

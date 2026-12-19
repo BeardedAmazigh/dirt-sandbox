@@ -11,7 +11,7 @@ static bool to_u32(std::string_view s, uint32_t& out) {
 }
 
 const char* usage() {
-    return "dirt_native [--warp] [--debug] [--no-vsync] [--size W H] [--grains N] [--smoke FRAMES] [--report FILE]";
+    return "dirt_native [--warp] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE]";
 }
 
 std::optional<Options> parse(int argc, char** argv, std::string& error) {
@@ -27,6 +27,8 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
         if (a == "--warp") o.warp = true;
         else if (a == "--debug") o.debug = true;
         else if (a == "--no-vsync") o.vsync = false;
+        else if (a == "--diag") o.diag = true;
+        else if (a == "--cpu-grains") o.cpu_grains = true;
         else if (a == "--size") ok = next(o.width) && next(o.height) && o.width > 0 && o.height > 0;
         else if (a == "--grains") ok = next(o.grains) && o.grains <= 200000;
         else if (a == "--smoke") ok = next(o.smoke_frames) && o.smoke_frames > 0;

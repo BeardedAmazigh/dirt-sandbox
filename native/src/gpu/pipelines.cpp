@@ -5,6 +5,8 @@
 #include "g_blit_vs.h"
 #include "g_diagnostic_cs.h"
 #include "g_diagnostic_grains_cs.h"
+#include "g_world_view_cs.h"
+#include "g_world_view_grains_cs.h"
 #include "g_fill_test_cs.h"
 #include "g_slump_build_list_cs.h"
 #include "g_slump_commit_cs.h"
@@ -31,6 +33,8 @@ namespace gpu {
 namespace shaders {
 Bytecode diagnostic_cs() { return {g_diagnostic_cs, sizeof g_diagnostic_cs}; }
 Bytecode diagnostic_grains_cs() { return {g_diagnostic_grains_cs, sizeof g_diagnostic_grains_cs}; }
+Bytecode world_view_cs() { return {g_world_view_cs, sizeof g_world_view_cs}; }
+Bytecode world_view_grains_cs() { return {g_world_view_grains_cs, sizeof g_world_view_grains_cs}; }
 Bytecode blit_vs() { return {g_blit_vs, sizeof g_blit_vs}; }
 Bytecode blit_ps() { return {g_blit_ps, sizeof g_blit_ps}; }
 Bytecode fill_test_cs() { return {g_fill_test_cs, sizeof g_fill_test_cs}; }

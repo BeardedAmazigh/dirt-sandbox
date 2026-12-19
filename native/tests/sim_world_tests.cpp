@@ -4,10 +4,13 @@
 // scene's calls are replayed from the file; every step's bodies, grains and ground, and every frame's
 // step count and changed surface, must be the browser's to the bit.
 #include "core/jobs.hpp"
+#include "sim/riverbank_demo.hpp"
 #include "sim/world.hpp"
 #include "terrain/mapgen.hpp"
 
+#include <algorithm>
 #include <bit>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <format>
@@ -209,6 +212,45 @@ int main(int argc, char** argv) {
                 step, secs, secs * 1000 / std::max(step, 1), ops_done, bodies_checked, rects,
                 static_cast<unsigned long long>(s.tiles_rebuilt));
     std::printf("  first difference: bodies %d, grains %d, ground %d (-1: none)\n", first_body, first_grain, first_ground);
+
+    // The app's diagnostic scene (sim::RiverbankDemo, the same scene driven procedurally) on the CPU solver,
+    // 900 frames: the grains' volume is all accounted for, and the trench floor ends below the river's
+    // surface (so the GPU water must run into it: tests/gpu_world_tests.cpp). The terrain keeps its
+    // layers in f32, so its own sums drift by rounding over the many slumping moves: the same scene
+    // without grains gives that drift, and the grains must add nothing to it.
+    struct Demo { uint32_t spilled, left; double err, lowest, surface; };
+    auto run_demo = [&](bool pour) -> Demo {
+        auto made2 = sim::World::create(mapgen::build_map(&jobs), {&jobs, 4, {}});
+        if (!made2) { fail("demo world: " + made2.error().message); return {}; }
+        sim::World& w2 = **made2;
+        auto& t2 = w2.terrain();
+        sim::RiverbankDemo demo;
+        demo.pour = pour;
+        if (demo.x != site_x || demo.z != site_z || demo.dir != dir) fail("the demo's site is not the reference's");
+        w2.before_step = [&](sim::World& world) { demo(world, world.stats().steps); };
+        Demo o{};
+        o.surface = t2.height_at(demo.x, demo.z + demo.dir * 12) + w2.depth_at(demo.x, demo.z + demo.dir * 12);
+        const double v0 = t2.total_material();
+        for (int f = 0; f < 900; ++f)
+            if (!w2.frame(1.0 / 60)) { fail("demo frame"); break; }
+        o.spilled = demo.spilled;
+        o.left = w2.grains().count();
+        o.err = (t2.total_material() - v0) + o.left * sim::grain::VOL - o.spilled * sim::grain::VOL;
+        o.lowest = 1e9;
+        for (double d = 4; d <= 6; d += 0.25) o.lowest = std::min(o.lowest, t2.height_at(demo.x, demo.z + demo.dir * d));
+        return o;
+    };
+    {
+        const Demo g = run_demo(true), bare = run_demo(false);
+        std::printf("  demo scene (CPU solver): %u grains spilled, %u left; volume unaccounted for %.2e m3"
+                    " (%.2e without the grains: the terrain's f32 rounding); trench floor %.3f m, river surface %.3f m\n",
+                    g.spilled, g.left, g.err, bare.err, g.lowest, g.surface);
+        if (g.spilled != sim::RiverbankDemo::GRAINS) fail(std::format("{} grains spilled", g.spilled));
+        if (std::fabs(g.err - bare.err) > 1e-4) fail(std::format("the grains lose {} m3", g.err - bare.err));
+        if (std::fabs(bare.err) > 1e-3) fail(std::format("terrain drift {}", bare.err));
+        if (g.left >= g.spilled / 10) fail(std::format("{} grains left", g.left));
+        if (!(g.lowest < g.surface - 0.05)) fail("the trench does not reach below the river");
+    }
     std::printf("%s\n", failures ? "FAILED" : "passed");
     return failures ? 1 : 0;
 }
