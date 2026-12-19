@@ -26,14 +26,12 @@ const stream: number[] = [];
 import { Terrain, N } from '../../../src/terrain';
 import { Clods } from '../../../src/dirt';
 import { GranularSim, Bucket, Bed, BedSpec, GRAIN_R } from '../../../src/granular';
-import { JsCoordinator } from '../../../src/sim/coordPlan';
-import { Slab, SlabParams } from '../../../src/sim/grainSlab';
-import type { GrainBackend, GpuParams, Snapshot, StepInput } from '../../../src/sim/grainLayout';
+import { SyncGrains, hashF32 } from './sync_grains';
+import type { GpuParams } from '../../../src/sim/grainLayout';
 
 const K = 4;
 const STEPS = 640;
 const DT = 1 / 60;
-const PAIR_MARGIN = 0.03;
 
 await RAPIER.init();
 const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
@@ -41,128 +39,6 @@ const t0 = Date.now();
 const T = new Terrain(world);
 console.log(`terrain built in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
 
-/** The soil threads, synchronously: thread 0's coordinator and K slabs, halos passed in-process. */
-class SyncGrains implements GrainBackend {
-  readonly max: number;
-  busy = false; lost = false;
-  private seq = 0;
-  private snap: Snapshot | null = null;
-  private C: JsCoordinator;
-  private slabs: Slab[] = [];
-  private H: Float32Array;
-  private readonly V = N + 1;
-  /** Per step: hash and length of the step data, edits, slabs used. */
-  last = { dHash: 0, len: 0, nOps: 0, T: 0 };
-  constructor(private terrain: Terrain, cfg: GpuParams, private K: number) {
-    this.max = cfg.max;
-    const prm: SlabParams = {
-      R: cfg.R, cellS: cfg.cellS, gy: cfg.gy, muS: cfg.muS, muK: cfg.muK, muG: cfg.muG, omega: cfg.omega,
-      vMax: cfg.vMax, vFresh: cfg.vFresh, dvMax: cfg.dvMax, damp: cfg.damp, plate: cfg.plate, underFloor: cfg.underFloor, iters: cfg.iters,
-      tN: N, tV: this.V, tCell: terrain.cellSize, tHalf: terrain.half,
-    };
-    this.H = new Float32Array(this.V * this.V);
-    for (let i = 0; i < this.H.length; i++) this.H[i] = terrain.height(i);
-    terrain.takeGpuRect();
-    if (streamDir) writeFileSync(`${streamDir}/heights.f32`, this.H);
-    this.C = new JsCoordinator(prm);
-    for (let k = 0; k < K; k++) this.slabs.push(new Slab(prm, this.H)); // every thread's copy of the map is the same
-    this.iters = cfg.iters;
-  }
-  private iters: number;
-  get lastSeq() { return this.seq; }
-  private shapes: Float32Array | null = null;
-  setShapes(F: Float32Array) { for (const s of this.slabs) s.F = F; this.shapes = F; }
-  step(o: StepInput): number {
-    const seq = ++this.seq;
-    // The ground's changed rows (as WorkerGrains.ground for threads holding the whole map).
-    const r = this.terrain.takeGpuRect();
-    if (r) {
-      const V = this.V, z0 = Math.max(0, r[1]), z1 = Math.min(V - 1, r[3]), x0 = Math.max(0, r[0]), x1 = Math.min(V - 1, r[2]);
-      for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) { const i = z * V + x; this.H[i] = this.terrain.height(i); }
-    }
-    if (streamDir) {
-      // Per step: new shapes (length, or -1), the ground cells changed (rectangle and values, or -1), the step.
-      if (this.shapes) { stream.push(this.shapes.length); for (const f of this.shapes) stream.push(f); this.shapes = null; } else stream.push(-1);
-      if (r) {
-        const V = this.V, z0 = Math.max(0, r[1]), z1 = Math.min(V - 1, r[3]), x0 = Math.max(0, r[0]), x1 = Math.min(V - 1, r[2]);
-        stream.push(x0, z0, x1, z1);
-        for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) stream.push(this.H[z * V + x]);
-      } else stream.push(-1);
-      stream.push(o.n, o.h, o.substeps, o.nB, o.nBed, o.nOps, o.bkOff, o.bedOff, o.bedHOff, o.opsOff, o.len);
-      for (let i = 0; i < o.len; i++) stream.push(o.data[i]);
-    }
-    const D = o.data.slice(0, o.len);
-    this.last = { dHash: hashF32(D, D.length), len: o.len, nOps: o.nOps, T: 0 };
-    const plan = this.C.plan({ n: o.n, h: o.h, sub: o.substeps, nB: o.nB, nBed: o.nBed, bkOff: o.bkOff, nOps: o.nOps, opsOff: o.opsOff, D }, this.K);
-    if (!plan) { this.snap = { seq, n: 0, x: new Float32Array(0), v: new Float32Array(0) }; return seq; }
-    this.last.T = plan.T;
-    const S = this.slabs.slice(0, plan.T);
-    // grainWorker.ts solveSlab, every slab in lock step.
-    plan.slabs.forEach((p, k) => {
-      const s = S[k], L = p.m + p.g;
-      s.D = D; s.nB = o.nB; s.nBed = o.nBed; s.bkOff = o.bkOff; s.bedOff = o.bedOff; s.bedHOff = o.bedHOff;
-      s.ensure(L); s.m = p.m; s.g = p.g;
-      const st = p.state, X = s.X, V = s.V;
-      for (let i = 0; i < L; i++) {
-        const a = i * 8, q = i * 4;
-        X[q] = st[a]; X[q + 1] = st[a + 1]; X[q + 2] = st[a + 2]; X[q + 3] = st[a + 3];
-        V[q] = st[a + 4]; V[q + 1] = st[a + 5]; V[q + 2] = st[a + 6]; V[q + 3] = 0;
-      }
-    });
-    for (let sub = 0; sub < o.substeps; sub++) {
-      for (const s of S) { s.predict(o.h); s.buildHash(); s.gatherNeighbours(PAIR_MARGIN); }
-      for (let it = 0; it < this.iters; it++) {
-        for (const s of S) { s.contacts(); s.boundary(sub); }
-        // Every slab's halos, packed after its own iteration, then taken in by their receivers.
-        const sent = new Map<string, Float32Array>();
-        plan.slabs.forEach((p, k) => {
-          for (const snd of p.send) {
-            const d = new Float32Array(snd.idx.length * 6), X = S[k].X, P = S[k].P;
-            for (let j = 0; j < snd.idx.length; j++) {
-              const q = snd.idx[j] * 4, w = j * 6;
-              d[w] = X[q]; d[w + 1] = X[q + 1]; d[w + 2] = X[q + 2]; d[w + 3] = P[q]; d[w + 4] = P[q + 1]; d[w + 5] = P[q + 2];
-            }
-            sent.set(`${k}:${snd.to}`, d);
-          }
-        });
-        plan.slabs.forEach((p, k) => {
-          let at = p.m;
-          for (const rcv of p.recv) {
-            const d = sent.get(`${rcv.from}:${k}`)!, X = S[k].X, P = S[k].P;
-            for (let j = 0; j < rcv.count; j++) {
-              const q = (at + j) * 4, w = j * 6;
-              X[q] = d[w]; X[q + 1] = d[w + 1]; X[q + 2] = d[w + 2]; P[q] = d[w + 3]; P[q + 1] = d[w + 4]; P[q + 2] = d[w + 5];
-            }
-            at += rcv.count;
-          }
-        });
-      }
-      for (const s of S) s.finish(o.h);
-    }
-    plan.slabs.forEach((p, k) => {
-      const out = new Float32Array(p.m * 8), X = S[k].X, V = S[k].V;
-      for (let i = 0; i < p.m; i++) {
-        const a = i * 8, q = i * 4;
-        out[a] = X[q]; out[a + 1] = X[q + 1]; out[a + 2] = X[q + 2]; out[a + 3] = X[q + 3];
-        out[a + 4] = V[q]; out[a + 5] = V[q + 1]; out[a + 6] = V[q + 2];
-      }
-      this.C.take(k, out);
-    });
-    const { x, v } = this.C.snapshot(o.n);
-    this.snap = { seq, n: o.n, x, v };
-    return seq;
-  }
-  takeSnapshot() { const s = this.snap; this.snap = null; return s; }
-  idle() { return Promise.resolve(); }
-  destroy() {}
-}
-
-function hashF32(a: Float32Array | Uint8Array, n: number) {
-  const u = a instanceof Float32Array ? new Uint32Array(a.buffer, a.byteOffset, a.length) : a;
-  let h = 0x811c9dc5;
-  for (let i = 0; i < n; i++) { h ^= u[i]; h = Math.imul(h, 0x01000193) >>> 0; }
-  return h >>> 0;
-}
 const hashNums = (a: number[]) => hashF32(Float32Array.from(a), a.length);
 
 // ---------------------------------------------------------------- the scene
@@ -174,6 +50,22 @@ clods.add = (x: number, z: number, s: number, tint: number) => { clodLog.push(x,
 const sim = new GranularSim(scene, T, clods, null, 'main');
 const S = sim as unknown as Record<string, unknown>;
 const backend = new SyncGrains(T, (S.solverParams as () => GpuParams).call(sim), K);
+if (streamDir) {
+  const H0 = new Float32Array((N + 1) * (N + 1));
+  for (let i = 0; i < H0.length; i++) H0[i] = T.height(i);
+  writeFileSync(`${streamDir}/heights.f32`, H0);
+  // Per step: new shapes (length, or -1), the ground cells changed (rectangle and values, or -1), the step.
+  backend.onStep = (o, r, H, shapes) => {
+    if (shapes) { stream.push(shapes.length); for (const f of shapes) stream.push(f); } else stream.push(-1);
+    if (r) {
+      const V = N + 1, z0 = Math.max(0, r[1]), z1 = Math.min(V - 1, r[3]), x0 = Math.max(0, r[0]), x1 = Math.min(V - 1, r[2]);
+      stream.push(x0, z0, x1, z1);
+      for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) stream.push(H[z * V + x]);
+    } else stream.push(-1);
+    stream.push(o.n, o.h, o.substeps, o.nB, o.nBed, o.nOps, o.bkOff, o.bedOff, o.bedHOff, o.opsOff, o.len);
+    for (let i = 0; i < o.len; i++) stream.push(o.data[i]);
+  };
+}
 S.gpu = backend; S.solver = 'cpu';
 const cutLog: number[] = [];
 sim.onNativeCut = (x, y, z, vol, spread) => cutLog.push(x, y, z, vol, spread);

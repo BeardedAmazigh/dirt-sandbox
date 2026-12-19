@@ -45,3 +45,9 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_water_init_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
+# The game loop: the browser's Terrain, Rapier world, GranularSim (synchronous soil threads) and starting water,
+# run in the browser's own order (src/main.ts) on a river bank of the real map, in node.
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_world_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"
