@@ -39,6 +39,8 @@ Bytecode water_init_cs();
 Bytecode water_bed_cs();
 Bytecode water_flux_cs();
 Bytecode water_depth_cs();
+Bytecode water_flux_inplace_cs();
+Bytecode water_depth_inplace_cs();
 Bytecode water_summary_cs();
 Bytecode water_wet_cs();
 Bytecode grains_edits_cs();

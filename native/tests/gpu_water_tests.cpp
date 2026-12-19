@@ -80,6 +80,15 @@ int main(int argc, char** argv) {
     auto water = MUST(gpu::GpuWater::create(*dev, ring, slump.ground(), coarse()));
     std::printf("  video memory: water %.1f MB (the ground's %.1f MB is shared with slumping)\n", water.bytes() / 1048576.0,
                 slump.bytes() / 1048576.0);
+    // The Phase 3.2 layout (two state and two flux buffers, as the browser), run alongside: the default
+    // in-place layout must give the same grids, byte for byte, at every snapshot.
+    auto pp = MUST(gpu::GpuWater::create(*dev, ring, slump.ground(), coarse(), gpu::GpuWater::Layout::ping_pong));
+    std::printf("  ping-pong layout alongside: %.1f MB (in place saves %.1f MB)\n", pp.bytes() / 1048576.0,
+                (pp.bytes() - water.bytes()) / 1048576.0);
+    CHECK(pp.bytes() - water.bytes() == uint64_t(water::kFine) * water::kFine * 24, "in place saves {} bytes", pp.bytes() - water.bytes());
+    gpu::GpuWater::Snapshot ps;
+    gpu::GpuWater::Band pband;
+    int layout_diffs = 0;
 
     gpu::GpuWater::Snapshot s;
     gpu::GpuWater::Band band;
@@ -93,18 +102,33 @@ int main(int argc, char** argv) {
             int x0, z0, x1, z1;
             dig_rect(x0, z0, x1, z1);
             water.surface_changed(x0, z0, x1, z1);
+            pp.surface_changed(x0, z0, x1, z1);
         }
-        for (const auto& p : world_pushes(t)) water.push(p.x, p.z, p.vx, p.vz, p.strength);
+        for (const auto& p : world_pushes(t)) {
+            water.push(p.x, p.z, p.vx, p.vz, p.strength);
+            pp.push(p.x, p.z, p.vx, p.vz, p.strength);
+        }
         const uint32_t slot = ring.slot();
         auto* cl = MUST(ring.begin(*dev));
         if (water.collect(slot, band)) ++bands;
+        (void)pp.collect(slot, pband);
         water.record_tick(cl, slot);
+        pp.record_tick(cl, slot);
         const auto t0 = std::chrono::steady_clock::now();
         MUST(ring.end(*dev));
         if (t != kSnaps[snap]) continue;
         MUST(dev->wait_idle());
         tick_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         MUST(water.download(*dev, ring, s));
+        MUST(pp.download(*dev, ring, ps));
+        {
+            const bool same = std::memcmp(s.depth.data(), ps.depth.data(), s.depth.size() * 4) == 0 &&
+                              std::memcmp(s.wet.data(), ps.wet.data(), s.wet.size() * 4) == 0 &&
+                              std::memcmp(s.flux.data(), ps.flux.data(), s.flux.size() * 16) == 0 &&
+                              std::memcmp(s.summary.data(), ps.summary.data(), s.summary.size() * 16) == 0;
+            layout_diffs += !same;
+            CHECK(same, "tick {}: the in-place and ping-pong layouts differ", t);
+        }
         // This tick's band (if it copied one) must be the summary rows it copied.
         if (water.collect(slot, band)) {
             ++bands;
@@ -145,7 +169,9 @@ int main(int argc, char** argv) {
         }
         ++snap;
     }
-    std::printf("  bands read back: %d; one tick (2 steps + summary) %.2f ms on this adapter\n", bands, tick_ms);
+    std::printf("  layouts: in place and ping-pong identical at %zu of %zu snapshots (whole grid: depth, wet, flux, summary)\n",
+                kSnaps.size() - size_t(layout_diffs), kSnaps.size());
+    std::printf("  bands read back: %d; both layouts' ticks (2 steps + summary each) %.2f ms on this adapter\n", bands, tick_ms);
     CHECK(bands >= 100, "bands read back: {}", bands);
     // The wet map: the wettest of each coarse cell's four fine cells, as a byte.
     water.record_wet(MUST(ring.begin(*dev)));

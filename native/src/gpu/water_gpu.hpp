@@ -20,8 +20,15 @@ public:
     using Ground = GpuSlump::Ground;
     static constexpr uint32_t kBand = 96;  // coarse rows read back per band
 
+    /// How the state (wet, depth) and the flows are held.
+    enum class Layout {
+        in_place,   // one buffer each: a cell reads its own previous value from the buffer it writes (Phase 5;
+                    // the same results bit for bit, 96 MB less)
+        ping_pong,  // two of each, as the browser's WebGL textures (Phase 3.2)
+    };
     /// Builds the beds from `ground` and the water from `init`. Uploads once, then waits.
-    static Result<GpuWater> create(Device& d, FrameRing& ring, Ground ground, const water::Coarse& init);
+    static Result<GpuWater> create(Device& d, FrameRing& ring, Ground ground, const water::Coarse& init,
+                                   Layout layout = Layout::in_place);
 
     /// The ground changed in the vertex rectangle: its beds are rebuilt at the next tick.
     void surface_changed(int x0, int z0, int x1, int z1);
@@ -72,7 +79,8 @@ private:
     std::array<int32_t, FrameRing::kFrames> band_b0_{};  // -1: nothing copied in that slot
     std::vector<water::Push> pushes_;
     std::array<int32_t, 4> bed_dirty_{0, 0, -1, -1};
-    uint32_t cur_ = 0, band_ = 0;
+    Layout layout_ = Layout::in_place;
+    uint32_t cur_ = 0, band_ = 0;  // cur_: the buffer holding the newest state and flows (always 0 in place)
     bool read_skip_ = false;
     uint64_t bytes_ = 0;
 };

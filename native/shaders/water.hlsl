@@ -78,13 +78,9 @@ void init_main(uint3 id : SV_DispatchThreadID) {
     flux_out[i] = d > 0.0 ? float4(k.fxp, k.fxn, k.fzp, k.fzn) / 2.0 : float4(0.0, 0.0, 0.0, 0.0);
 }
 
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void flux_main(uint3 id : SV_DispatchThreadID) {
-    const int2 c = int2(id.xy);
-    const uint i = at(c);
+// The flux pass for one cell, from its own previous flows `f`.
+void flux_cell(int2 c, uint i, float4 f) {
     const float d = state_in[i].y;
-    float4 f = flux_in[i];
     // Machines dragging the water: the net flow out of their cell eased towards 45% of their velocity.
     for (uint k = 0; k < n_push; ++k) {
         const Push p = pushes[k];
@@ -107,13 +103,26 @@ void flux_main(uint3 id : SV_DispatchThreadID) {
     flux_out[i] = o;
 }
 
-// Reads the flows just written (flux_in = this step's new flux).
+// Two flux buffers (the browser's ping-pong): previous flows from flux_in, new ones to flux_out.
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
-void depth_main(uint3 id : SV_DispatchThreadID) {
+void flux_main(uint3 id : SV_DispatchThreadID) {
     const int2 c = int2(id.xy);
-    const uint i = at(c);
-    const float2 st = state_in[i];
+    flux_cell(c, at(c), flux_in[at(c)]);
+}
+
+// One flux buffer (Phase 5): a cell reads its own previous flows from the buffer it writes. No other
+// cell reads them in this pass (neighbours read depths only), so the result is the same, bit for bit.
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void flux_inplace_main(uint3 id : SV_DispatchThreadID) {
+    const int2 c = int2(id.xy);
+    flux_cell(c, at(c), flux_out[at(c)]);
+}
+
+// The depth pass for one cell, from its own previous state `st` and the flows just written (flux_in =
+// this step's new flux).
+void depth_cell(int2 c, uint i, float2 st) {
     const float d = st.y;
     const float4 f = flux_in[i];
     const float outf = f.x + f.y + f.z + f.w;
@@ -136,6 +145,23 @@ void depth_main(uint3 id : SV_DispatchThreadID) {
     if (s.x > NONE) nd = max(0.0, s.x - b);
     const float wet = nd > MIN_DEPTH ? 1.0 : max(0.0, st.x - DRY * DT);
     state_out[i] = float2(wet, nd);
+}
+
+// Two state buffers: previous state from state_in, new state to state_out.
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void depth_main(uint3 id : SV_DispatchThreadID) {
+    const int2 c = int2(id.xy);
+    depth_cell(c, at(c), state_in[at(c)]);
+}
+
+// One state buffer: a cell reads its own previous state from the buffer it writes. Neighbours read
+// flows only in this pass, so the result is the same, bit for bit.
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void depth_inplace_main(uint3 id : SV_DispatchThreadID) {
+    const int2 c = int2(id.xy);
+    depth_cell(c, at(c), state_out[at(c)]);
 }
 
 // Flow velocity at a fine cell (m/s), from the pipes on its four sides.

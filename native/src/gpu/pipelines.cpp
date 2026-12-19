@@ -17,6 +17,8 @@
 #include "g_water_bed_cs.h"
 #include "g_water_flux_cs.h"
 #include "g_water_depth_cs.h"
+#include "g_water_flux_inplace_cs.h"
+#include "g_water_depth_inplace_cs.h"
 #include "g_water_summary_cs.h"
 #include "g_water_wet_cs.h"
 #include "g_grains_edits_cs.h"
@@ -47,6 +49,8 @@ Bytecode water_init_cs() { return {g_water_init_cs, sizeof g_water_init_cs}; }
 Bytecode water_bed_cs() { return {g_water_bed_cs, sizeof g_water_bed_cs}; }
 Bytecode water_flux_cs() { return {g_water_flux_cs, sizeof g_water_flux_cs}; }
 Bytecode water_depth_cs() { return {g_water_depth_cs, sizeof g_water_depth_cs}; }
+Bytecode water_flux_inplace_cs() { return {g_water_flux_inplace_cs, sizeof g_water_flux_inplace_cs}; }
+Bytecode water_depth_inplace_cs() { return {g_water_depth_inplace_cs, sizeof g_water_depth_inplace_cs}; }
 Bytecode water_summary_cs() { return {g_water_summary_cs, sizeof g_water_summary_cs}; }
 Bytecode water_wet_cs() { return {g_water_wet_cs, sizeof g_water_wet_cs}; }
 Bytecode grains_edits_cs() { return {g_grains_edits_cs, sizeof g_grains_edits_cs}; }
