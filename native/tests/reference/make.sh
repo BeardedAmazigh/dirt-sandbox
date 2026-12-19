@@ -40,3 +40,8 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/grains_gpu_page.ts" --format iife --platform browser -o "$out/page.js" >/dev/null
 node "$here/run_grains_gpu_reference.mjs" "$out/page.js" "$out" "$here/../data"
 rm -rf "$out"
+# The starting water: the browser's WaterSim constructor (river and lake) over the real map, in node.
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_water_init_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"
