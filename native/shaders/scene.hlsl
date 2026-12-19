@@ -196,6 +196,7 @@ struct WaterOut {
     float4 pos : SV_Position;
     float3 world : WORLD;
     float depth : DEPTH;
+    float skirt : SKIRT;  // 1 on skirt vertices: water needs no skirts, and on a see-through surface they show
 };
 
 [RootSignature(RS)]
@@ -221,16 +222,16 @@ WaterOut water_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
         }
     WaterOut o;
     float y = wet ? sum / wet : h - 0.05;
-    if (skirt) y = h - 0.6 - step * 0.9;
     o.world = float3(ix * cell - half_extent, y, iz * cell - half_extent);
-    o.depth = skirt ? 0 : deepest;
+    o.depth = deepest;
+    o.skirt = skirt ? 1 : 0;
     o.pos = mul(float4(o.world, 1), view_proj);
     return o;
 }
 
 [RootSignature(RS)]
 Targets water_ps(WaterOut i) {
-    if (i.depth < 0.01) discard;
+    if (i.depth < 0.01 || i.skirt > 0) discard;
     // Shallow water shows the bed; deep water is a dark teal; the sky shows in it at grazing angles.
     float3 n = float3(0, 1, 0);
     float3 v = normalize(eye - i.world);
