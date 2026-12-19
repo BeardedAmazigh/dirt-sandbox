@@ -170,15 +170,16 @@ that is being cleared. Cost: 128 KB of flags, a 64 KB list, and a 16,384-thread 
   report (`water.tiles_worked`) and `water_bench.json`.
 - The smoke test checks that some, but not all, tiles are worked.
 
-CI result (WARP):
+CI result (WARP; runs 50546598418 and 50548947995, 21/21 tests pass):
 
 | Check | Result |
 |---|---|
+| First tick | every tile (16,384), as designed |
 | Tiled against ping-pong (every cell), whole grids | **identical at 5 of 5 snapshots** (depth, wet, flux, summary), on the five scenes with the dig and the pushes |
 | Tiles worked, water test scenes | 2.2–2.7 % (357–440 of 16,384) |
 | Tiles worked, the app's whole map (river, lake, trench) | 7.7 % (1,264 of 16,384) |
 | App scene | unchanged: 150 ticks, 74 bands, trench depth 0.235 m |
-| Work on WARP (not a speed result) | water bench tick 15 ms against 381 ms for every cell; app "water + ground" pass p99 51 ms, from 279 ms |
+| Work on WARP (not a speed result) | water bench tick 15–20 ms against 381–426 ms for every cell (two runs); app "water + ground" pass p99 51 ms, from 279 ms |
 
 The work drops in proportion to the wet area. How that turns into time on a real GPU (each listed tile
 is one 256-thread group, and the build pass is fixed cost) is for your `water_bench.json`.
