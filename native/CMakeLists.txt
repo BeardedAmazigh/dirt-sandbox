@@ -48,7 +48,7 @@ add_test(NAME ffi COMMAND dirt_ffi_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
 # Terrain: ground slumping (the browser's reference port; the flux versions), portable.
 add_library(dirt_terrain STATIC src/terrain/slump_reference.cpp src/terrain/slump_flux.cpp src/core/jobs.cpp
-  src/water/water_mirror.cpp src/water/water_init.cpp src/terrain/mapgen.cpp)
+  src/water/water_mirror.cpp src/water/water_init.cpp src/terrain/mapgen.cpp src/core/metrics.cpp)
 target_include_directories(dirt_terrain PUBLIC src)
 target_compile_features(dirt_terrain PUBLIC cxx_std_23)
 # The reference port must round exactly as JavaScript does: no fused multiply-adds.
@@ -85,6 +85,10 @@ add_test(NAME mapgen COMMAND dirt_mapgen_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests
 add_executable(dirt_water_init_tests tests/water_init_tests.cpp)
 target_link_libraries(dirt_water_init_tests PRIVATE dirt_terrain)
 add_test(NAME water_init COMMAND dirt_water_init_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+# Run measurements (frame-time summaries, process CPU and RAM).
+add_executable(dirt_metrics_tests tests/metrics_tests.cpp)
+target_link_libraries(dirt_metrics_tests PRIVATE dirt_terrain)
+add_test(NAME metrics COMMAND dirt_metrics_tests)
 # The ground's physics collider: native terrain -> Rapier through the FFI, against the browser.
 add_executable(dirt_colliders_tests tests/colliders_tests.cpp)
 target_link_libraries(dirt_colliders_tests PRIVATE dirt_engine dirt_terrain)

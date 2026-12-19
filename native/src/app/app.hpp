@@ -5,13 +5,17 @@
 
 #include "app/diag_world.hpp"
 #include "app/options.hpp"
+#include "app/gpu_usage.hpp"
 #include "core/jobs.hpp"
+#include "core/metrics.hpp"
 #include "gpu/grains_gpu.hpp"
 #include "gpu/world_gpu.hpp"
 #include "sim/riverbank_demo.hpp"
 #include "gpu/d3d12.hpp"
 #include "gpu/pipelines.hpp"
 
+#include <fstream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -42,6 +46,8 @@ private:
     void smoke_checks();
     gpu::Result<> capture_check();
     void write_report(int exit_code);
+    void measure(double wall_ms, double cpu_ms, uint64_t steps_before);
+    std::string run_json() const;
 
     Options opt_;
     SDL_Window* window_ = nullptr;
@@ -80,6 +86,22 @@ private:
     uint64_t frames_ = 0, steps_ = 0;
     double frame_ms_ = 0, cpu_frame_ms_ = 0, world_ms_ = 0;  // smoothed
     double gpu_ms_ = 0;
+    double last_world_ms_ = 0;                               // this frame's
+    // The run's measurements (after the warm-up frames; docs/NATIVE_PHASE5.md).
+    struct Run {
+        core::ProcessSampler proc;
+        core::ProcessUsage usage;                 // last sample
+        core::Series wall_ms, cpu_ms, world_ms, gpu_ms, gpu_busy;
+        std::map<std::string, core::Series> gpu_spans;
+        core::Series step_scene, step_grains, step_rapier, step_relax, colliders;  // ms a step / a frame
+        sim::World::Stats prev{};                 // totals at the previous frame
+        uint64_t vram_peak = 0, shared_peak = 0;
+        double next_sample_s = 0;
+        uint64_t measured = 0;
+        std::optional<double> gpu_busy_now;
+    } run_;
+    std::unique_ptr<GpuUsage> gpu_usage_;
+    std::ofstream trace_;
     bool show_overlay_ = true, quit_ = false;
     std::vector<std::string> failures_;  // smoke checks that failed
     struct Capture {

@@ -17,6 +17,8 @@ struct Options {
     uint32_t grains = 1470;     // --grains N (the Phase 2 scene's grain column)
     uint32_t smoke_frames = 0;  // --smoke N: run N frames, write the report, exit (0 when all checks pass)
     std::string report;         // --report FILE (JSON)
+    uint32_t warmup = 60;       // --warmup N: frames left out of the run's measurements (loading, first uploads)
+    std::string trace;          // --trace FILE: one CSV row per measured frame
 };
 
 /// Parses argv; on a bad argument returns nullopt and sets `error`.

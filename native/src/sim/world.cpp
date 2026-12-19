@@ -52,24 +52,28 @@ dirt::Result<> World::step() {
     auto t0 = clock::now();
     if (before_step) before_step(*this);
     stats_.actors_ms = ms_since(t0);
+    stats_.total_actors_ms += stats_.actors_ms;
     t0 = clock::now();
     {
         ZoneScopedN("Grains");
         grains_->step(STEP);
     }
     stats_.grains_ms = ms_since(t0);
+    stats_.total_grains_ms += stats_.grains_ms;
     t0 = clock::now();
     {
         ZoneScopedN("Rapier");
         if (auto r = phys_.step(); !r) return r;
     }
     stats_.rapier_ms = ms_since(t0);
+    stats_.total_rapier_ms += stats_.rapier_ms;
     t0 = clock::now();
     {
         ZoneScopedN("Relax");
         terrain_.relax(RELAX);
     }
     stats_.relax_ms = ms_since(t0);
+    stats_.total_relax_ms += stats_.relax_ms;
     ++stats_.steps;
     if (after_step) after_step(*this);
     return {};
@@ -96,6 +100,7 @@ dirt::Result<World::Frame> World::frame(double dt) {
     const auto t0 = std::chrono::steady_clock::now();
     if (auto r = colliders_.update(phys_, terrain_, dt); !r) return std::unexpected(r.error());
     stats_.colliders_ms = ms_since(t0);
+    stats_.total_colliders_ms += stats_.colliders_ms;
     stats_.tiles_rebuilt = colliders_.tiles_rebuilt();
     ++stats_.frames;
     return f;

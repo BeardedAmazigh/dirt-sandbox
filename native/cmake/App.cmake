@@ -94,8 +94,8 @@ target_link_libraries(dirt_gpu_world PUBLIC dirt_gpu dirt_sim)
 # ---- The application
 target_compile_definitions(dirt_world PUBLIC DIRT_HAS_TRACY)
 target_link_libraries(dirt_world PUBLIC Tracy::TracyClient)
-add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/options.cpp)
-target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_imgui SDL3::SDL3-static Tracy::TracyClient)
+add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/options.cpp src/app/gpu_usage.cpp)
+target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_imgui SDL3::SDL3-static Tracy::TracyClient pdh)
 set_target_properties(dirt_native PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 # ---- GPU tests (WARP in CI; a hardware adapter with --hardware)
@@ -131,5 +131,6 @@ add_test(NAME water_bench COMMAND dirt_water_bench --warp --ticks 30 --json ${CM
 add_test(NAME slump_bench COMMAND dirt_slump_bench --warp --repeat 1 --json ${CMAKE_CURRENT_BINARY_DIR}/slump_bench.json)
 # The application, headless-ish: a few hundred frames on WARP, writing a JSON report (the game's world by
 # default; the Phase 2 scene with --diag).
-add_test(NAME app_smoke COMMAND dirt_native --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report.json)
+add_test(NAME app_smoke COMMAND dirt_native --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report.json
+  --trace ${CMAKE_CURRENT_BINARY_DIR}/smoke_trace.csv)
 add_test(NAME app_smoke_diag COMMAND dirt_native --diag --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report_diag.json)

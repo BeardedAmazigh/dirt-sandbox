@@ -86,6 +86,8 @@ public:
         uint64_t steps = 0, frames = 0;
         double grains_ms = 0, rapier_ms = 0, relax_ms = 0, actors_ms = 0, colliders_ms = 0;  // last step / frame
         uint64_t tiles_rebuilt = 0;
+        // Sums over every step / frame so far (a frame's steps are the difference of two readings).
+        double total_actors_ms = 0, total_grains_ms = 0, total_rapier_ms = 0, total_relax_ms = 0, total_colliders_ms = 0;
     };
     const Stats& stats() const { return stats_; }
 

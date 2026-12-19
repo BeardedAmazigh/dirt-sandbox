@@ -129,6 +129,12 @@ std::expected<void, std::string> App::init(const Options& o) {
     scene_srv_ = *srv_slot;
     if (auto r = create_scene_texture(swap_->width(), swap_->height()); !r) return std::unexpected(err(r.error()));
 
+    gpu_usage_ = std::make_unique<GpuUsage>();
+    if (!o.trace.empty()) {
+        trace_.open(o.trace);
+        if (!trace_) return std::unexpected("cannot write the trace file " + o.trace);
+        trace_ << "frame,wall_ms,cpu_ms,world_ms,steps,gpu_ms,gpu_busy_percent,grains\n";
+    }
     if (!o.diag) {
         if (auto r = init_world(); !r) return r;
     } else {
@@ -293,8 +299,10 @@ int App::run() {
             continue;
         }
         const uint64_t now = SDL_GetPerformanceCounter();
+        const double wall_ms = double(now - last) * 1000.0 / freq;                // measured, in every mode
         const double dt = opt_.smoke_frames ? kStep : double(now - last) / freq;  // smoke runs are deterministic
         last = now;
+        const uint64_t steps_before = steps_;
         if (auto r = frame(dt); !r) {
             failures_.push_back("frame: " + err(r.error()));
             break;
@@ -302,7 +310,8 @@ int App::run() {
         ++frames_;
         const double ms = double(SDL_GetPerformanceCounter() - now) * 1000.0 / freq;
         cpu_frame_ms_ += (ms - cpu_frame_ms_) * 0.05;
-        frame_ms_ += (dt * 1000.0 - frame_ms_) * 0.05;
+        frame_ms_ += (wall_ms - frame_ms_) * 0.05;
+        measure(wall_ms, ms, steps_before);
         if (opt_.smoke_frames && frames_ >= opt_.smoke_frames) break;
         FrameMark;
     }
@@ -339,6 +348,7 @@ gpu::Result<> App::frame(double dt) {
     }
     const double wms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
     world_ms_ += (wms - world_ms_) * 0.05;
+    last_world_ms_ = wms;
 
     const uint32_t slot = ring_->slot();
     auto cl_r = ring_->begin(*dev_);
@@ -515,6 +525,17 @@ void App::world_overlay() {
     ImGui::Text("%.0f FPS  frame %.2f ms  CPU %.2f ms  GPU %.3f ms", frame_ms_ > 0 ? 1000.0 / frame_ms_ : 0.0, frame_ms_,
                 cpu_frame_ms_, gpu_ms_);
     for (auto& sp : timer_->last()) ImGui::Text("  GPU %-16s %.3f ms", sp.name, sp.ms);
+    {
+        const auto& u = run_.usage;
+        const auto f = run_.wall_ms.summary();
+        if (run_.measured)
+            ImGui::Text("Run: %.0f FPS average, %.0f FPS 1%% low; CPU %.0f%% of %u threads; RAM %.0f MB (peak %.0f MB); GPU busy %s",
+                        core::fps_of(f.mean), core::fps_of(f.worst_1pct), u.cpu_percent(), u.cores, u.working_set / 1048576.0,
+                        u.peak_working_set / 1048576.0,
+                        run_.gpu_busy_now ? std::format("{:.0f}%", *run_.gpu_busy_now).c_str() : "unavailable");
+        else
+            ImGui::TextDisabled("Run measurements start after %u warm-up frames", opt_.warmup);
+    }
     ImGui::Separator();
     ImGui::Text("Adapter: %s%s", info.name.c_str(), info.software ? " (software)" : "");
     ImGui::Text("VRAM: %.0f MB used of %.0f MB budget; ground mirror and water %.0f MB, grains %.1f MB", mem.local_usage / 1048576.0,
@@ -541,6 +562,16 @@ void App::smoke_checks() {
     expect(frames_ == opt_.smoke_frames, std::format("ran {} of {} frames", frames_, opt_.smoke_frames));
     expect(gpu_ms_ > 0, "no GPU timestamps");
     expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
+    // The run's measurements were taken (their values are only meaningful on real hardware).
+    if (opt_.smoke_frames > opt_.warmup) {
+        const auto f = run_.wall_ms.summary();
+        expect(run_.measured == opt_.smoke_frames - opt_.warmup, std::format("{} frames measured", run_.measured));
+        expect(f.mean > 0 && f.worst_1pct >= f.p50, "frame-time summary");
+        expect(run_.gpu_ms.count() > 0, "no GPU times measured");
+        expect(run_.usage.wall_s > 0 && run_.usage.user_s + run_.usage.kernel_s > 0, "no process CPU time measured");
+        expect(run_.usage.working_set > (64u << 20), std::format("working set {} bytes", run_.usage.working_set));
+        expect(!sim_ || run_.step_grains.count() > 0, "no step times measured");
+    }
     if (world_) {
         const auto& s = world_->stats();
         expect(steps_ >= opt_.smoke_frames, std::format("only {} fixed steps", steps_));
@@ -637,6 +668,90 @@ gpu::Result<> App::capture_check() {
     return {};
 }
 
+void App::measure(double wall_ms, double cpu_ms, uint64_t steps_before) {
+    // The warm-up (loading, first uploads, shader caches) is left out: the clock starts after it.
+    if (frames_ <= opt_.warmup) {
+        if (frames_ == opt_.warmup) {
+            run_.proc.restart();
+            run_.next_sample_s = 0;
+            if (sim_) run_.prev = sim_->stats();
+        }
+        return;
+    }
+    auto& r = run_;
+    ++r.measured;
+    r.wall_ms.add(wall_ms);
+    r.cpu_ms.add(cpu_ms);
+    r.world_ms.add(last_world_ms_);
+    const double gms = timer_ ? timer_->total_ms() : 0.0;
+    if (gms > 0) r.gpu_ms.add(gms);
+    if (timer_)
+        for (auto& sp : timer_->last()) r.gpu_spans[sp.name].add(sp.ms);
+    if (sim_) {
+        // This frame's steps: the difference of the running totals.
+        const auto& s = sim_->stats();
+        const uint64_t n = steps_ - steps_before;
+        if (n > 0) {
+            r.step_scene.add((s.total_actors_ms - r.prev.total_actors_ms) / double(n));
+            r.step_grains.add((s.total_grains_ms - r.prev.total_grains_ms) / double(n));
+            r.step_rapier.add((s.total_rapier_ms - r.prev.total_rapier_ms) / double(n));
+            r.step_relax.add((s.total_relax_ms - r.prev.total_relax_ms) / double(n));
+        }
+        r.colliders.add(s.total_colliders_ms - r.prev.total_colliders_ms);
+        r.prev = s;
+    }
+    // Twice a second: the process, the GPU's busy share, video memory.
+    r.usage = r.proc.sample();
+    if (r.usage.wall_s >= r.next_sample_s) {
+        r.next_sample_s = r.usage.wall_s + 0.5;
+        r.gpu_busy_now = gpu_usage_ ? gpu_usage_->sample() : std::nullopt;
+        if (r.gpu_busy_now) r.gpu_busy.add(*r.gpu_busy_now);
+        if (dev_) {
+            const auto m = dev_->memory();
+            r.vram_peak = std::max(r.vram_peak, m.local_usage);
+            r.shared_peak = std::max(r.shared_peak, m.shared_usage);
+        }
+    }
+    if (trace_)
+        trace_ << std::format("{},{:.4f},{:.4f},{:.4f},{},{:.4f},{},{}\n", frames_, wall_ms, cpu_ms, last_world_ms_,
+                              steps_ - steps_before, gms, r.gpu_busy_now ? std::format("{:.1f}", *r.gpu_busy_now) : "",
+                              sim_ ? sim_->grains().count() : (world_ ? world_->grain_count() : 0u));
+}
+
+std::string App::run_json() const {
+    const auto& r = run_;
+    const auto& u = r.usage;
+    const auto wall = r.wall_ms.summary();
+    std::string spans;
+    for (auto& [name, sr] : r.gpu_spans) spans += (spans.empty() ? "" : ", ") + core::json_summary(name, sr.summary());
+    std::string steps;
+    if (sim_)
+        steps = std::format(",\n    \"step_ms\": {{{}, {}, {}, {}}},\n    {}", core::json_summary("scene", r.step_scene.summary()),
+                            core::json_summary("grains", r.step_grains.summary()), core::json_summary("rapier", r.step_rapier.summary()),
+                            core::json_summary("slumping", r.step_relax.summary()), core::json_summary("colliders_ms_frame", r.colliders.summary()));
+    const auto busy = r.gpu_busy.summary();
+    const size_t terrain_bytes = sim_ ? sim_->terrain().store().bytes() : 0;
+    return std::format(
+        R"J("run": {{
+    "warmup_frames": {}, "frames_measured": {}, "seconds": {:.3f}, "vsync": {},
+    "fps": {{"average": {:.2f}, "low_1pct": {:.2f}, "from_p99_frame": {:.2f}}},
+    {},
+    {},
+    {},
+    {},
+    "gpu_spans_ms": {{{}}}{},
+    "cpu": {{"process_percent": {:.2f}, "threads": {}, "user_s": {:.3f}, "kernel_s": {:.3f}}},
+    "ram_mb": {{"working_set": {:.1f}, "peak_working_set": {:.1f}, "terrain_store": {:.1f}}},
+    "vram_mb": {{"peak_local_usage": {:.1f}, "peak_shared_usage": {:.1f}}},
+    "gpu_busy_percent": {{"available": {}, "samples": {}, "mean": {:.1f}, "max": {:.1f}}}
+  }},)J",
+        opt_.warmup, r.measured, u.wall_s, opt_.vsync, core::fps_of(wall.mean), core::fps_of(wall.worst_1pct), core::fps_of(wall.p99),
+        core::json_summary("frame_ms", wall), core::json_summary("frame_cpu_ms", r.cpu_ms.summary()),
+        core::json_summary("world_ms", r.world_ms.summary()), core::json_summary("gpu_ms", r.gpu_ms.summary()), spans, steps,
+        u.cpu_percent(), u.cores, u.user_s, u.kernel_s, u.working_set / 1048576.0, u.peak_working_set / 1048576.0,
+        terrain_bytes / 1048576.0, r.vram_peak / 1048576.0, r.shared_peak / 1048576.0, busy.count > 0, busy.count, busy.mean, busy.max);
+}
+
 void App::write_report(int exit_code) {
     if (opt_.report.empty()) return;
     const auto& info = dev_ ? dev_->info() : gpu::AdapterInfo{};
@@ -686,6 +801,7 @@ void App::write_report(int exit_code) {
   "timing_ms_smoothed": {{"frame_cpu": {:.3f}, "world": {:.3f}, "gpu": {:.4f}}},
   "gpu_spans_last_frame": [{}],
   {}
+  {}
   "capture": {{"done": {}, "grain_pixels": {}, "terrain_pixels": {}, "water_pixels": {}, "background_pixels": {}}},
   "note": "WARP and CI runners measure correctness, not performance"
 }}
@@ -695,7 +811,7 @@ void App::write_report(int exit_code) {
         (info.feature_level >> 8) & 0xF, info.shader_model >> 4, info.shader_model & 0xF, int(info.binding_tier),
         info.wave_lanes_min, info.wave_lanes_max, info.tearing, mem.local_usage / 1048576.0, mem.local_budget / 1048576.0,
         mem.shared_usage / 1048576.0, frames_, steps_, swap_ ? swap_->width() : 0, swap_ ? swap_->height() : 0,
-        cpu_frame_ms_, world_ms_, gpu_ms_, spans, scene, capture_.done,
+        cpu_frame_ms_, world_ms_, gpu_ms_, spans, run_json(), scene, capture_.done,
         capture_.grain_pixels, capture_.terrain_pixels, capture_.water_pixels, capture_.background_pixels);
 }
 

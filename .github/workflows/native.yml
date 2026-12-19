@@ -46,6 +46,7 @@ jobs:
             native/build/Release/dirt_native.exe
             native/build/smoke_report.json
             native/build/smoke_report.bmp
+            native/build/smoke_trace.csv
             native/build/slump_bench.json
             native/build/water_bench.json
           if-no-files-found: warn
@@ -69,9 +70,11 @@ jobs:
           Keys: F1 overlay, V vsync on/off, Esc quit.
           Options: --cpu-grains (grains on the CPU threads), --diag (the earlier Phase 2 test scene).
 
-          Performance report (open a terminal in this folder):
-            dirt_native.exe --smoke 600 --report report.json
-          then send report.json. Other options: --no-vsync  --warp (software GPU)  --size W H
+          Performance report (open a terminal in this folder), about 20 seconds:
+            dirt_native.exe --smoke 1200 --no-vsync --report report.json --trace trace.csv
+          then send report.json and trace.csv. They hold FPS (average and 1% low), frame, CPU, GPU and
+          per-pass times, CPU and GPU use, RAM and VRAM. Also once with vsync (leave out --no-vsync).
+          Other options: --warmup N (frames left out, default 60)  --warp (software GPU)  --size W H
 
           Ground slumping benchmark (browser method vs new CPU threads vs GPU), takes about a minute:
             dirt_slump_bench.exe --json slump_bench.json

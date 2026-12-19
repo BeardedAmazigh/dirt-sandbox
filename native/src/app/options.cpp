@@ -11,7 +11,7 @@ static bool to_u32(std::string_view s, uint32_t& out) {
 }
 
 const char* usage() {
-    return "dirt_native [--warp] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE]";
+    return "dirt_native [--warp] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv]";
 }
 
 std::optional<Options> parse(int argc, char** argv, std::string& error) {
@@ -32,9 +32,10 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
         else if (a == "--size") ok = next(o.width) && next(o.height) && o.width > 0 && o.height > 0;
         else if (a == "--grains") ok = next(o.grains) && o.grains <= 200000;
         else if (a == "--smoke") ok = next(o.smoke_frames) && o.smoke_frames > 0;
-        else if (a == "--report") {
+        else if (a == "--warmup") ok = next(o.warmup);
+        else if (a == "--report" || a == "--trace") {
             ok = i + 1 < argc;
-            if (ok) o.report = argv[++i];
+            if (ok) (a == "--report" ? o.report : o.trace) = argv[++i];
         } else ok = false;
         if (!ok) {
             error = "bad argument: " + std::string(a) + "\nusage: " + usage();
