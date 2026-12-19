@@ -51,3 +51,9 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_world_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
+# The ground's per-vertex colours: the browser's Terrain.colorFor over the real map, in six windows before and
+# after a script of edits and over the whole map at a stride, in node.
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_ground_colour_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"

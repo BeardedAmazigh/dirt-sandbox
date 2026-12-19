@@ -85,6 +85,15 @@ add_test(NAME mapgen COMMAND dirt_mapgen_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests
 add_executable(dirt_water_init_tests tests/water_init_tests.cpp)
 target_link_libraries(dirt_water_init_tests PRIVATE dirt_terrain)
 add_test(NAME water_init COMMAND dirt_water_init_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+# The ground's per-vertex colours against the browser's Terrain.colorFor (Phase 6).
+add_executable(dirt_ground_colour_tests tests/ground_colour_tests.cpp)
+target_link_libraries(dirt_ground_colour_tests PRIVATE dirt_terrain)
+if(MSVC)
+  target_compile_options(dirt_ground_colour_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_ground_colour_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME ground_colour COMMAND dirt_ground_colour_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 # Run measurements (frame-time summaries, process CPU and RAM).
 add_executable(dirt_metrics_tests tests/metrics_tests.cpp)
 target_link_libraries(dirt_metrics_tests PRIVATE dirt_terrain)
