@@ -600,7 +600,9 @@ void App::smoke_checks() {
     const uint64_t px = uint64_t(swap_->width()) * swap_->height();
     expect(capture_.terrain_pixels > px / 10, std::format("{} ground pixels of {}", capture_.terrain_pixels, px));
     expect(capture_.water_pixels > 1000, std::format("{} water pixels in the frame", capture_.water_pixels));
-    expect(view_count_ == 0 || capture_.grain_pixels > 20, std::format("{} grain pixels for {} grains", capture_.grain_pixels, view_count_));
+    // A grain is about 0.1 m across: a pixel or two at the camera's distance, so ask for a quarter of a pixel each.
+    expect(view_count_ == 0 || (capture_.grain_pixels > 0 && capture_.grain_pixels * 4 >= view_count_),
+           std::format("{} grain pixels for {} grains", capture_.grain_pixels, view_count_));
     expect(capture_.background_pixels == 0, std::format("{} pixels drawn by nothing", capture_.background_pixels));
     const auto& rs = renderer_->stats();
     expect(rs.chunks[0] > 0 && rs.culled > 0, std::format("chunks {} {} {} {}, {} culled", rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled));
