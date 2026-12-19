@@ -109,6 +109,12 @@ target_compile_definitions(dirt_gpu_grains_tests PRIVATE DIRT_GPU_GRAINS)
 target_compile_options(dirt_gpu_grains_tests PRIVATE /fp:precise)
 target_link_libraries(dirt_gpu_grains_tests PRIVATE dirt_gpu dirt_sim)
 add_test(NAME gpu_grains COMMAND dirt_gpu_grains_tests --warp ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+# The game loop with its GPU half: sim::World with GPU grains, the ground mirror and the GPU water.
+add_library(dirt_gpu_world STATIC src/gpu/world_gpu.cpp)
+target_link_libraries(dirt_gpu_world PUBLIC dirt_gpu dirt_sim)
+add_executable(dirt_gpu_world_tests tests/gpu_world_tests.cpp)
+target_link_libraries(dirt_gpu_world_tests PRIVATE dirt_gpu_world)
+add_test(NAME gpu_world COMMAND dirt_gpu_world_tests --warp ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 # The slumping benchmark (CPU reference, flux 1 thread / all threads, GPU). CI runs it once on WARP
 # to see that it works; its numbers only mean something on real hardware.
 add_executable(dirt_slump_bench tools/slump_bench.cpp)
