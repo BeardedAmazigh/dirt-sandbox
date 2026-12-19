@@ -22,13 +22,15 @@ public:
 
     /// How the state (wet, depth) and the flows are held.
     enum class Layout {
-        in_place,   // one buffer each: a cell reads its own previous value from the buffer it writes (Phase 5;
-                    // the same results bit for bit, 96 MB less)
-        ping_pong,  // two of each, as the browser's WebGL textures (Phase 3.2)
+        tiles,      // in place, and only the tiles that can change are worked (Phase 5.4; the same results)
+        in_place,   // one buffer each, every cell every step: a cell reads its own previous value from the
+                    // buffer it writes (Phase 5.3; the same results bit for bit, 96 MB less)
+        ping_pong,  // two of each, every cell every step, as the browser's WebGL textures (Phase 3.2)
     };
+    static constexpr uint32_t kTileCells = 16, kTilesSide = water::kFine / kTileCells, kTiles = kTilesSide * kTilesSide;
     /// Builds the beds from `ground` and the water from `init`. Uploads once, then waits.
     static Result<GpuWater> create(Device& d, FrameRing& ring, Ground ground, const water::Coarse& init,
-                                   Layout layout = Layout::in_place);
+                                   Layout layout = Layout::tiles);
 
     /// The ground changed in the vertex rectangle: its beds are rebuilt at the next tick.
     void surface_changed(int x0, int z0, int x1, int z1);
@@ -63,6 +65,10 @@ public:
     Resource& flux() { return flux_[cur_]; }    // float4 per fine cell
     Resource& bed() { return bed_; }            // float per fine cell
     uint64_t bytes() const { return bytes_; }
+    Layout layout() const { return layout_; }
+    /// Tiles worked by the newest tick read back (`collect` reads it with the band), -1 before any.
+    /// Every tile in the other layouts.
+    int64_t active_tiles() const { return active_tiles_; }
 
 private:
     GpuWater() = default;
@@ -72,6 +78,15 @@ private:
     Ground ground_{};
     Com<ID3D12RootSignature> root_;
     Pipeline init_, bed_pass_, flux_pass_, depth_pass_, summary_pass_, wet_pass_;
+    Pipeline build_, args_, flux_tiles_, depth_tiles_, summary_tiles_;
+    Com<ID3D12CommandSignature> dispatch_;
+    std::array<Resource, 2> flags_;  // tiles flagged in the previous tick / this one (alternating)
+    Resource list_;                  // dispatch groups, count, tiles
+    std::array<Resource, FrameRing::kFrames> tiles_rb_;
+    std::array<bool, FrameRing::kFrames> tiles_copied_{};
+    uint32_t parity_ = 0;
+    bool full_ = true;               // the first tick works every cell (and writes every summary)
+    int64_t active_tiles_ = -1;
     std::array<Resource, 2> state_, flux_;
     Resource bed_, statics_, summary_, wet_map_;
     std::array<Resource, FrameRing::kFrames> push_buf_, band_buf_;

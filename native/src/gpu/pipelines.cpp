@@ -19,6 +19,11 @@
 #include "g_water_depth_cs.h"
 #include "g_water_flux_inplace_cs.h"
 #include "g_water_depth_inplace_cs.h"
+#include "g_water_build_cs.h"
+#include "g_water_args_cs.h"
+#include "g_water_flux_tiles_cs.h"
+#include "g_water_depth_tiles_cs.h"
+#include "g_water_summary_tiles_cs.h"
 #include "g_water_summary_cs.h"
 #include "g_water_wet_cs.h"
 #include "g_grains_edits_cs.h"
@@ -51,6 +56,11 @@ Bytecode water_flux_cs() { return {g_water_flux_cs, sizeof g_water_flux_cs}; }
 Bytecode water_depth_cs() { return {g_water_depth_cs, sizeof g_water_depth_cs}; }
 Bytecode water_flux_inplace_cs() { return {g_water_flux_inplace_cs, sizeof g_water_flux_inplace_cs}; }
 Bytecode water_depth_inplace_cs() { return {g_water_depth_inplace_cs, sizeof g_water_depth_inplace_cs}; }
+Bytecode water_build_cs() { return {g_water_build_cs, sizeof g_water_build_cs}; }
+Bytecode water_args_cs() { return {g_water_args_cs, sizeof g_water_args_cs}; }
+Bytecode water_flux_tiles_cs() { return {g_water_flux_tiles_cs, sizeof g_water_flux_tiles_cs}; }
+Bytecode water_depth_tiles_cs() { return {g_water_depth_tiles_cs, sizeof g_water_depth_tiles_cs}; }
+Bytecode water_summary_tiles_cs() { return {g_water_summary_tiles_cs, sizeof g_water_summary_tiles_cs}; }
 Bytecode water_summary_cs() { return {g_water_summary_cs, sizeof g_water_summary_cs}; }
 Bytecode water_wet_cs() { return {g_water_wet_cs, sizeof g_water_wet_cs}; }
 Bytecode grains_edits_cs() { return {g_grains_edits_cs, sizeof g_grains_edits_cs}; }

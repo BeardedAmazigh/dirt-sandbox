@@ -80,8 +80,9 @@ int main(int argc, char** argv) {
     auto water = MUST(gpu::GpuWater::create(*dev, ring, slump.ground(), coarse()));
     std::printf("  video memory: water %.1f MB (the ground's %.1f MB is shared with slumping)\n", water.bytes() / 1048576.0,
                 slump.bytes() / 1048576.0);
-    // The Phase 3.2 layout (two state and two flux buffers, as the browser), run alongside: the default
-    // in-place layout must give the same grids, byte for byte, at every snapshot.
+    // The Phase 3.2 layout (two state and two flux buffers, as the browser, every cell every step), run
+    // alongside: the default layout (one buffer each, only the tiles that can change) must give the same
+    // grids, byte for byte, at every snapshot.
     auto pp = MUST(gpu::GpuWater::create(*dev, ring, slump.ground(), coarse(), gpu::GpuWater::Layout::ping_pong));
     std::printf("  ping-pong layout alongside: %.1f MB (in place saves %.1f MB)\n", pp.bytes() / 1048576.0,
                 (pp.bytes() - water.bytes()) / 1048576.0);
@@ -127,7 +128,11 @@ int main(int argc, char** argv) {
                               std::memcmp(s.flux.data(), ps.flux.data(), s.flux.size() * 16) == 0 &&
                               std::memcmp(s.summary.data(), ps.summary.data(), s.summary.size() * 16) == 0;
             layout_diffs += !same;
-            CHECK(same, "tick {}: the in-place and ping-pong layouts differ", t);
+            CHECK(same, "tick {}: the tiled in-place and ping-pong layouts differ", t);
+            std::printf("  tick %3d: %lld of %u tiles worked (%.1f%%)\n", t, static_cast<long long>(water.active_tiles()),
+                        gpu::GpuWater::kTiles, 100.0 * double(water.active_tiles()) / gpu::GpuWater::kTiles);
+            CHECK(water.active_tiles() > 0 && water.active_tiles() < int64_t(gpu::GpuWater::kTiles), "tick {}: {} tiles worked", t,
+                  water.active_tiles());
         }
         // This tick's band (if it copied one) must be the summary rows it copied.
         if (water.collect(slot, band)) {
@@ -169,7 +174,7 @@ int main(int argc, char** argv) {
         }
         ++snap;
     }
-    std::printf("  layouts: in place and ping-pong identical at %zu of %zu snapshots (whole grid: depth, wet, flux, summary)\n",
+    std::printf("  layouts: tiled in place and ping-pong identical at %zu of %zu snapshots (whole grid: depth, wet, flux, summary)\n",
                 kSnaps.size() - size_t(layout_diffs), kSnaps.size());
     std::printf("  bands read back: %d; both layouts' ticks (2 steps + summary each) %.2f ms on this adapter\n", bands, tick_ms);
     CHECK(bands >= 100, "bands read back: {}", bands);

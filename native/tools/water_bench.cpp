@@ -1,8 +1,8 @@
 // GPU water benchmark: the cost of one 30 Hz water tick (beds when changed, two pipe steps, the
 // summary, a band copy) measured with GPU timestamps, plus the wet map and the CPU time to record.
-// The water passes cover every cell every step (as in the browser), so the cost does not depend on how
-// much water there is. Also times the Phase 3.2 ping-pong layout's tick alongside the default in-place
-// one (the same results; which is faster depends on the GPU). Writes JSON.
+// The default layout works only the 16 x 16-cell tiles that can change (Phase 5.4), so the cost now
+// depends on how much of the map is wet; the browser's ping-pong layout, every cell every step, is
+// timed alongside (the same results). Writes JSON.
 //
 // Numbers from CI (WARP, a software GPU) say nothing about real hardware: run it on the PC.
 //   dirt_water_bench [--json out.json] [--warp] [--ticks N]
@@ -130,6 +130,7 @@ int main(int argc, char** argv) {
                 tk.mean, tk.median, tk.p95, gpu_tick.size(), tk.mean * 30 / 1000 * 100);
     std::printf("  ping-pong layout mean %.3f ms  median %.3f  p95 %.3f   (Phase 3.2 layout, %.0f MB more video memory)\n", tp.mean,
                 tp.median, tp.p95, (pp.bytes() - water.bytes()) / 1048576.0);
+    std::printf("tiles worked       %lld of %u\n", static_cast<long long>(water.active_tiles()), gpu::GpuWater::kTiles);
     std::printf("wet map (GPU)      mean %.3f ms\n", wt.mean);
     std::printf("beds, 16 m square  mean %.3f ms\n", bd.mean);
     std::printf("recording (CPU)    mean %.3f ms per tick\n", rc.mean);
@@ -137,8 +138,8 @@ int main(int argc, char** argv) {
     if (!json_path.empty())
         std::ofstream(json_path, std::ios::binary)
             << std::format("{{\n  \"gpu\": \"{}\",\n  \"ticks\": {},\n  \"tick_ms\": {{\"mean\": {:.4f}, \"median\": {:.4f}, \"p95\": {:.4f}}},\n"
-                           "  \"tick_ping_pong_ms\": {{\"mean\": {:.4f}, \"median\": {:.4f}, \"p95\": {:.4f}}},\n  \"layout\": \"in_place\",\n  \"wet_ms\": {:.4f},\n  \"bed_ms\": {:.4f},\n  \"record_cpu_ms\": {:.4f},\n  \"bands\": {},\n  \"video_mb\": {:.1f}\n}}\n",
-                           dev->info().name, gpu_tick.size(), tk.mean, tk.median, tk.p95, tp.mean, tp.median, tp.p95, wt.mean, bd.mean, rc.mean, bands,
+                           "  \"tick_ping_pong_ms\": {{\"mean\": {:.4f}, \"median\": {:.4f}, \"p95\": {:.4f}}},\n  \"layout\": \"tiles\",\n  \"tiles_worked\": {},\n  \"tiles_total\": {},\n  \"wet_ms\": {:.4f},\n  \"bed_ms\": {:.4f},\n  \"record_cpu_ms\": {:.4f},\n  \"bands\": {},\n  \"video_mb\": {:.1f}\n}}\n",
+                           dev->info().name, gpu_tick.size(), tk.mean, tk.median, tk.p95, tp.mean, tp.median, tp.p95, water.active_tiles(), gpu::GpuWater::kTiles, wt.mean, bd.mean, rc.mean, bands,
                            water.bytes() / 1048576.0);
     return 0;
 }

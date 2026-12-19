@@ -549,6 +549,8 @@ void App::world_overlay() {
     ImGui::Text("Water (GPU): %llu ticks at 30 Hz, %llu bands read back; ground uploads %llu (%.2f MB)",
                 static_cast<unsigned long long>(gs.ticks), static_cast<unsigned long long>(gs.bands),
                 static_cast<unsigned long long>(gs.uploads), gs.uploaded_bytes / 1048576.0);
+    ImGui::Text("  tiles worked: %lld of %u (16 x 16 cells; dry, still tiles are skipped)",
+                static_cast<long long>(wgpu_->water().active_tiles()), gpu::GpuWater::kTiles);
     ImGui::Text("Trench water depth: %.2f m", double(sim_->depth_at(demo_.x, demo_.z + demo_.dir * 5)));
     ImGui::Separator();
     ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured (no machines until Phase 6)");
@@ -590,6 +592,8 @@ void App::smoke_checks() {
            std::format("{} grains poured", demo_.spilled));
     expect(wgpu_->stats().ticks * 2 + 2 >= opt_.smoke_frames, std::format("{} water ticks", wgpu_->stats().ticks));
     expect(wgpu_->stats().bands > 0, "no water bands read back");
+    const int64_t tiles = wgpu_->water().active_tiles();
+    expect(tiles > 0 && tiles < int64_t(gpu::GpuWater::kTiles), std::format("{} water tiles worked", tiles));
     expect(wgpu_->stats().uploads > 0, "the ground mirror was never updated");
     expect(s.tiles_rebuilt > 1024, std::format("{} collider tiles rebuilt", s.tiles_rebuilt));
     expect(capture_.water_pixels > 1000, std::format("{} water pixels in the frame", capture_.water_pixels));
@@ -784,12 +788,12 @@ void App::write_report(int exit_code) {
             "last_step_ms": {{"scene": {:.4f}, "grains": {:.4f}, "rapier": {:.4f}, "slumping": {:.4f}}}, "colliders_ms": {:.4f}}},
   "grains": {{"solver": "{}", "in_play": {}, "poured": {}}},
   "water": {{"ticks": {}, "bands": {}, "ground_uploads": {}, "ground_uploaded_mb": {:.3f}, "trench_depth_m": {:.3f},
-            "gpu_mb": {:.1f}}},
+            "gpu_mb": {:.1f}, "tiles_worked": {}, "tiles_total": {}}},
   "gpu_memory_mb": {{"water": {:.1f}, "ground_mirror": {:.1f}, "grains": {:.1f}, "view": {:.1f}, "tracked_total": {:.1f}}},)J",
             s.steps, s.frames, s.tiles_rebuilt, rc ? rc->bodies : 0, rc ? rc->colliders : 0, s.actors_ms, s.grains_ms,
             s.rapier_ms, s.relax_ms, s.colliders_ms, gpu_grains_ ? "gpu" : "cpu", sim_->grains().count(), demo_.spilled,
             g.ticks, g.bands, g.uploads, g.uploaded_bytes / 1048576.0, double(sim_->depth_at(demo_.x, demo_.z + demo_.dir * 5)),
-            wgpu_->bytes() / 1048576.0, water_b / 1048576.0, mirror_b / 1048576.0, grains_b / 1048576.0, view_b / 1048576.0,
+            wgpu_->bytes() / 1048576.0, wgpu_->water().active_tiles(), gpu::GpuWater::kTiles, water_b / 1048576.0, mirror_b / 1048576.0, grains_b / 1048576.0, view_b / 1048576.0,
             (water_b + mirror_b + grains_b + view_b) / 1048576.0);
     }
     std::string fails;

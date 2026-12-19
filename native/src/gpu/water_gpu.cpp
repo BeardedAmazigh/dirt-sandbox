@@ -15,8 +15,17 @@ constexpr auto kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 struct Constants {
     uint32_t n_push, a0, b0, a1, b1, verts, pad0, pad1;
 };
-// Root parameters: 0 constants, 1..9 SRV t0..t8, 10..15 UAV u0..u5.
-enum : uint32_t { kConst = 0, kT0 = 1, kU0 = 10 };
+// Root parameters: 0 constants, 1..11 SRV t0..t10, 12..19 UAV u0..u7.
+enum : uint32_t { kConst = 0, kT0 = 1, kU0 = 12, kSrvs = 11, kUavs = 8 };
+constexpr auto kListRead = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                           D3D12_RESOURCE_STATE_COPY_SOURCE;
+
+void uav_barrier(ID3D12GraphicsCommandList* cl) {
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    b.UAV.pResource = nullptr;  // every UAV access before against every one after
+    cl->ResourceBarrier(1, &b);
+}
 
 D3D12_GPU_VIRTUAL_ADDRESS va(const Resource& r) { return r.res->GetGPUVirtualAddress(); }
 }  // namespace
@@ -26,6 +35,7 @@ Result<GpuWater> GpuWater::create(Device& d, FrameRing& ring, Ground ground, con
     w.ground_ = ground;
     w.layout_ = layout;
     const bool pp = layout == Layout::ping_pong;
+    w.full_ = true;
     {
         auto b = shaders::water_flux_cs();
         if (auto c = check(d.raw()->CreateRootSignature(0, b.data, b.size, IID_PPV_ARGS(&w.root_)), "water root signature"); !c)
@@ -36,7 +46,12 @@ Result<GpuWater> GpuWater::create(Device& d, FrameRing& ring, Ground ground, con
                               P{&w.flux_pass_, pp ? shaders::water_flux_cs() : shaders::water_flux_inplace_cs(), L"water flux"},
                               P{&w.depth_pass_, pp ? shaders::water_depth_cs() : shaders::water_depth_inplace_cs(), L"water depth"},
                               P{&w.summary_pass_, shaders::water_summary_cs(), L"water summary"},
-                              P{&w.wet_pass_, shaders::water_wet_cs(), L"water wet"}}) {
+                              P{&w.wet_pass_, shaders::water_wet_cs(), L"water wet"},
+                              P{&w.build_, shaders::water_build_cs(), L"water tiles build"},
+                              P{&w.args_, shaders::water_args_cs(), L"water tiles args"},
+                              P{&w.flux_tiles_, shaders::water_flux_tiles_cs(), L"water flux (tiles)"},
+                              P{&w.depth_tiles_, shaders::water_depth_tiles_cs(), L"water depth (tiles)"},
+                              P{&w.summary_tiles_, shaders::water_summary_tiles_cs(), L"water summary (tiles)"}}) {
         auto r = compute_pipeline(d.raw(), w.root_.Get(), b, name);
         if (!r) return std::unexpected(r.error());
         *p = std::move(*r);
@@ -49,6 +64,8 @@ Result<GpuWater> GpuWater::create(Device& d, FrameRing& ring, Ground ground, con
         {&w.flux_[0], fine * 16, kUav, L"water flux A"},  {&w.flux_[1], fine * 16, kUav, L"water flux B"},
         {&w.bed_, fine * 4, kUav, L"water bed"},          {&w.statics_, fine * 12, kUav, L"water statics"},
         {&w.summary_, coarse * 16, kUav, L"water summary"}, {&w.wet_map_, coarse, kUav, L"water wet map"},
+        {&w.flags_[0], kTiles * 4, kUav, L"water tile flags A"}, {&w.flags_[1], kTiles * 4, kUav, L"water tile flags B"},
+        {&w.list_, (4 + kTiles) * 4, kUav, L"water tile list"},
     };
     for (const auto& b : bufs) {
         if (!pp && (b.r == &w.state_[1] || b.r == &w.flux_[1])) continue;  // in place: one of each
@@ -69,6 +86,19 @@ Result<GpuWater> GpuWater::create(Device& d, FrameRing& ring, Ground ground, con
         if (!rb) return std::unexpected(rb.error());
         w.band_buf_[s] = std::move(*rb);
         w.band_b0_[s] = -1;
+        auto trb = d.buffer(256, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, L"water tiles readback");
+        if (!trb) return std::unexpected(trb.error());
+        w.tiles_rb_[s] = std::move(*trb);
+    }
+    {
+        D3D12_INDIRECT_ARGUMENT_DESC arg{};
+        arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+        D3D12_COMMAND_SIGNATURE_DESC sd{};
+        sd.ByteStride = sizeof(D3D12_DISPATCH_ARGUMENTS);
+        sd.NumArgumentDescs = 1;
+        sd.pArgumentDescs = &arg;
+        if (auto c = check(d.raw()->CreateCommandSignature(&sd, nullptr, IID_PPV_ARGS(&w.dispatch_)), "water command signature"); !c)
+            return std::unexpected(c.error());
     }
 
     // The hand-over, interleaved per coarse cell, uploaded once.
@@ -108,8 +138,10 @@ Result<GpuWater> GpuWater::create(Device& d, FrameRing& ring, Ground ground, con
 void GpuWater::bind(ID3D12GraphicsCommandList* cl) {
     cl->SetComputeRootSignature(root_.Get());
     // Every root descriptor points somewhere valid; each pass sets the ones it reads or writes.
-    for (uint32_t k = 0; k < 9; ++k) cl->SetComputeRootShaderResourceView(kT0 + k, va(bed_));
-    for (uint32_t k = 0; k < 6; ++k) cl->SetComputeRootUnorderedAccessView(kU0 + k, va(summary_));
+    for (uint32_t k = 0; k < kSrvs; ++k) cl->SetComputeRootShaderResourceView(kT0 + k, va(bed_));
+    for (uint32_t k = 0; k < kUavs; ++k) cl->SetComputeRootUnorderedAccessView(kU0 + k, va(summary_));
+    // The depth passes flag tiles in every layout: they must write a flag buffer.
+    cl->SetComputeRootUnorderedAccessView(kU0 + 6, va(flags_[parity_ ^ 1]));
 }
 
 void GpuWater::record_bed(ID3D12GraphicsCommandList* cl, uint32_t a0, uint32_t b0, uint32_t a1, uint32_t b1) {
@@ -170,6 +202,38 @@ void GpuWater::record_tick(ID3D12GraphicsCommandList* cl, uint32_t slot) {
     cl->SetComputeRootShaderResourceView(kT0 + 2, va(bed_));
     cl->SetComputeRootShaderResourceView(kT0 + 3, va(statics_));
     cl->SetComputeRootShaderResourceView(kT0 + 4, va(push_buf_[slot]));
+    // Tiles: list those flagged last tick and their neighbours; clear this tick's flags.
+    const bool tiled = layout_ == Layout::tiles && !full_;
+    const uint32_t prev = parity_, next = parity_ ^ 1;
+    flags_[prev].transition(cl, kSrv);
+    flags_[next].transition(cl, kUav);
+    cl->SetComputeRootShaderResourceView(kT0 + 10, va(flags_[prev]));
+    cl->SetComputeRootUnorderedAccessView(kU0 + 6, va(flags_[next]));
+    tiles_copied_[slot] = false;
+    // Built in every layout (the depth passes flag tiles in all of them); only `tiles` uses the list.
+    list_.transition(cl, kUav);
+    cl->SetComputeRootUnorderedAccessView(kU0 + 7, va(list_));
+    cl->SetPipelineState(build_.pso.Get());
+    cl->Dispatch(kTiles / 64, 1, 1);
+    uav_barrier(cl);
+    cl->SetPipelineState(args_.pso.Get());
+    cl->Dispatch(1, 1, 1);
+    list_.transition(cl, kListRead);
+    cl->SetComputeRootShaderResourceView(kT0 + 9, va(list_));
+    if (tiled) {
+        cl->CopyBufferRegion(tiles_rb_[slot].get(), 0, list_.get(), 0, 4);
+        tiles_copied_[slot] = true;
+    }
+    uav_barrier(cl);  // the cleared flags before the depth passes flag tiles
+    auto run = [&](const Pipeline& all, const Pipeline& tile, uint32_t groups) {
+        if (tiled) {
+            cl->SetPipelineState(tile.pso.Get());
+            cl->ExecuteIndirect(dispatch_.Get(), 1, list_.get(), 0, nullptr, 0);
+        } else {
+            cl->SetPipelineState(all.pso.Get());
+            cl->Dispatch(groups, groups, 1);
+        }
+    };
     for (int s = 0; s < 2; ++s) {
         // Ping-pong: state a, flux a -> flux b; state a, flux b -> state b. In place: a = b = 0, and the
         // transitions between the passes order each pass's writes before the next one's reads.
@@ -183,25 +247,24 @@ void GpuWater::record_tick(ID3D12GraphicsCommandList* cl, uint32_t slot) {
         cl->SetComputeRootShaderResourceView(kT0 + 0, va(state_[a]));
         if (a != b) cl->SetComputeRootShaderResourceView(kT0 + 1, va(flux_[a]));
         cl->SetComputeRootUnorderedAccessView(kU0 + 0, va(flux_[b]));
-        cl->SetPipelineState(flux_pass_.pso.Get());
-        cl->Dispatch(kFine / 8, kFine / 8, 1);
+        run(flux_pass_, flux_tiles_, kFine / 8);
         // depth: state a, flux b -> state b
         flux_[b].transition(cl, kSrv);
         state_[b].transition(cl, kUav);
         cl->SetComputeRootShaderResourceView(kT0 + 1, va(flux_[b]));
         cl->SetComputeRootUnorderedAccessView(kU0 + 1, va(state_[b]));
-        cl->SetPipelineState(depth_pass_.pso.Get());
-        cl->Dispatch(kFine / 8, kFine / 8, 1);
+        run(depth_pass_, depth_tiles_, kFine / 8);
         cur_ = b;
     }
+    parity_ = next;
     // summary: from the newest state and flux
     state_[cur_].transition(cl, kSrv);
     summary_.transition(cl, kUav);
     cl->SetComputeRootShaderResourceView(kT0 + 0, va(state_[cur_]));
     cl->SetComputeRootShaderResourceView(kT0 + 1, va(flux_[cur_]));
     cl->SetComputeRootUnorderedAccessView(kU0 + 2, va(summary_));
-    cl->SetPipelineState(summary_pass_.pso.Get());
-    cl->Dispatch(kCoarse / 8, kCoarse / 8, 1);
+    run(summary_pass_, summary_tiles_, kCoarse / 8);
+    full_ = false;
     // A band every other tick: the whole map about every 0.7 s (as the browser).
     band_b0_[slot] = -1;
     if (!(read_skip_ = !read_skip_)) {
@@ -225,6 +288,19 @@ void GpuWater::record_wet(ID3D12GraphicsCommandList* cl) {
 }
 
 bool GpuWater::collect(uint32_t slot, Band& out) {
+    if (layout_ != Layout::tiles) active_tiles_ = kTiles;
+    if (tiles_copied_[slot]) {
+        const D3D12_RANGE r{0, 4};
+        void* p = nullptr;
+        if (SUCCEEDED(tiles_rb_[slot].res->Map(0, &r, &p))) {
+            uint32_t n = 0;
+            std::memcpy(&n, p, 4);
+            active_tiles_ = n;
+            const D3D12_RANGE none{0, 0};
+            tiles_rb_[slot].res->Unmap(0, &none);
+        }
+        tiles_copied_[slot] = false;
+    }
     if (band_b0_[slot] < 0) return false;
     const uint32_t b0 = uint32_t(band_b0_[slot]), rows = std::min(kBand, kCoarse - b0);
     const D3D12_RANGE range{0, size_t(rows) * kCoarse * 16};

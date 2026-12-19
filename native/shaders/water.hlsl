@@ -7,11 +7,18 @@
 //   depth    new depth from the flows; river inflow, outflow level, soaking, wetness
 //   summary  the CPU's 0.5 m view: mean depth, depth-weighted flow, biggest fall
 //   wet      wet ground for the terrain's shader (bytes, coarse)
+//   tiles    (Phase 5) the 16 x 16-cell tiles that can change this tick: the depth pass flags every tile
+//            holding water, wetness still drying, flows or a river cell; `build` lists the flagged tiles
+//            and their four neighbours (water reaches at most one cell a step, two a tick); flux, depth
+//            and summary then work only the listed tiles, through an indirect dispatch. Every other cell
+//            is dry, still and has no flows, and a step would leave it exactly as it is: skipping it
+//            changes nothing (tests/gpu_water_tests.cpp compares the grids byte for byte).
 // Compiled with IEEE strictness (-Gis) so that it follows the CPU mirror (src/water/water_mirror.cpp).
 
 #define RS "RootConstants(num32BitConstants=8, b0), " \
            "SRV(t0), SRV(t1), SRV(t2), SRV(t3), SRV(t4), SRV(t5), SRV(t6), SRV(t7), SRV(t8), " \
-           "UAV(u0), UAV(u1), UAV(u2), UAV(u3), UAV(u4), UAV(u5)"
+           "SRV(t9), SRV(t10), " \
+           "UAV(u0), UAV(u1), UAV(u2), UAV(u3), UAV(u4), UAV(u5), UAV(u6), UAV(u7)"
 
 cbuffer Constants : register(b0) {
     uint n_push;     // flux: machine pushes this step
@@ -37,6 +44,12 @@ RWStructuredBuffer<float4> summary : register(u2);
 RWStructuredBuffer<uint> wet_map : register(u3);    // 4 coarse cells per uint, a byte each
 RWStructuredBuffer<float> bed_out : register(u4);
 RWStructuredBuffer<float3> statics_out : register(u5);
+// Tiles. The list: [0..2] the indirect dispatch's group counts, [3] the count being built, [4..] tiles.
+StructuredBuffer<uint> tiles : register(t9);
+StructuredBuffer<uint> flags_prev : register(t10);   // tiles flagged during the previous tick
+RWStructuredBuffer<uint> flags_next : register(u6);  // tiles flagged during this one
+RWStructuredBuffer<uint> tiles_rw : register(u7);    // the list, while it is built
+static const uint TILE = 16, TS = 128, NT = TS * TS;  // 16 x 16 fine cells, 128 x 128 tiles
 // The CPU water's hand-over, per coarse cell (water::Coarse, interleaved).
 struct CoarseCell { float bed, depth, river, out_level, rough, fxp, fxn, fzp, fzn; };
 StructuredBuffer<CoarseCell> coarse : register(t8);
@@ -145,6 +158,9 @@ void depth_cell(int2 c, uint i, float2 st) {
     if (s.x > NONE) nd = max(0.0, s.x - b);
     const float wet = nd > MIN_DEPTH ? 1.0 : max(0.0, st.x - DRY * DT);
     state_out[i] = float2(wet, nd);
+    // Anything a later step could still change: water, wetness drying, flows (they drop to 0 when the
+    // cell is dry), a river cell (its level follows the bed).
+    if (nd > 0.0 || wet > 0.0 || any(f != 0.0) || s.x > NONE) flags_next[(uint(c.y) / TILE) * TS + uint(c.x) / TILE] = 1;
 }
 
 // Two state buffers: previous state from state_in, new state to state_out.
@@ -194,10 +210,8 @@ float fall(int2 c) {
     return max(fl, lip * 0.6) * 2.0;  // in the units of the CPU grid's cells
 }
 
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void summary_main(uint3 id : SV_DispatchThreadID) {
-    const int2 C = int2(id.xy) * 2;
+void summary_cell(uint2 id) {
+    const int2 C = int2(id) * 2;
     float ds = 0.0, fl = 0.0, w = 0.0;
     float2 v = 0.0;
     for (int k = 0; k < 4; ++k) {
@@ -208,6 +222,10 @@ void summary_main(uint3 id : SV_DispatchThreadID) {
     }
     summary[id.y * CS + id.x] = float4(ds * 0.25, w > 0.0 ? v / w : float2(0.0, 0.0), fl);
 }
+
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void summary_main(uint3 id : SV_DispatchThreadID) { summary_cell(id.xy); }
 
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
@@ -223,4 +241,63 @@ void wet_main(uint3 id : SV_DispatchThreadID) {
         packed |= uint(saturate(w) * 255.0 + 0.5) << (k * 8);
     }
     wet_map[word] = packed;
+}
+
+// ---- Tiles (Phase 5) ----
+
+// One thread per tile: listed if it or one of its four neighbours was flagged last tick. Clears its
+// flag for this tick (flags_next is not read here).
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void build_main(uint3 id : SV_DispatchThreadID) {
+    const uint t = id.x;
+    if (t >= NT) return;
+    const uint tx = t % TS, tz = t / TS;
+    bool on = flags_prev[t] != 0;
+    if (tx > 0) on = on || flags_prev[t - 1] != 0;
+    if (tx < TS - 1) on = on || flags_prev[t + 1] != 0;
+    if (tz > 0) on = on || flags_prev[t - TS] != 0;
+    if (tz < TS - 1) on = on || flags_prev[t + TS] != 0;
+    flags_next[t] = 0;
+    if (on) {
+        uint k;
+        InterlockedAdd(tiles_rw[3], 1, k);
+        if (k < NT) tiles_rw[4 + k] = t;
+    }
+}
+
+// The indirect dispatch: a group per listed tile.
+[RootSignature(RS)]
+[numthreads(1, 1, 1)]
+void args_main(uint3 id : SV_DispatchThreadID) {
+    tiles_rw[0] = min(tiles_rw[3], NT);
+    tiles_rw[1] = 1;
+    tiles_rw[2] = 1;
+    tiles_rw[3] = 0;  // ready for the next build
+}
+
+int2 tile_cell(uint3 gid, uint3 gtid, uint size) {
+    const uint t = tiles[4 + gid.x];
+    return int2((t % TS) * size + gtid.x, (t / TS) * size + gtid.y);
+}
+
+[RootSignature(RS)]
+[numthreads(16, 16, 1)]
+void flux_tiles_main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {
+    const int2 c = tile_cell(gid, gtid, TILE);
+    flux_cell(c, at(c), flux_out[at(c)]);
+}
+
+[RootSignature(RS)]
+[numthreads(16, 16, 1)]
+void depth_tiles_main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {
+    const int2 c = tile_cell(gid, gtid, TILE);
+    depth_cell(c, at(c), state_out[at(c)]);
+}
+
+// A tile's 8 x 8 coarse cells.
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void summary_tiles_main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {
+    summary_cell(uint2(tile_cell(gid, gtid, TILE / 2)));
 }
