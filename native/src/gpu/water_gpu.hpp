@@ -83,7 +83,7 @@ private:
     std::array<Resource, 2> flags_;  // tiles flagged in the previous tick / this one (alternating)
     Resource list_;                  // dispatch groups, count, tiles
     std::array<Resource, FrameRing::kFrames> tiles_rb_;
-    std::array<bool, FrameRing::kFrames> tiles_copied_{};
+    std::array<bool, FrameRing::kFrames> tiles_copied_{}, tiles_full_{};  // count copied / every tile worked
     uint32_t parity_ = 0;
     bool full_ = true;               // the first tick works every cell (and writes every summary)
     int64_t active_tiles_ = -1;

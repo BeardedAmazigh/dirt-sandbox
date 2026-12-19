@@ -210,6 +210,7 @@ void GpuWater::record_tick(ID3D12GraphicsCommandList* cl, uint32_t slot) {
     cl->SetComputeRootShaderResourceView(kT0 + 10, va(flags_[prev]));
     cl->SetComputeRootUnorderedAccessView(kU0 + 6, va(flags_[next]));
     tiles_copied_[slot] = false;
+    tiles_full_[slot] = !tiled;
     // Built in every layout (the depth passes flag tiles in all of them); only `tiles` uses the list.
     list_.transition(cl, kUav);
     cl->SetComputeRootUnorderedAccessView(kU0 + 7, va(list_));
@@ -288,7 +289,8 @@ void GpuWater::record_wet(ID3D12GraphicsCommandList* cl) {
 }
 
 bool GpuWater::collect(uint32_t slot, Band& out) {
-    if (layout_ != Layout::tiles) active_tiles_ = kTiles;
+    if (layout_ != Layout::tiles || tiles_full_[slot]) active_tiles_ = kTiles;
+    tiles_full_[slot] = false;
     if (tiles_copied_[slot]) {
         const D3D12_RANGE r{0, 4};
         void* p = nullptr;

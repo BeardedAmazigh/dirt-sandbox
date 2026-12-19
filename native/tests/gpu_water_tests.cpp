@@ -131,8 +131,10 @@ int main(int argc, char** argv) {
             CHECK(same, "tick {}: the tiled in-place and ping-pong layouts differ", t);
             std::printf("  tick %3d: %lld of %u tiles worked (%.1f%%)\n", t, static_cast<long long>(water.active_tiles()),
                         gpu::GpuWater::kTiles, 100.0 * double(water.active_tiles()) / gpu::GpuWater::kTiles);
-            CHECK(water.active_tiles() > 0 && water.active_tiles() < int64_t(gpu::GpuWater::kTiles), "tick {}: {} tiles worked", t,
-                  water.active_tiles());
+            // The first tick works every tile; later ones only those that can change.
+            CHECK(t == 1 ? water.active_tiles() == int64_t(gpu::GpuWater::kTiles)
+                         : water.active_tiles() > 0 && water.active_tiles() < int64_t(gpu::GpuWater::kTiles),
+                  "tick {}: {} tiles worked", t, water.active_tiles());
         }
         // This tick's band (if it copied one) must be the summary rows it copied.
         if (water.collect(slot, band)) {
