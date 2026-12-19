@@ -770,17 +770,27 @@ void App::write_report(int exit_code) {
         const auto& s = sim_->stats();
         const auto& g = wgpu_->stats();
         auto rc = sim_->physics().counts();
+        // What the world's GPU half holds, by part (sizes as the driver allocates them for the app's own).
+        auto alloc = [&](gpu::Resource& r) -> uint64_t {
+            if (!r.res) return 0;
+            const auto desc = r.res->GetDesc();
+            return dev_->raw()->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+        };
+        const uint64_t water_b = wgpu_->water().bytes(), mirror_b = wgpu_->bytes() - water_b;
+        const uint64_t grains_b = gpu_grains_ ? gpu_grains_->bytes() : 0, view_b = alloc(scene_) + alloc(view_grains_buf_);
         scene = std::format(
             R"J("scene": "phase 4 world (scripted river-bank trench)",
   "world": {{"steps": {}, "frames": {}, "collider_tiles_rebuilt": {}, "rapier_bodies": {}, "rapier_colliders": {},
             "last_step_ms": {{"scene": {:.4f}, "grains": {:.4f}, "rapier": {:.4f}, "slumping": {:.4f}}}, "colliders_ms": {:.4f}}},
   "grains": {{"solver": "{}", "in_play": {}, "poured": {}}},
   "water": {{"ticks": {}, "bands": {}, "ground_uploads": {}, "ground_uploaded_mb": {:.3f}, "trench_depth_m": {:.3f},
-            "gpu_mb": {:.1f}}},)J",
+            "gpu_mb": {:.1f}}},
+  "gpu_memory_mb": {{"water": {:.1f}, "ground_mirror": {:.1f}, "grains": {:.1f}, "view": {:.1f}, "tracked_total": {:.1f}}},)J",
             s.steps, s.frames, s.tiles_rebuilt, rc ? rc->bodies : 0, rc ? rc->colliders : 0, s.actors_ms, s.grains_ms,
             s.rapier_ms, s.relax_ms, s.colliders_ms, gpu_grains_ ? "gpu" : "cpu", sim_->grains().count(), demo_.spilled,
             g.ticks, g.bands, g.uploads, g.uploaded_bytes / 1048576.0, double(sim_->depth_at(demo_.x, demo_.z + demo_.dir * 5)),
-            wgpu_->bytes() / 1048576.0);
+            wgpu_->bytes() / 1048576.0, water_b / 1048576.0, mirror_b / 1048576.0, grains_b / 1048576.0, view_b / 1048576.0,
+            (water_b + mirror_b + grains_b + view_b) / 1048576.0);
     }
     std::string fails;
     for (auto& f : failures_) fails += std::format("{}\"{}\"", fails.empty() ? "" : ", ", json_escape(f));
