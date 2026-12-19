@@ -1,10 +1,11 @@
 // The native application: an SDL3 window, Direct3D 12, the game's simulation in one loop (Phase 4.4:
-// sim::World with its GPU half, driven by a scripted stand-in for the machines), a compute-shader view
-// of it, and a Dear ImGui overlay. --diag runs the Phase 2 diagnostic scene instead.
+// sim::World with its GPU half, driven by a scripted stand-in for the machines), the game's 3D view of
+// it (Phase 6, app::Renderer) with the browser's orbit camera, and a Dear ImGui overlay. --diag runs the Phase 2 diagnostic scene instead.
 #pragma once
 
 #include "app/diag_world.hpp"
 #include "app/options.hpp"
+#include "app/renderer.hpp"
 #include "app/gpu_usage.hpp"
 #include "core/jobs.hpp"
 #include "core/metrics.hpp"
@@ -13,6 +14,7 @@
 #include "sim/riverbank_demo.hpp"
 #include "gpu/d3d12.hpp"
 #include "gpu/pipelines.hpp"
+#include "render/view.hpp"
 
 #include <fstream>
 #include <map>
@@ -74,7 +76,9 @@ private:
     std::unique_ptr<gpu::WorldGpu> wgpu_;
     gpu::GpuGrains* gpu_grains_ = nullptr;  // owned by the world's grains, when on the GPU
     sim::RiverbankDemo demo_;
-    gpu::Pipeline view_, view_grains_;
+    std::unique_ptr<Renderer> renderer_;  // the 3D view (Phase 6)
+    render::OrbitCamera cam_;
+    double view_time_ = 0;
     gpu::Resource view_grains_buf_;  // upload: the grains' positions, a region per frame in flight
     float* view_grains_map_ = nullptr;
     uint32_t view_count_ = 0;        // grains drawn this frame
@@ -106,7 +110,7 @@ private:
     std::vector<std::string> failures_;  // smoke checks that failed
     struct Capture {
         bool done = false;
-        uint32_t grain_pixels = 0, terrain_pixels = 0, background_pixels = 0, water_pixels = 0;
+        uint32_t grain_pixels = 0, terrain_pixels = 0, background_pixels = 0, water_pixels = 0, sky_pixels = 0;
     } capture_;
 };
 

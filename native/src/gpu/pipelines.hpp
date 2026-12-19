@@ -21,12 +21,33 @@ Result<Pipeline> compute_pipeline(ID3D12Device* d, Bytecode cs, const wchar_t* n
 Result<Pipeline> compute_pipeline(ID3D12Device* d, ID3D12RootSignature* root, Bytecode cs, const wchar_t* name);
 Result<Pipeline> fullscreen_pipeline(ID3D12Device* d, Bytecode vs, Bytecode ps, DXGI_FORMAT rtv, const wchar_t* name);
 
+/// A graphics pipeline: up to 4 targets, optional depth, alpha blending on target 0 only.
+struct GraphicsDesc {
+    Bytecode vs{}, ps{};
+    ID3D12RootSignature* root = nullptr;  // shared; read from the vertex shader when null
+    uint32_t targets = 1;
+    DXGI_FORMAT formats[4] = {};
+    DXGI_FORMAT depth_format = DXGI_FORMAT_UNKNOWN;
+    bool depth_test = false, depth_write = false;
+    D3D12_COMPARISON_FUNC depth_func = D3D12_COMPARISON_FUNC_GREATER;  // reversed depth
+    D3D12_CULL_MODE cull = D3D12_CULL_MODE_NONE;
+    bool alpha_blend = false;
+};
+Result<Pipeline> graphics_pipeline(ID3D12Device* d, const GraphicsDesc& g, const wchar_t* name);
+
 /// The compiled shaders of this build.
 namespace shaders {
 Bytecode diagnostic_cs();
 Bytecode diagnostic_grains_cs();
-Bytecode world_view_cs();
-Bytecode world_view_grains_cs();
+Bytecode scene_sky_vs();
+Bytecode scene_sky_ps();
+Bytecode scene_ground_vs();
+Bytecode scene_ground_ps();
+Bytecode scene_water_vs();
+Bytecode scene_water_ps();
+Bytecode scene_grains_vs();
+Bytecode scene_grains_ps();
+Bytecode composite_cs();
 Bytecode blit_vs();
 Bytecode blit_ps();
 Bytecode fill_test_cs();

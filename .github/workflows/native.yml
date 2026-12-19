@@ -59,15 +59,17 @@ jobs:
           mkdir -p preview
           cp native/build/Release/dirt_native.exe preview/
           cp native/build/smoke_report.json preview/ci_smoke_report.json
+          cp native/build/smoke_report.bmp ci_smoke_frame.bmp
           cp native/build/Release/dirt_slump_bench.exe preview/
           cp native/build/Release/dirt_water_bench.exe preview/
           cat > preview/README.txt <<'TXT'
-          Dirt Sandbox native engine - simulation preview (diagnostics only, not the game yet)
+          Dirt Sandbox native engine - preview (the game's world and 3D view, no machines yet)
 
           Double-click dirt_native.exe. Needs Windows 10/11 64-bit and a Direct3D 12 GPU.
           It runs the game's simulation in one loop (terrain, slumping, grains on the GPU, GPU water,
-          Rapier) on a scripted scene: a trench dug into the river, seen from above. No machines yet.
-          Keys: F1 overlay, V vsync on/off, Esc quit.
+          Rapier) on a scripted scene: a trench dug into the river, its spoil heaped and grains poured,
+          shown in 3D as the browser draws it (ground colours, levels of detail, sky, fog, sunlight).
+          No machines yet. Mouse: drag to orbit, wheel to zoom. Keys: F1 overlay, V vsync, Esc quit.
           Options: --cpu-grains (grains on the CPU threads), --diag (the earlier Phase 2 test scene).
 
           Performance report (open a terminal in this folder), about 20 seconds:
@@ -86,12 +88,12 @@ jobs:
           TXT
           (cd preview && 7z a -tzip ../dirt-native-windows.zip . > /dev/null)
           tag=native-preview
-          notes="Native engine preview from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}: diagnostics only (docs/NATIVE_PHASE2.md). Download dirt-native-windows.zip, unzip, run dirt_native.exe."
+          notes="Native engine preview from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}: the game's world and 3D view, no machines yet (docs/NATIVE_PHASE6.md). ci_smoke_frame.bmp is the CI smoke run's last frame (software GPU). Download dirt-native-windows.zip, unzip, run dirt_native.exe."
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dirt-native-windows.zip --clobber
+            gh release upload "$tag" dirt-native-windows.zip ci_smoke_frame.bmp --clobber
             gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"
           else
-            gh release create "$tag" dirt-native-windows.zip --prerelease --target "$GITHUB_SHA" \
+            gh release create "$tag" dirt-native-windows.zip ci_smoke_frame.bmp --prerelease --target "$GITHUB_SHA" \
               --title "Native engine preview (Windows)" --notes "$notes"
           fi
 

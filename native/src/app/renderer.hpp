@@ -1,0 +1,94 @@
+// The game's 3D view (Phase 6.1): the world drawn from the simulation's own GPU buffers, as the browser
+// draws it (src/terrain.ts, src/scenery.ts, src/render.ts):
+//   - the sky, then the ground's 64-cell chunks at the browser's four levels of detail (chosen round the
+//     camera's target, skipped when outside the picture), then the grains, then the water;
+//   - heights straight from the ground mirror (WorldGpu); colours from terrain::GroundColours (the browser's
+//     colorFor, bit for bit, packed), rebuilt on the CPU over each frame's changed rectangle and uploaded;
+//   - into a linear HDR target with reversed depth, then the browser's composite (ACES, grade, vignette,
+//     sRGB) into the app's frame texture, which the app blits and draws its overlay over.
+// Not yet (later Phase 6 steps): the ground's detail shader (groundMaterial), shadows, ink outlines,
+// watershade, models.
+#pragma once
+
+#include "core/jobs.hpp"
+#include "gpu/d3d12.hpp"
+#include "gpu/pipelines.hpp"
+#include "gpu/world_gpu.hpp"
+#include "render/view.hpp"
+#include "sim/world.hpp"
+#include "terrain/ground_colours.hpp"
+
+#include <array>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace app {
+
+class Renderer {
+public:
+    using Terrain = sim::World::Terrain;
+    static constexpr DXGI_FORMAT kHdr = DXGI_FORMAT_R16G16B16A16_FLOAT, kWhat = DXGI_FORMAT_R8_UINT, kDepth = DXGI_FORMAT_D32_FLOAT;
+
+    /// Colours the whole map, uploads it, builds the pipelines and targets. `srv` is the app's shader-visible heap.
+    static gpu::Result<std::unique_ptr<Renderer>> create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
+                                                         sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h);
+    gpu::Result<> resize(uint32_t w, uint32_t h);
+
+    struct View {
+        render::Camera camera;
+        render::Vec3 lod_centre;              // where levels of detail are measured from (the camera's target)
+        double time = 0;                      // seconds, for the clouds
+        D3D12_GPU_VIRTUAL_ADDRESS grains = 0; // float4 per grain
+        uint32_t n_grains = 0;
+        float grain_r = 0.05f;
+    };
+    /// Records the frame: the colours of `changed` (a vertex rectangle, inclusive) rebuilt and uploaded, the
+    /// scene drawn, and the composite written to `out` (left in UNORDERED_ACCESS).
+    gpu::Result<> record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu::GpuTimer& timer, gpu::WorldGpu& world_gpu,
+                         const std::optional<std::array<int, 4>>& changed, const View& v, gpu::Resource& out,
+                         D3D12_GPU_DESCRIPTOR_HANDLE out_uav);
+
+    struct Stats {
+        std::array<uint32_t, 4> chunks{};      // drawn this frame, by level of detail
+        uint32_t culled = 0;                   // outside the picture
+        uint64_t triangles = 0;                // ground, this frame (water draws as many again)
+        uint64_t recoloured = 0, uploaded_bytes = 0;  // vertices and bytes, all frames
+        double colour_ms = 0;                  // CPU, this frame
+        double startup_colour_ms = 0;          // the whole map, at startup
+    };
+    const Stats& stats() const { return stats_; }
+    /// GPU memory it holds: colours, targets, upload buffers.
+    uint64_t bytes() const;
+    ~Renderer();
+
+private:
+    Renderer(sim::World& w, core::Jobs* jobs) : world_(w), jobs_(jobs) {}
+    gpu::Result<> create_targets(uint32_t w, uint32_t h);
+    gpu::Result<> upload_colours(ID3D12GraphicsCommandList* cl, uint32_t slot, int x0, int z0, int x1, int z1);
+    void chunk_bounds(int x0, int z0, int x1, int z1);
+
+    sim::World& world_;
+    core::Jobs* jobs_;
+    gpu::Device* dev_ = nullptr;
+    gpu::DescriptorHeap* srv_ = nullptr;
+    std::unique_ptr<terrain::GroundColours<Terrain>> colours_cpu_;
+    gpu::Resource colours_;
+    std::array<gpu::Resource, gpu::FrameRing::kFrames> up_;
+    std::array<void*, gpu::FrameRing::kFrames> up_map_{};
+    std::array<uint64_t, gpu::FrameRing::kFrames> up_size_{};
+    // Per frame in flight: the frame constants (256 B) then the chunk list, in one persistently mapped buffer.
+    gpu::Resource frame_buf_;
+    uint8_t* frame_map_ = nullptr;
+    std::array<gpu::Resource, 4> index_;
+    std::array<uint32_t, 4> index_count_{};
+    gpu::Pipeline sky_, ground_, water_, grains_, composite_;
+    gpu::Resource hdr_, what_, depth_;
+    std::optional<gpu::DescriptorHeap> rtv_, dsv_;
+    gpu::DescriptorHeap::Slot hdr_srv_, what_srv_;
+    uint32_t w_ = 0, h_ = 0;
+    std::vector<std::array<float, 2>> chunk_y_;  // lowest and highest ground of each chunk
+    Stats stats_;
+};
+
+}  // namespace app

@@ -5,8 +5,15 @@
 #include "g_blit_vs.h"
 #include "g_diagnostic_cs.h"
 #include "g_diagnostic_grains_cs.h"
-#include "g_world_view_cs.h"
-#include "g_world_view_grains_cs.h"
+#include "g_scene_sky_vs.h"
+#include "g_scene_sky_ps.h"
+#include "g_scene_ground_vs.h"
+#include "g_scene_ground_ps.h"
+#include "g_scene_water_vs.h"
+#include "g_scene_water_ps.h"
+#include "g_scene_grains_vs.h"
+#include "g_scene_grains_ps.h"
+#include "g_composite_cs.h"
 #include "g_fill_test_cs.h"
 #include "g_slump_build_list_cs.h"
 #include "g_slump_commit_cs.h"
@@ -40,8 +47,15 @@ namespace gpu {
 namespace shaders {
 Bytecode diagnostic_cs() { return {g_diagnostic_cs, sizeof g_diagnostic_cs}; }
 Bytecode diagnostic_grains_cs() { return {g_diagnostic_grains_cs, sizeof g_diagnostic_grains_cs}; }
-Bytecode world_view_cs() { return {g_world_view_cs, sizeof g_world_view_cs}; }
-Bytecode world_view_grains_cs() { return {g_world_view_grains_cs, sizeof g_world_view_grains_cs}; }
+Bytecode scene_sky_vs() { return {g_scene_sky_vs, sizeof g_scene_sky_vs}; }
+Bytecode scene_sky_ps() { return {g_scene_sky_ps, sizeof g_scene_sky_ps}; }
+Bytecode scene_ground_vs() { return {g_scene_ground_vs, sizeof g_scene_ground_vs}; }
+Bytecode scene_ground_ps() { return {g_scene_ground_ps, sizeof g_scene_ground_ps}; }
+Bytecode scene_water_vs() { return {g_scene_water_vs, sizeof g_scene_water_vs}; }
+Bytecode scene_water_ps() { return {g_scene_water_ps, sizeof g_scene_water_ps}; }
+Bytecode scene_grains_vs() { return {g_scene_grains_vs, sizeof g_scene_grains_vs}; }
+Bytecode scene_grains_ps() { return {g_scene_grains_ps, sizeof g_scene_grains_ps}; }
+Bytecode composite_cs() { return {g_composite_cs, sizeof g_composite_cs}; }
 Bytecode blit_vs() { return {g_blit_vs, sizeof g_blit_vs}; }
 Bytecode blit_ps() { return {g_blit_ps, sizeof g_blit_ps}; }
 Bytecode fill_test_cs() { return {g_fill_test_cs, sizeof g_fill_test_cs}; }
@@ -123,6 +137,52 @@ Result<Pipeline> fullscreen_pipeline(ID3D12Device* d, Bytecode vs, Bytecode ps, 
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.NumRenderTargets = 1;
     pd.RTVFormats[0] = rtv;
+    pd.SampleDesc.Count = 1;
+    if (auto c = check(d->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&p.pso)), "CreateGraphicsPipelineState"); !c)
+        return std::unexpected(c.error());
+    p.pso->SetName(name);
+    return p;
+}
+
+Result<Pipeline> graphics_pipeline(ID3D12Device* d, const GraphicsDesc& g, const wchar_t* name) {
+    Pipeline p;
+    if (g.root) {
+        p.root = g.root;
+    } else {
+        auto root = root_from(d, g.vs);
+        if (!root) return std::unexpected(root.error());
+        p.root = std::move(*root);
+    }
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+    pd.pRootSignature = p.root.Get();
+    pd.VS = {g.vs.data, g.vs.size};
+    pd.PS = {g.ps.data, g.ps.size};
+    pd.BlendState.IndependentBlendEnable = TRUE;
+    for (uint32_t i = 0; i < g.targets; ++i) {
+        auto& rt = pd.BlendState.RenderTarget[i];
+        rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        rt.LogicOp = D3D12_LOGIC_OP_NOOP;
+        if (i == 0 && g.alpha_blend) {
+            rt.BlendEnable = TRUE;
+            rt.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+            rt.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+            rt.BlendOp = D3D12_BLEND_OP_ADD;
+            rt.SrcBlendAlpha = D3D12_BLEND_ONE;
+            rt.DestBlendAlpha = D3D12_BLEND_ZERO;
+            rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        }
+        pd.RTVFormats[i] = g.formats[i];
+    }
+    pd.NumRenderTargets = g.targets;
+    pd.SampleMask = UINT_MAX;
+    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pd.RasterizerState.CullMode = g.cull;
+    pd.RasterizerState.DepthClipEnable = TRUE;
+    pd.DSVFormat = g.depth_format;
+    pd.DepthStencilState.DepthEnable = g.depth_test ? TRUE : FALSE;
+    pd.DepthStencilState.DepthWriteMask = g.depth_write ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+    pd.DepthStencilState.DepthFunc = g.depth_func;
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.SampleDesc.Count = 1;
     if (auto c = check(d->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&p.pso)), "CreateGraphicsPipelineState"); !c)
         return std::unexpected(c.error());
