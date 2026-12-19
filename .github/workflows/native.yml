@@ -61,10 +61,13 @@ jobs:
           cp native/build/Release/dirt_slump_bench.exe preview/
           cp native/build/Release/dirt_water_bench.exe preview/
           cat > preview/README.txt <<'TXT'
-          Dirt Sandbox native engine - foundation preview (diagnostics only, not the game yet)
+          Dirt Sandbox native engine - simulation preview (diagnostics only, not the game yet)
 
           Double-click dirt_native.exe. Needs Windows 10/11 64-bit and a Direct3D 12 GPU.
-          Keys: F1 overlay, R drop again, V vsync on/off, Esc quit.
+          It runs the game's simulation in one loop (terrain, slumping, grains on the GPU, GPU water,
+          Rapier) on a scripted scene: a trench dug into the river, seen from above. No machines yet.
+          Keys: F1 overlay, V vsync on/off, Esc quit.
+          Options: --cpu-grains (grains on the CPU threads), --diag (the earlier Phase 2 test scene).
 
           Performance report (open a terminal in this folder):
             dirt_native.exe --smoke 600 --report report.json
