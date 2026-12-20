@@ -54,20 +54,24 @@ window.runGrainsGpu = async (F: Float32Array, H0: Float32Array) => {
     const snap = gpu.takeSnapshot();
     if (!snap || snap.n !== o.n) throw new Error(`step ${s}: no read-back`);
     const n = snap.n, X = snap.x, Vv = snap.v;
-    // Measures: mean x, y, z; rms and max speed; mean age; lowest and highest y; mean height above the
-    // ground; grains more than 1 cm into the ground; mean |v.y|; grains moving faster than 1 m/s.
+    // Measures: mean x, y, z; rms and max speed; mean age; the 5th percentile and the highest y; mean
+    // height above the ground; grains more than 1 cm into the ground; mean |v.y|; grains moving faster
+    // than 1 m/s. Not the lowest y: for the last third of the run it is one grain's fate (whether a grain
+    // stays caught 0.17 m below the others), which differs from run to run; the 5th percentile is the
+    // ((n - 1) / 20)-th lowest grain (counted from 0), five or more grains in.
     const m = new Float64Array(MEASURES);
-    m[6] = Infinity; m[7] = -Infinity;
+    m[7] = -Infinity;
+    const ys = new Float64Array(n);
     for (let i = 0; i < n; i++) {
       const x = X[i * 4], y = X[i * 4 + 1], z = X[i * 4 + 2];
       const vx = Vv[i * 4], vy = Vv[i * 4 + 1], vz = Vv[i * 4 + 2], sp = Math.hypot(vx, vy, vz);
       m[0] += x; m[1] += y; m[2] += z; m[3] += sp * sp; m[4] = Math.max(m[4], sp); m[5] += X[i * 4 + 3];
-      m[6] = Math.min(m[6], y); m[7] = Math.max(m[7], y);
+      ys[i] = y; m[7] = Math.max(m[7], y);
       const above = y - cfg.R - heightAt(x, z);
       m[8] += above; if (above < -0.01) m[9]++;
       m[10] += Math.abs(vy); if (sp > 1) m[11]++;
     }
-    if (n) { for (const k of [0, 1, 2, 3, 5, 8, 10]) m[k] /= n; m[3] = Math.sqrt(m[3]); } else { m[6] = m[7] = 0; }
+    if (n) { for (const k of [0, 1, 2, 3, 5, 8, 10]) m[k] /= n; m[3] = Math.sqrt(m[3]); m[6] = ys.sort()[Math.floor((n - 1) / 20)]; } else { m[6] = m[7] = 0; }
     const rec = [n, ...m];
     if (KEEP.includes(s)) { for (let i = 0; i < n * 4; i++) rec.push(X[i]); for (let i = 0; i < n * 4; i++) rec.push(Vv[i]); }
     out.push(Float32Array.from(rec));
