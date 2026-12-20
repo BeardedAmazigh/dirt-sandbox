@@ -19,7 +19,8 @@ Status levels as before: **builds**, **correct** (CI), **faster** (only real-har
 | 6.5c-1 | `native/phase6-dig` | The excavator: crawler tracks, the arm, digging into grains, loading a dump truck, the arm pushing machines; bit for bit with the browser |
 | 6.5c-2 | `native/phase6-dozer` | The two dozers: crawler tracks, the blade cutting and pushing heaps, automatic blade control, stones' bookkeeping, the blade pushing machines; bit for bit with the browser |
 | 6.5c-3 | `native/phase6-loaders` | The wheel loader, the motor grader and the backhoe loader: tyres on soil, buckets and blades digging, the ripper, the backhoe's seat, stabilisers and keep-clear guard, the tools pushing machines; bit for bit with the browser |
-| next | | 6.5d cranes, transporter, walker; then interface, audio |
+| 6.5d | `native/phase6-cranes` | The two truck cranes, the recovery crane, the transporter and the walking excavator: hooks on ropes, rated-load limiters, outriggers, a trailer on a drawbar with ramps and a deck machines stand on, four walking legs; bit for bit with the browser. All 15 machines drive |
+| next | | 6.6 props, boulders and trees as bodies; 6.7 tyre and track prints; 6.8 interface, menus, HUD, audio |
 
 ## 6.1a Ground colours, bit for bit
 
@@ -649,3 +650,82 @@ give 0 differences on both, as do `excavator` (551,156), `dozer` (737,365) and `
 - Boulders and logs pushing back on the buckets and blades, loads pressed into props, moving decks under a
   tyre: they come with props.
 - Stones unearthed by the buckets (`onNativeCut`), tyre prints (drawing).
+
+## 6.5d The cranes, the transporter and the walker
+
+The last five machines, each ported step for step from its browser class:
+
+| Browser | Native | What it holds |
+|---|---|---|
+| `crane.ts` | `machines/crane.hpp` (`TruckCrane`), `crane_rig.hpp` | the TC-16 and the MC-60 on their chassis: slew, luffing boom and their colliders placed each step, a hook block on a rope joint whose length the winch sets, a sling to what the hook takes hold of, four outriggers (beams out, jacks down until the tyres unload, each pad a stiff damped spring), a rated-load limiter over tyres or outriggers that stops the motions that would overload it |
+| `recovery.ts` | `machines/recovery.hpp` (`RecoveryCrane`) | the RC-30 on crawler tracks (the crawler port of 6.5c-2): its house and boom, two hook blocks on one winch, taking hold with one hook or both, a limiter over the edge of the tracks |
+| `transporter.ts` | `machines/transporter.hpp` (`Transporter`) | the TL-60 tractor on its chassis, the trailer a body of its own on a drawbar joint with eight bogie tyres, two ramps let down until their tips rest on the ground (bisection with rays) and put up again, the deck and ramps as colliders machines stand on, what rides on it counted as hauled |
+| `legs.ts`, `excavator.ts` | `machines/legs.hpp` (`Legs`), the walker's parts of `excavator.hpp`, `walker_rig.hpp` | the walking excavator: four planted feet, each leg an actuator holding its hip at the height that keeps the body level within its reach and pushing the body along against its foot as far as the foot's grip allows, a crawl gait with the body swayed over the three feet that stay down, each lifting foot swung to where the body will be over it; the excavator's arm and bucket at its size, kept off its own legs (the legs as clusters of spheres, points on the stick and bucket) |
+
+Machines stand on the transporter's deck through their own running gear: every wheel and track ray now
+reports what it hit, a hit on a moving body takes that body's velocity at the point as the ground's
+(`propLoad.ts` `surfaceVel`), and no ruts or prints are made on a deck (`onDeck`). The crawlers' rays
+pass through light loose things as the browser's `rayFilter` does.
+
+The FFI stays at ABI 8 and gains the calls these need: impulse joints (rope, generic; added, removed,
+anchors moved), setting poses, waking bodies, what a collider is part of (body, dynamic, groups), the
+dynamic bodies a ball meets (the hooks taking hold), rays that pass through light bodies, and torque
+impulses (the walker's strides). `ffi` checks each.
+
+### Bit for bit
+
+Five references run the browser's own modules in node, each machine at its spawn spot on the real map:
+- **Truck cranes** (`make_crane_reference.ts`): the TC-16 drives, sets up on its outriggers, luffs, slews,
+  pays its hook out and reels it in, packs up and drives off (it lifts no machine); the MC-60 sets up, and
+  its hook takes hold of a 2.3 t car parked under it, hoists it, slews round with the limiter watching,
+  sets it down and lets go.
+- **Recovery crane** (`make_recovery_reference.ts`): drives and stops, lowers its boom and pays out both
+  hooks onto a car parked under them, which they take hold of; it is hoisted, slewed round, lowered and
+  let go, and the crane drives off turning.
+- **Transporter** (`make_transporter_reference.ts`): drives and brakes, lets its ramps down; a car drives up
+  onto the deck, the ramps go up, the transporter hauls it through a bend and stops, the ramps come down
+  and the car backs off: 2.3 t hauled.
+- **Walker** (`make_walker_reference.ts`): walks, turns on the move, stops (its feet re-centre with a few
+  steps), reaches out and swings round, digs 81 m³, sweeps its arm past its own legs (held off them 498
+  times) and backs away on a curve with the bucket dragging.
+
+| Test | Values | Steps | Differences |
+|---|---|---|---|
+| `crane` | 721,570 | 3,000 | 0 |
+| `recovery` | 436,666 | 2,600 | 0 |
+| `transporter` | 702,271 | 3,600 | 0 |
+| `walker` | 226,507 | 3,000 | 0 |
+
+Two slips the comparisons found: a payload in tonnes divided as f32 (`mass / 1000` on Rapier's f32 before
+promoting it), and the walker's reference grain solver keeping its starting limit of 3,400 grains (made
+with the `main` solver), which the walker's big bucket reaches; the test sets the same limit.
+
+### In the app
+
+- All 15 machines drive, in the browser's order (`main.ts`). Their hook blocks and the trailer are drawn
+  where their bodies are.
+- As in `main.ts`: the TC-16's hook takes hold of no machine; the recovery crane's hooks do not take hold
+  of the truck cranes' hook blocks, nor theirs of its hooks; the transporter counts what stands on its
+  deck each step and wakes it while it is driven.
+- Keys, by position as in the browser (`input.ts`): E/Q slew, I/K boom (the transporter's ramps), J/L
+  hoist, U/O take hold / let go, T/G outriggers; the walker walks and turns on W/S and A/D.
+- The overlay shows each crane's slew, boom, radius, rope, hook load against the limiter, outriggers and
+  tonnes lifted, the transporter's ramps, deck load and tonnes hauled, the walker's feet down.
+- `driving`'s app check builds 15 machines, checks the 14 idle ones stay put and the hooks' and trailer's
+  placements follow; the app's `--drive` smoke run expects 15.
+
+### CI results
+
+**Tests:** on commit `a35dd4c`, **40 of 40 tests pass on Windows** (MSVC), including the new `crane`,
+`recovery`, `transporter` and `walker` and the three app smoke runs (`--drive` with 15 machines), and
+**29 of 29 on Linux** (GCC).
+
+**Bit-exact under both compilers:** `crane` (721,570 values), `recovery` (436,666), `transporter`
+(702,271) and `walker` (226,507) give 0 differences on both, as do `excavator` (551,156), `dozer`
+(737,365), `loader` (213,652), `grader` (237,604), `backhoe` (202,489) and `driving` (195,840).
+
+### Not in 6.5d
+
+- Props, boulders and logs to lift (the hooks take hold of the dynamic bodies there are: machines), loads
+  pressed into props: they come with props (6.6).
+- The rope falls (drawing) and the sleeper (parked machines put to sleep): later steps.
