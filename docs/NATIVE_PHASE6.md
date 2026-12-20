@@ -21,7 +21,8 @@ Status levels as before: **builds**, **correct** (CI), **faster** (only real-har
 | 6.5c-3 | `native/phase6-loaders` | The wheel loader, the motor grader and the backhoe loader: tyres on soil, buckets and blades digging, the ripper, the backhoe's seat, stabilisers and keep-clear guard, the tools pushing machines; bit for bit with the browser |
 | 6.5d | `native/phase6-cranes` | The two truck cranes, the recovery crane, the transporter and the walking excavator: hooks on ropes, rated-load limiters, outriggers, a trailer on a drawbar with ramps and a deck machines stand on, four walking legs; bit for bit with the browser. All 15 machines drive |
 | 6.6a | `native/phase6-props` | Boulders and the big rocks as bodies: seated, unearthed by the tools, pushed, rolling, settling and surfacing; the tools meeting them; bit for bit with the browser |
-| next | | 6.6b trees as bodies (felling, logs, breaking); 6.6c props; 6.7 tyre and track prints; 6.8 interface, menus, HUD, audio |
+| 6.6b | `native/phase6-props` | Trees as bodies: smashed through, struck by tools and crashes, undermined; fallen trees in pieces, logs that bend and break under loads, chips; bit for bit with the browser |
+| next | | 6.6c props; 6.7 tyre and track prints; 6.8 interface, menus, HUD, audio |
 
 ## 6.1a Ground colours, bit for bit
 
@@ -782,3 +783,61 @@ gives 0 differences on both.
 - The reference unearths one stone; reusing the oldest dug boulder past the limit is ported but not run by it.
 - The loader's, grader's and backhoe's pushes on boulders use the same `prop_push` as the dozer and
   excavator but have no boulder reference of their own.
+
+## 6.6b Trees as bodies
+
+| Browser | Native | What it holds |
+|---|---|---|
+| `trees.ts` (`Forest`) | `scenery/trees.hpp` (`Forest`) | the 2,770 trees on the map as trunk cylinders on one fixed body; trunks a machine smashes through when it comes fast and heavy enough (the contact filter, run inside the physics step), trees struck by a bucket or a blade until their strain gives, knocked down by a boulder or a falling log, or undermined by digging; a fallen tree in pieces (the stump, then a log with the crown on it, a body of its own), logs that bend and split where loads bear on them (machines driving over them, tools, boulders), the passing of a falling tree through the machine that felled it |
+| `woodcut.ts` | `scenery/trees.hpp` (`TrunkProfile`, `Chips`); `app/renderer.cpp` (`break_face`) | trunk radius up each model; chips flying off each break; the torn end grain |
+| `propLoad.ts` (`pressProp`) | `machines/machine.hpp` (`press_prop`, `PropLoads`) | what the wheels and tracks put on the logs they drive over, borne into the log at the next step |
+| `main.ts` `treeHitters` | `Machine::tools()`, `Machine::swing_speed()` | every machine's tools, then the machines with none |
+
+The FFI stays at ABI 8 and gains: cones, active hooks, the trees' contact filter (trunk colliders with the
+work that breaks them, the machines' motion before each step, a log's passing body, the smashed pairs taken
+after the step), a collider's contact pairs and one pair's manifolds as the browser reads them, a body's
+colliders, body kinds and damping. `ffi` checks each (134 checks).
+
+The browser's collider wrappers are looked up by index alone. A collider removed since the last step still
+has its pairs in Rapier's narrow phase until the next one: `contactPairsWith` then hands the callback the
+collider now at that index, or null, and the callback throws on null (the binding drops the error). The
+machines' prop reactions and the forest's log loads therefore skip a log split a step earlier; native does
+the same in `dirt_physics_contacts_with` and `dirt_physics_pairs_with`.
+
+### Bit for bit
+
+`make_trees_reference.ts` runs the browser's `Forest` (built before the boulders, as `main.ts` does) with an
+excavator, the BZ-24 dozer and the DT-25 dump truck in a stand of trees on the real map, in the browser's step
+order, `Math.random` seeded (the chips and three.js's object ids, which draw on it too): the truck drives into
+the trees and backs out, the dozer pushes through them, backs and pushes again, the excavator sweeps its
+bucket through the trunks. Each step: the inputs, the three machines' state, trees knocked, logs broken,
+pieces, chips, a hash of the pieces' poses and of every trunk's strain, the boulders and the grains; every 30
+steps every piece and the near trees; at the end the terrain.
+
+| Test | Values | Steps | Differences |
+|---|---|---|---|
+| `trees` | 249,255 compared | 3,000 | 0 (30 trees knocked, 12 logs broken, 72 pieces) |
+
+### In the app
+
+- The forest is built on the renderer's trees and the vegetation pack, before the boulders; the machines' motion
+  goes to the contact filter before each physics step, the forest steps after it, and each frame it is told
+  where the ground changed and the chips fly.
+- Fallen trees leave the tree draws. Their pieces go through the rock draws, whose instance now carries a kind
+  and a height range: the tree's near model, keeping the faces whose centre lies in the piece's range (as
+  `clipModel` does), the torn end grain at each break and the chips.
+- The end grain is `breakFace` at unit radius, scaled to the trunk; native keeps 8 seeds where the browser
+  makes each face from the piece's own seed, so the splinters differ in shape. The ring texture is worked out
+  in the pixel shader from the face's texture coordinates.
+
+### CI results
+
+On commit `75b2bdb` (the forest's physics): **42 of 42 tests pass on Windows** (MSVC), **31 of 31 on Linux**
+(GCC); `trees` gives 0 differences on both. On commit `16f53b3` (the forest in the app, its pieces drawn):
+42 of 42 on Windows, the app's smoke runs included.
+
+### Not in 6.6b
+
+- No smoke run fells a tree, so the drawing of pieces, end grain and chips has not yet been seen in a CI frame.
+- The trees' level-of-detail swap and crown unblocking for pieces (`Forest.update` beyond the chips): pieces
+  always draw the near model.
