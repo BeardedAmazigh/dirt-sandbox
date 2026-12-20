@@ -14,7 +14,8 @@ Status levels as before: **builds**, **correct** (CI), **faster** (only real-har
 | 6.2 | `native/phase6-look` | The ground's detail shader, the sun's shadows, the water's look (watershade) |
 | 6.3 | `native/phase6-models` | Trees (placement and model packs, bit for bit) and ink outlines |
 | 6.4 | `native/phase6-rocks` | Boulders, big rocks, the land beyond the map and its trees |
-| next | | Machines, input, interface, audio |
+| 6.5a | `native/phase6-machines` | The 15 machines' models (rigs bit for bit) drawn at their spawn spots, at rest |
+| next | | 6.5b chassis physics and driving, 6.5c tracks, tools and digging, 6.5d cranes, transporter, walker; then input, interface, audio |
 
 ## 6.1a Ground colours, bit for bit
 
@@ -273,3 +274,76 @@ now includes trees beyond the mountains).
 rock instances).
 
 **WARP timing, last frame:** scene 609 ms, composite 37 ms. Speed has to be measured on real hardware.
+
+## 6.5a The machines, at rest
+
+Branch `native/phase6-machines`.
+
+**The rigs, bit for bit** (`src/machines/*_rig.hpp`, ports of the browser's `src/*Model.ts`): every machine's
+scene graph as the browser's rig loader builds it from its model: the parts regrouped into joints (house,
+boom, stick, bucket, arms, axles, steering knuckles, outrigger beams, ramps, legs), the geometry rebuilt
+where the browser rebuilds it (cylinders, belts, deck planks, drawbar, tracks), repainted to the fleet's
+worn ochre (`paint.ts repaint`), with each mesh's material, shadow flags and visibility. The test
+`machines` checks 20 graphs (the 15 machines, the three hook blocks' own and the transporter's trailer)
+against the browser's own output: every mesh in traversal order, its material, flags, effective
+visibility, world matrix at rest, vertex count and hashes of its positions, colours, normals and instance
+matrices. All equal.
+
+What had to be exact for that:
+- three.js's maths at r187 (`sim/three_math.hpp`): matrix compose and decompose, quaternions from Euler
+  angles and axis-angle, `lookAt`, normal matrices, `CylinderGeometry`, `TorusGeometry` positions and
+  `toCreasedNormals`, in double precision in JavaScript's order.
+- `GLTFLoader`'s node matrices (decomposed and recomposed in double), and material colours read from the
+  file's JSON as doubles (cgltf keeps single precision).
+- `Math.pow`, `sin`, `cos`, `atan2` and `hypot` as V8 computes them. **Caveat:** the references come from
+  node 22 (V8 12.4). A browser with another V8 may differ in the last bit of `pow`; the game does not
+  depend on that, the bit-exact test does.
+
+**The fleet** (`src/machines/fleet.hpp`): the rigs at `main.ts`'s spawn spots, set down as each class
+sets its body down (a wheel's radius and 0.15 m above the ground for the wheeled machines, 0.2 m for the
+cranes, `ride` and 0.25 m for the crawlers, the transporter on the highest ground along its length), the
+crane hooks under their booms' heads with the first rope length, the recovery crane's two hooks under
+their sheaves, the trailer with its tractor. A Linux test builds it on flat ground: 15 machines, 20
+graphs, 367 placed meshes, all finite and above the ground.
+
+At rest means the joints as the models hold them (the boom, stick and bucket where the rig leaves them,
+outriggers stowed), not the classes' first poses; the walking excavator stands on its legs as built
+(foot placement comes with its physics). Nothing moves yet: physics and driving are 6.5b.
+
+**Drawing** (`scene.hlsl machines_vs / machines_ps`):
+- Each shown mesh once per placement (an instanced mesh, such as the transporter's wheels, once per copy),
+  in the models' vertex buffer, with its own matrix and normal matrix: 241 meshes, 367 placements, 823,390
+  triangles.
+- `MeshStandardMaterial` as three.js computes it: the material's colour times the vertex colour,
+  roughness and **metalness** (diffuse times 1 − metalness, specular from 0.04 towards the albedo), flat
+  shading from the screen-space derivatives or the mesh's normals, the hemisphere and the sun, the sun's
+  shadow, fog.
+- Single-sided materials with their back faces culled, double-sided ones from both sides with their
+  normals turned; the car shells' back faces at 45 % (`carModel.ts`). three.js's front faces are
+  counter-clockwise on screen, Direct3D's clockwise by default, so the machine pipelines set
+  `FrontCounterClockwise` (`GraphicsDesc::front_ccw`). The first CI frame, without it, showed the
+  machines' inner faces in their own shadow.
+- The glass blended over the rest after the grains, not in the depth buffer nor the outline pass.
+- The casters into the sun's shadow map; outlined; `what` = 6 for the smoke checks.
+- `--look X Z` aims the camera at another spot from farther away; the CI smoke run `app_smoke_machines`
+  looks at the yard (`--look 10 4`) and checks that the machines are drawn, cast shadows and show up.
+
+**Memory:** the machines' vertices are unshared, as the browser holds them: 2.37 million vertices of
+36 bytes, 81.5 MB of GPU memory. Smaller layouts (no normals for flat meshes, half floats) are possible
+later; they are left until the look is settled.
+
+### CI results
+
+![The machines' yard on the CI runner (software GPU), from the second smoke run](images/native_phase65_frame.png)
+
+These numbers come from a Windows runner with WARP, a software GPU. On commit `a15dd52`, **28 of 28 tests
+pass**, including the new `app_smoke_machines` (Linux 18 of 18).
+
+**Machines:** 15 machines, 241 meshes, 367 placements; 241 draw calls, 228 into the shadow map. In the
+trench view they stand in the distance (13,673 machine pixels).
+
+**GPU memory:** the view holds 158.8 MB, 81.6 MB more than 6.4, for the machines' vertices.
+
+**WARP timing, last frame of the trench view:** scene 958 ms (609 ms in 6.4), composite 42 ms. A
+software rasteriser drawing 823,000 more triangles; speed has to be measured on real hardware.
+
