@@ -631,6 +631,147 @@ pub unsafe extern "C" fn dirt_physics_shape_contacts(
     })
 }
 
+/// An impulse joint to create, as `RAPIER.JointData` builds one (ABI 8).
+#[repr(C)]
+pub struct DirtJointDesc {
+    /// 0 rope (`JointData.rope(length, anchor1, anchor2)`), 1 spherical (`JointData.spherical(anchor1,
+    /// anchor2)`), 2 generic (`JointData.generic(anchor1, anchor2, axis, locked_axes)`).
+    pub kind: u32,
+    pub anchor1: [f32; 3],
+    pub anchor2: [f32; 3],
+    /// Generic: the joint's axis in both bodies' frames (normalised; a zero axis is refused).
+    pub axis: [f32; 3],
+    /// Rope: its length (most distance between the anchors).
+    pub length: f32,
+    /// Generic: locked axes as `RAPIER.JointAxesMask` (LinX 1, LinY 2, LinZ 4, AngX 8, AngY 16, AngZ 32).
+    pub locked_axes: u32,
+    /// `joint.setContactsEnabled(...)`: 0 off (the bodies' colliders do not meet each other).
+    pub contacts_enabled: u8,
+}
+
+fn joint_handle(h: u64) -> ImpulseJointHandle { ImpulseJointHandle::from_raw_parts(h as u32, (h >> 32) as u32) }
+
+/// `world.createImpulseJoint(data, body1, body2, wakeUp)`, then `setContactsEnabled`. `out` receives its handle. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_add_joint(w: *mut DirtPhysics, d: *const DirtJointDesc, body1: u64, body2: u64, wake_up: u8, out: *mut u64) -> DirtStatus {
+    with_world!(w, |s| {
+        if d.is_null() { return Err(null("desc")); }
+        if out.is_null() { return Err(null("out")); }
+        let d = &*d;
+        finite(&d.anchor1, "anchor1")?; finite(&d.anchor2, "anchor2")?; finite(&d.axis, "axis")?;
+        let (h1, h2) = (body_handle(body1), body_handle(body2));
+        for (h, v) in [(h1, body1), (h2, body2)] {
+            if s.bodies.get(h).is_none() { return Err(Fail(DirtStatus::ErrNotFound, format!("no body {v:#x}"))); }
+        }
+        let mut joint: GenericJoint = match d.kind {
+            0 => {
+                if !(d.length.is_finite() && d.length >= 0.0) { return Err(invalid("rope length must be finite and not negative")); }
+                RopeJointBuilder::new(d.length).local_anchor1(v3(d.anchor1)).local_anchor2(v3(d.anchor2)).into()
+            }
+            1 => SphericalJointBuilder::new().local_anchor1(v3(d.anchor1)).local_anchor2(v3(d.anchor2)).into(),
+            2 => {
+                let mask = u8::try_from(d.locked_axes).ok().and_then(JointAxesMask::from_bits).ok_or_else(|| invalid(format!("no locked axes {:#x}", d.locked_axes)))?;
+                let axis = v3(d.axis).try_normalize().ok_or_else(|| invalid("axis cannot be normalised"))?;
+                GenericJointBuilder::new(mask).local_anchor1(v3(d.anchor1)).local_anchor2(v3(d.anchor2)).local_axis1(axis).local_axis2(axis).into()
+            }
+            k => return Err(invalid(format!("no joint kind {k}"))),
+        };
+        joint.contacts_enabled = d.contacts_enabled != 0;
+        let h = s.impulse_joints.insert(h1, h2, joint, wake_up != 0);
+        let (i, g) = h.into_raw_parts();
+        *out = pack(i, g);
+        Ok(())
+    })
+}
+
+/// `world.removeImpulseJoint(joint, wakeUp)`. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_remove_joint(w: *mut DirtPhysics, joint: u64, wake_up: u8) -> DirtStatus {
+    with_world!(w, |s| {
+        s.impulse_joints.remove(joint_handle(joint), wake_up != 0)
+            .map(|_| ()).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no joint {joint:#x}")))
+    })
+}
+
+/// `joint.setAnchor1(a)` and/or `joint.setAnchor2(a)` (null leaves that anchor). (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_set_joint_anchors(w: *mut DirtPhysics, joint: u64, anchor1: *const f32, anchor2: *const f32) -> DirtStatus {
+    with_world!(w, |s| {
+        let a1 = if anchor1.is_null() { None } else { let a = slice(anchor1, 3, "anchor1")?; finite(a, "anchor1")?; Some(Vector::new(a[0], a[1], a[2])) };
+        let a2 = if anchor2.is_null() { None } else { let a = slice(anchor2, 3, "anchor2")?; finite(a, "anchor2")?; Some(Vector::new(a[0], a[1], a[2])) };
+        let j = s.impulse_joints.get_mut(joint_handle(joint), false).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no joint {joint:#x}")))?;
+        if let Some(a) = a1 { j.data.set_local_anchor1(a); }
+        if let Some(a) = a2 { j.data.set_local_anchor2(a); }
+        Ok(())
+    })
+}
+
+/// `body.setTranslation(t, wake); body.setRotation(q, wake)` on each body: 7 floats a body. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_set_poses(w: *mut DirtPhysics, bodies: *const u64, data: *const f32, n: usize, wake_up: u8) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let d = slice(data, n * 7, "data")?;
+        finite(d, "data")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let q = quat([d[k * 7 + 3], d[k * 7 + 4], d[k * 7 + 5], d[k * 7 + 6]])?;
+            let b = s.bodies.get_mut(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            b.set_translation(Vector::new(d[k * 7], d[k * 7 + 1], d[k * 7 + 2]), wake_up != 0);
+            b.set_rotation(q, wake_up != 0);
+        }
+        Ok(())
+    })
+}
+
+/// One dynamic body a ball meets, and the point on its collider nearest the ball's centre.
+#[repr(C)]
+pub struct DirtBallHit {
+    pub collider: u64,
+    pub body: u64,
+    /// `collider.projectPoint(centre, true).point`.
+    pub point: [f32; 3],
+    pub mass: f32,
+    pub world_com: [f32; 3],
+}
+
+/// The colliders of dynamic bodies a ball at `centre` intersects, in `world.intersectionsWithShape`'s order
+/// (every group), leaving out those of the `n_skip` bodies in `skip`; each with the point on it nearest the
+/// centre (`projectPoint(centre, true)`), its body's mass and world centre of mass. `n_out` receives how many
+/// there are; the first `cap` are written. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_ball_bodies(
+    w: *mut DirtPhysics, centre: *const f32, radius: f32, skip: *const u64, n_skip: usize,
+    out: *mut DirtBallHit, cap: usize, n_out: *mut usize,
+) -> DirtStatus {
+    with_world!(w, |s| {
+        if n_out.is_null() { return Err(null("n_out")); }
+        let c = slice(centre, 3, "centre")?;
+        finite(c, "centre")?;
+        if !(radius.is_finite() && radius > 0.0) { return Err(invalid("radius must be positive")); }
+        let skip: Vec<RigidBodyHandle> = if n_skip == 0 { Vec::new() } else { slice(skip, n_skip, "skip")?.iter().map(|&h| body_handle(h)).collect() };
+        let hits = if cap == 0 { &mut [][..] } else { slice_mut(out, cap, "out")? };
+        let p = Vector::new(c[0], c[1], c[2]);
+        let shape = SharedShape::ball(radius);
+        let pose = Pose::from_parts(p, Rotation::IDENTITY);
+        let filter = QueryFilter::default();
+        let qp = s.broad_phase.as_query_pipeline(s.narrow_phase.query_dispatcher(), &s.bodies, &s.colliders, filter);
+        let mut n = 0usize;
+        for (h, co) in qp.intersect_shape(pose, &*shape) {
+            let Some(bh) = co.parent() else { continue };
+            let Some(b) = s.bodies.get(bh) else { continue };
+            if !b.is_dynamic() || skip.contains(&bh) { continue; }
+            let pr = co.shape().project_point(co.position(), p, true);
+            if n < hits.len() {
+                let m = b.mass_properties().world_com;
+                hits[n] = DirtBallHit { collider: coll_u64(h), body: body_u64(bh), point: [pr.point.x, pr.point.y, pr.point.z], mass: b.mass(), world_com: [m.x, m.y, m.z] };
+            }
+            n += 1;
+        }
+        *n_out = n;
+        Ok(())
+    })
+}
+
 /// Counts: bodies, colliders, and dynamic bodies awake.
 #[no_mangle]
 pub unsafe extern "C" fn dirt_physics_counts(w: *mut DirtPhysics, out: *mut u32) -> DirtStatus {

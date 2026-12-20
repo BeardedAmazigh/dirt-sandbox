@@ -90,6 +90,16 @@ public:
     Result<> read_inv_inertia(std::span<const DirtBody> bodies, std::span<float> out);
     /// world.intersectionsWithShape with ToolPush's filter (dynamic bodies, not `own`), each hit with
     /// its contact (collider.contactShape(shape, pos, rot, 0)) and its body's state; in visiting order.
+    /// world.createImpulseJoint(data, body1, body2, wake) with setContactsEnabled. (ABI 8)
+    Result<DirtJoint> add_joint(const DirtJointDesc& d, DirtBody body1, DirtBody body2, bool wake = true);
+    /// world.removeImpulseJoint(joint, wake). (ABI 8)
+    Result<> remove_joint(DirtJoint joint, bool wake = true);
+    /// joint.setAnchor1 / setAnchor2 (null leaves one as it is). (ABI 8)
+    Result<> set_joint_anchors(DirtJoint joint, const float* anchor1, const float* anchor2 = nullptr);
+    /// body.setTranslation and setRotation: 7 floats a body. (ABI 8)
+    Result<> set_poses(std::span<const DirtBody> bodies, std::span<const float> data, bool wake = true);
+    /// The dynamic bodies' colliders a ball meets, less the skipped bodies', with the point on each nearest the centre. (ABI 8)
+    Result<std::vector<DirtBallHit>> ball_bodies(const float centre[3], float radius, std::span<const DirtBody> skip);
     Result<std::vector<DirtShapeHit>> shape_contacts(const DirtQueryShape& shape, uint32_t groups, std::span<const DirtBody> own);
     Result<PhysicsCounts> counts();
     DirtPhysics* raw() const { return p_.get(); }

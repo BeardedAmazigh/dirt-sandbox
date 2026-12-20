@@ -516,11 +516,100 @@ void test_threads() {
 }
 }  // namespace
 
+void test_joint_calls() {
+    // ABI 8: what the cranes and the transporter need (crane.ts, recovery.ts, transporter.ts): a hook block on
+    // a rope joint, a load slung from it on a ball joint, a generic joint, bodies put in place, and the dynamic
+    // bodies a ball meets with the point on each nearest its centre.
+    auto w = MUST(dirt::Physics::create({0, -9.81f, 0}, 1 / 60.f));
+    DirtBodyDesc fixed{DIRT_BODY_FIXED, {0, 10, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 0};
+    const auto head = MUST(w.add_body(fixed));
+    DirtBodyDesc dyn{DIRT_BODY_DYNAMIC, {0, 9, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0.15f, 1.5f, 0, 0};
+    const auto hook = MUST(w.add_body(dyn));
+    DirtColliderDesc ball{DIRT_SHAPE_BALL, {0.2f, 0, 0}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.6f, 0, DIRT_MASS_GIVEN, 320, 0, 0, nullptr, 0, 0};
+    MUST(w.add_collider(hook, ball));
+    DirtJointDesc rope{0, {0, 0, 0}, {0, 0.2f, 0}, {0, 0, 0}, 3.0f, 0, 0};
+    auto j = MUST(w.add_joint(rope, head, hook, true));
+    for (int i = 0; i < 120; ++i) MUST(w.step());
+    float p[7];
+    MUST(w.read_poses(std::span(&hook, 1), p));
+    // Taut: the anchor on the block (0.2 above its centre) hangs the rope's 3 m under the head.
+    CHECK(std::abs(p[1] + 0.2f - 7) < 0.02f && std::abs(p[0]) < 1e-4f, "hook at y {}", p[1]);
+    // The winch pays out: the joint made afresh at 5 m; the block falls to it.
+    MUST(w.remove_joint(j, true));
+    CHECK(!w.remove_joint(j, true));
+    rope.length = 5;
+    j = MUST(w.add_joint(rope, head, hook, true));
+    for (int i = 0; i < 120; ++i) MUST(w.step());
+    MUST(w.read_poses(std::span(&hook, 1), p));
+    CHECK(std::abs(p[1] + 0.2f - 5) < 0.02f, "paid out to y {}", p[1]);
+    // The anchor on the head moves (setAnchor1): the block swings over under it.
+    const float a1[3] = {1, 0, 0};
+    MUST(w.set_joint_anchors(j, a1));
+    for (int i = 0; i < 600; ++i) MUST(w.step());
+    MUST(w.read_poses(std::span(&hook, 1), p));
+    CHECK(p[0] > 0.5f, "swung towards x 1: {}", p[0]);
+    const float nan3[3] = {NAN, 0, 0};
+    CHECK(!w.set_joint_anchors(j, nan3));
+    CHECK(!w.set_joint_anchors(0xdeadbeefull, a1));
+    // A load slung under the block on a ball joint hangs from it.
+    DirtBodyDesc ld{DIRT_BODY_DYNAMIC, {p[0], p[1] - 1.0f, p[2]}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 0};
+    const auto load = MUST(w.add_body(ld));
+    DirtColliderDesc box{DIRT_SHAPE_CUBOID, {0.4f, 0.4f, 0.4f}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_GIVEN, 1000, 0, 0, nullptr, 0, 0};
+    MUST(w.add_collider(load, box));
+    MUST(w.step());  // the query sees a body from the step after it was made, as in the browser
+    MUST(w.read_poses(std::span(&hook, 1), p));
+    float lq[7];
+    MUST(w.read_poses(std::span(&load, 1), lq));
+    // The dynamic bodies a ball under the block meets: the load, its top face the nearest point; the block skipped.
+    const float centre[3] = {p[0], p[1] - 0.45f, p[2]};
+    auto hits = MUST(w.ball_bodies(centre, 0.55f, std::span(&hook, 1)));
+    CHECK(hits.size() == 1 && hits[0].body == load && std::abs(hits[0].point[1] - (lq[1] + 0.4f)) < 1e-4f && std::abs(hits[0].mass - 1000) < 1e-3f,
+          "{} hits", hits.size());
+    hits = MUST(w.ball_bodies(centre, 0.55f, {}));
+    CHECK(hits.size() == 2, "{} hits with the block", hits.size());
+    CHECK(!w.ball_bodies(centre, 0, {}));
+    CHECK(!w.ball_bodies(nan3, 0.5f, {}));
+    // Slung on a ball joint (here from the fixed head, 5 m along x), the load hangs with its top there.
+    const float put[7] = {5, 9.0f, 0, 0, 0, 0, 1};
+    MUST(w.set_poses(std::span(&load, 1), put, true));
+    DirtJointDesc sling{1, {5, 0, 0}, {0, 0.4f, 0}, {0, 0, 0}, 0, 0, 0};
+    MUST(w.add_joint(sling, head, load, true));
+    for (int i = 0; i < 240; ++i) MUST(w.step());
+    float lp[7];
+    MUST(w.read_poses(std::span(&load, 1), lp));
+    CHECK(std::abs(lp[0] - 5) < 0.02f && std::abs(lp[1] - 9.6f) < 0.02f && std::abs(lp[2]) < 0.02f, "the load hangs from the head: {} {} {}", lp[0], lp[1], lp[2]);
+    // A generic joint holding x and z (the transporter's hitch): the second body keeps its x and z offset.
+    DirtBodyDesc t2{DIRT_BODY_DYNAMIC, {3, 2, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 0};
+    const auto trailer = MUST(w.add_body(t2));
+    MUST(w.add_collider(trailer, box));
+    DirtJointDesc hitch{2, {3, -8, 0}, {0, 0, 0}, {1, 0, 0}, 0, 1 | 4, 0};
+    MUST(w.add_joint(hitch, head, trailer, true));
+    for (int i = 0; i < 60; ++i) MUST(w.step());
+    MUST(w.read_poses(std::span(&trailer, 1), lp));
+    CHECK(std::abs(lp[0] - 3) < 0.01f && std::abs(lp[2]) < 0.01f && lp[1] < 1.5f, "held in x and z, falls in y: {} {} {}", lp[0], lp[1], lp[2]);
+    hitch.axis[0] = 0;
+    CHECK(!w.add_joint(hitch, head, trailer, true));
+    hitch.axis[0] = 1;
+    hitch.locked_axes = 0x40;
+    CHECK(!w.add_joint(hitch, head, trailer, true));
+    rope.kind = 9;
+    CHECK(!w.add_joint(rope, head, hook, true));
+    rope.kind = 0;
+    CHECK(!w.add_joint(rope, head, 0xdeadbeefull, true));
+    // Bodies put in place (setTranslation, setRotation), read back to the bit.
+    const float pose[7] = {1.5f, 2.25f, -3.0f, 0, 0.6f, 0, 0.8f};
+    MUST(w.set_poses(std::span(&load, 1), pose, true));
+    MUST(w.read_poses(std::span(&load, 1), lp));
+    CHECK(std::memcmp(pose, lp, sizeof pose) == 0, "set {} read {}", pose[1], lp[1]);
+    const float bad_q[7] = {0, 0, 0, 0, 0, 0, 2};
+    CHECK(!w.set_poses(std::span(&load, 1), bad_q, true));
+}
+
 int main(int argc, char** argv) {
     data_dir = argc > 1 ? argv[1] : "tests/data";
     std::printf("dirt_ffi tests: %s\n", std::string(dirt::versions()).c_str());
     const std::pair<const char*, void (*)()> tests[] = {
-        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"vehicle calls", test_vehicle_calls}, {"tool calls", test_tool_calls}, {"views", test_views},
+        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"vehicle calls", test_vehicle_calls}, {"tool calls", test_tool_calls}, {"joint calls", test_joint_calls}, {"views", test_views},
         {"rapier matches browser", test_rapier_matches_browser}, {"grain solver matches browser", test_slab_matches_browser},
         {"coordinator", test_coordinator}, {"threads", test_threads},
     };

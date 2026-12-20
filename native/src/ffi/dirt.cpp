@@ -147,6 +147,32 @@ Result<std::vector<DirtShapeHit>> Physics::shape_contacts(const DirtQueryShape& 
         hits.resize(n);  // more than fitted: ask again with room for all (nothing changed in between)
     }
 }
+Result<DirtJoint> Physics::add_joint(const DirtJointDesc& d, DirtBody body1, DirtBody body2, bool wake) {
+    DirtJoint j = 0;
+    if (auto r = ok(dirt_physics_add_joint(raw(), &d, body1, body2, wake ? 1 : 0, &j)); !r) return std::unexpected(r.error());
+    return j;
+}
+Result<> Physics::remove_joint(DirtJoint joint, bool wake) { return ok(dirt_physics_remove_joint(raw(), joint, wake ? 1 : 0)); }
+Result<> Physics::set_joint_anchors(DirtJoint joint, const float* anchor1, const float* anchor2) {
+    return ok(dirt_physics_set_joint_anchors(raw(), joint, anchor1, anchor2));
+}
+Result<> Physics::set_poses(std::span<const DirtBody> bodies, std::span<const float> data, bool wake) {
+    if (data.size() < bodies.size() * 7) return std::unexpected(Error{DIRT_ERR_INVALID, "7 floats per body"});
+    return ok(dirt_physics_set_poses(raw(), bodies.data(), data.data(), bodies.size(), wake ? 1 : 0));
+}
+Result<std::vector<DirtBallHit>> Physics::ball_bodies(const float centre[3], float radius, std::span<const DirtBody> skip) {
+    std::vector<DirtBallHit> hits(4);
+    for (;;) {
+        size_t n = 0;
+        if (auto r = ok(dirt_physics_ball_bodies(raw(), centre, radius, skip.data(), skip.size(), hits.data(), hits.size(), &n)); !r)
+            return std::unexpected(r.error());
+        if (n <= hits.size()) {
+            hits.resize(n);
+            return hits;
+        }
+        hits.resize(n);
+    }
+}
 Result<PhysicsCounts> Physics::counts() {
     uint32_t c[3] = {};
     if (auto r = ok(dirt_physics_counts(raw(), c)); !r) return std::unexpected(r.error());

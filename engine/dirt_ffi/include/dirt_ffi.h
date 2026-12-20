@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define DIRT_FFI_ABI_VERSION 7u
+#define DIRT_FFI_ABI_VERSION 8u
 
 typedef enum DirtStatus {
     DIRT_OK = 0,
@@ -149,6 +149,36 @@ DirtStatus dirt_physics_read_world_com(DirtPhysics *w, const DirtBody *bodies, s
 DirtStatus dirt_physics_velocity_at_points(DirtPhysics *w, DirtBody body, const float *points, size_t n, float *out);
 /* ABI 7. body.invMass() and body.effectiveWorldInvInertia(): 7 floats a body (inverse mass, m11, m12, m13, m22, m23, m33). */
 DirtStatus dirt_physics_read_inv_inertia(DirtPhysics *w, const DirtBody *bodies, size_t n, float *out);
+
+/* ABI 8: impulse joints, as RAPIER.JointData builds them and world.createImpulseJoint inserts them. */
+typedef uint64_t DirtJoint;
+typedef struct DirtJointDesc {
+    uint32_t kind;        /* 0 rope (length, anchors), 1 spherical (anchors), 2 generic (anchors, axis, locked axes) */
+    float anchor1[3];     /* in body1's frame */
+    float anchor2[3];     /* in body2's frame */
+    float axis[3];        /* generic: in both frames, normalised (zero refused) */
+    float length;         /* rope: most distance between the anchors */
+    uint32_t locked_axes; /* generic: RAPIER.JointAxesMask (LinX 1, LinY 2, LinZ 4, AngX 8, AngY 16, AngZ 32) */
+    uint8_t contacts_enabled; /* joint.setContactsEnabled */
+} DirtJointDesc;
+DirtStatus dirt_physics_add_joint(DirtPhysics *w, const DirtJointDesc *d, DirtBody body1, DirtBody body2, uint8_t wake_up, DirtJoint *out);
+DirtStatus dirt_physics_remove_joint(DirtPhysics *w, DirtJoint joint, uint8_t wake_up);
+/* joint.setAnchor1 / setAnchor2 (null leaves that anchor as it is). */
+DirtStatus dirt_physics_set_joint_anchors(DirtPhysics *w, DirtJoint joint, const float *anchor1, const float *anchor2);
+/* ABI 8. body.setTranslation(t, wake); body.setRotation(q, wake): 7 floats a body. */
+DirtStatus dirt_physics_set_poses(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n, uint8_t wake_up);
+/* ABI 8. The colliders of dynamic bodies a ball meets, in world.intersectionsWithShape's order (every group),
+   less those of the bodies in skip; each with collider.projectPoint(centre, true), its body's mass and world
+   centre of mass. *n_out receives how many; the first cap are written. */
+typedef struct DirtBallHit {
+    DirtCollider collider;
+    DirtBody body;
+    float point[3];
+    float mass;
+    float world_com[3];
+} DirtBallHit;
+DirtStatus dirt_physics_ball_bodies(DirtPhysics *w, const float *centre, float radius, const DirtBody *skip, size_t n_skip,
+                                    DirtBallHit *out, size_t cap, size_t *n_out);
 typedef enum DirtQueryKind { DIRT_QUERY_BALL = 0, DIRT_QUERY_CAPSULE = 1, DIRT_QUERY_COLLIDER_SHAPE = 2 } DirtQueryKind;
 typedef struct DirtQueryShape {
     uint32_t kind;        /* DirtQueryKind */
