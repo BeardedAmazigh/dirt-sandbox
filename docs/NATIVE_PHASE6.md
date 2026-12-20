@@ -11,7 +11,10 @@ Status levels as before: **builds**, **correct** (CI), **faster** (only real-har
 |---|---|---|
 | 6.1a | `native/phase6-render` | The ground's per-vertex colours, bit for bit with the browser |
 | 6.1b | `native/phase6-render` | The 3D view: camera, sky, ground with levels of detail, lighting, fog, grains, water stand-in, composite |
-| next | | The ground's detail shader, shadows, ink outlines, the water's look (watershade), then models and machines |
+| 6.2 | `native/phase6-look` | The ground's detail shader, the sun's shadows, the water's look (watershade) |
+| 6.3 | `native/phase6-models` | Trees (placement and model packs, bit for bit) and ink outlines |
+| 6.4 | `native/phase6-rocks` | Boulders, big rocks, the land beyond the map and its trees |
+| next | | Machines, input, interface, audio |
 
 ## 6.1a Ground colours, bit for bit
 
@@ -217,3 +220,56 @@ the first model. Each mesh's first vertex now comes in the draw constants.
 **One CI attempt failed in `gpu_grains`.** That is the GPU grain solver's closed-loop comparison, and
 this phase doesn't touch it. Every single-step comparison was exact. One statistic over the 10-second
 chaotic run (the lowest grain) fell just outside its tolerance. A re-run of the same commit passed.
+
+## 6.4 Rocks, boulders and the land beyond the map
+
+Branch `native/phase6-rocks`.
+
+**Placement, bit for bit** (`src/scenery/rocks.hpp`, ports of `scenery.ts`):
+- **Boulders** (`Boulders`): the same generator (seed 5), the quarry rubble, the meadow stones and the
+  scree, each seated on the ground as the browser seats it (the shape turned by its Euler angles, raised
+  until no vertex is below the ground, then bedded 8 % of its size).
+- **Big rocks** (`Rocks`, seed 11): position, size, rotation and the depth they sink into the slope.
+- **The land beyond the map** (`createFarTerrain`): the 2.4 km plane of 301 x 301 vertices, its heights
+  (6 m down under the map, 0.15 m down on its edge), colours (meadow, woods, crags, snow, river bed),
+  rockiness and normals (three.js's `computeVertexNormals`, with its single-precision sums).
+- The test `rocks` checks them against the browser's own output: all 190 boulders (shape, size, and
+  position and rotation as Rapier's single-precision body holds them), all 85 rock matrices, and the
+  land's vertex and index counts with hashes of every attribute and the triangles. All equal.
+
+**Drawing:**
+- **Rocks and boulders:** the rock pack's 11 shapes, in the same vertex buffer as the trees. One
+  instanced draw per shape, with a full matrix per instance. Vertex colour times the instance colour
+  (white, `ROCK_PLAIN`), standard material at roughness 0.9, flat. They cast and receive the sun's
+  shadows and are outlined. Those outside the picture are skipped.
+- **Boulders stay where they were seated** until the physics moves them (boulder bodies come with the
+  machines).
+- **The land beyond the map:** one indexed mesh (180,000 triangles), drawn with the ground's material
+  and receiving shadows. It is not in the outline pass, as in the browser. Its `rocky` attribute has one
+  component, so loose and bare earth read 0, as WebGL fills them.
+- **All 6,493 trees**, now including the 3,719 beyond the mountains. The per-frame lists of trees and
+  rocks hold 8,192 entries.
+- **GPU memory:** the model meshes and the land's buffers are copied once into GPU memory, rather than
+  read from upload memory every frame.
+
+**Windows headers:** `far` is a macro there. One build failed on a variable of that name, now renamed.
+
+### CI results
+
+![The smoke run's last frame with the boulders, rocks and the land beyond the map, on the CI runner (software GPU)](images/native_phase64_frame.png)
+
+These numbers come from a Windows runner with WARP, a software GPU. On commit `1af3596`, **25 of 25 tests
+pass**, including the new `rocks` (Linux 16 of 16).
+
+**Rocks:** 190 boulders and 85 big rocks. This frame draws 109 of them, and 32 cast shadows.
+
+**Trees:** 2,774 on the map and 3,719 beyond it. Drawn by tier: 4, 19, 28 and 1,168 (the coarsest tier
+now includes trees beyond the mountains).
+
+**Pixels:** rocks 17,672, trees 55,751, ground 672,411 (the land beyond the map included), water
+175,748, drawn by nothing 0.
+
+**GPU memory:** the view holds 77.2 MB, 6.1 MB more than 6.3 (the land's vertices and indices, and the
+rock instances).
+
+**WARP timing, last frame:** scene 609 ms, composite 37 ms. Speed has to be measured on real hardware.
