@@ -75,6 +75,11 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_pow_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
+# Math.exp, expm1, tanh, tan (js_exp.hpp): math_ref.bin.
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_math_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"
 
 # The machine rigs (src/*Model.ts): machines_ref.bin.
 out="$(mktemp -d)"
