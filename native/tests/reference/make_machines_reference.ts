@@ -16,6 +16,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { loadTruckRig, TRUCK_HT30 } from '../../../src/truckModel';
+import { loadGraderRig } from '../../../src/graderModel';
 import { loadLoaderRig } from '../../../src/loaderModel';
 import { loadCarRig, CAR_CW } from '../../../src/carModel';
 
@@ -81,6 +82,7 @@ const rigs: [string, () => Promise<THREE.Object3D>][] = [
   ['car SC-4', async () => (await loadCarRig('car.glb')).model],
   ['car CW', async () => (await loadCarRig('wagon.glb', CAR_CW)).model],
   ['loader', async () => (await loadLoaderRig('loader.glb')).model],
+  ['grader', async () => (await loadGraderRig('grader.glb')).model],
 ];
 u32(0x3148434d);
 u32(rigs.length);
