@@ -13,8 +13,9 @@
 // after 8 steps and by metres for some grains after a few hundred. So the checks are:
 //   - early steps (the KEEP steps up to 12): every grain within a tolerance of the browser's position;
 //   - the whole run: physical measures (mean position, speeds, height above the ground, grains in the
-//     ground...), which must differ from the browser's no more than the browser's two runs differ
-//     from each other (times a small factor);
+//     ground...), which must differ from the browser's run A no more than the browser's other runs
+//     differ from it (the farthest of five, times a small factor). Measures that one grain decides
+//     (the lowest grain) are left out: they differ by tens of centimetres between the browser's runs;
 //   - basic sanity at every step: the grain count, no NaN, speeds within the solver's cap.
 #include "core/jobs.hpp"
 #include "sim/granular.hpp"
@@ -27,6 +28,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -69,11 +71,13 @@ struct Ref {
     int steps = 0;
     std::vector<int> keep;
     uint32_t ground_hash = 0;
+    int runs = 0;  // the browser's runs: A, then the others
     struct Step {
         uint32_t n = 0;
-        double a[M], b[M];
+        double a[M];                          // run A's measures
+        std::vector<std::array<double, M>> b;  // the other runs' measures
         std::vector<float> x, v;  // run A's, at KEEP steps (n x 4 each)
-        double ab = 0;           // the largest position difference between runs A and B there
+        double ab = 0;           // the largest position difference between run A and any other run there
     };
     std::vector<Step> s;
 };
@@ -90,7 +94,8 @@ struct Ground {
 /// The page's measures of a read-back (see grains_gpu_page.ts), in double.
 void measures(const sim::Snapshot& s, const Ground& g, double R, double out[M]) {
     for (int k = 0; k < M; ++k) out[k] = 0;
-    out[6] = INFINITY; out[7] = -INFINITY;
+    out[7] = -INFINITY;
+    std::vector<double> ys(s.n);
     const int V = T::V;
     auto height_at = [&](double x, double z) {
         const double gx = std::min(std::max((x + T::HALF) / T::CELL, 0.0), T::N - 1e-3), gz = std::min(std::max((z + T::HALF) / T::CELL, 0.0), T::N - 1e-3);
@@ -103,7 +108,7 @@ void measures(const sim::Snapshot& s, const Ground& g, double R, double out[M]) 
         const double x = s.x[i * 4], y = s.x[i * 4 + 1], z = s.x[i * 4 + 2];
         const double vx = s.v[i * 4], vy = s.v[i * 4 + 1], vz = s.v[i * 4 + 2], sp = std::sqrt(vx * vx + vy * vy + vz * vz);
         out[0] += x; out[1] += y; out[2] += z; out[3] += sp * sp; out[4] = std::max(out[4], sp); out[5] += s.x[i * 4 + 3];
-        out[6] = std::min(out[6], y); out[7] = std::max(out[7], y);
+        ys[i] = y; out[7] = std::max(out[7], y);
         const double above = y - R - height_at(x, z);
         out[8] += above;
         if (above < -0.01) out[9]++;
@@ -113,12 +118,16 @@ void measures(const sim::Snapshot& s, const Ground& g, double R, double out[M]) 
     if (s.n) {
         for (int k : {0, 1, 2, 3, 5, 8, 10}) out[k] /= s.n;
         out[3] = std::sqrt(out[3]);
+        // The 5th percentile of y: the ((n - 1) / 20)-th lowest grain, counted from 0.
+        const auto q = ys.begin() + ptrdiff_t((s.n - 1) / 20);
+        std::nth_element(ys.begin(), q, ys.end());
+        out[6] = *q;
     } else {
         out[6] = out[7] = 0;
     }
 }
 
-constexpr const char* kNames[M] = {"mean x", "mean y", "mean z", "rms speed", "top speed", "mean age", "lowest y", "highest y",
+constexpr const char* kNames[M] = {"mean x", "mean y", "mean z", "rms speed", "top speed", "mean age", "y, 5th percentile", "highest y",
                                    "height above ground", "grains in the ground", "mean |vy|", "grains faster than 1 m/s"};
 
 struct Result {
@@ -294,16 +303,20 @@ void judge(const char* who, const Result& r, const Ref& ref) {
         std::printf("  one step from the browser's grains at step %3d: largest difference %.2e m, mean %.2e m\n", o.from, o.largest, o.mean);
         CHECK(o.largest <= kOneStep, "one step from {}: {} > {}", o.from, o.largest, kOneStep);
     }
-    // The run: each measure's mean distance from the browser's run A, against run B's.
-    std::printf("  measures over the run: mean |native - browser| vs mean |browser B - browser A|\n");
+    // The run: each measure's mean distance from the browser's run A, against the farthest of the
+    // browser's other runs from it.
+    std::printf("  measures over the run: mean |native - browser A| vs mean |browser X - browser A|, X the farthest of %d other runs\n", ref.runs - 1);
     for (int k = 0; k < M; ++k) {
-        double ab = 0;
-        for (const auto& s : ref.s) ab += std::fabs(s.b[k] - s.a[k]) / ref.steps;
+        double ab = 0, bab = 0, nearest = INFINITY;
+        for (int j = 0; j < ref.runs - 1; ++j) {
+            double d = 0, signed_ = 0;
+            for (const auto& s : ref.s) { d += std::fabs(s.b[size_t(j)][size_t(k)] - s.a[k]) / ref.steps; signed_ += (s.b[size_t(j)][size_t(k)] - s.a[k]) / ref.steps; }
+            nearest = std::min(nearest, d);
+            if (d >= ab) { ab = d; bab = signed_; }
+        }
         const double floor_ = k == 9 || k == 11 ? 1.0 : k == 4 || k == 6 || k == 7 ? 1e-2 : 1e-4;
         const double tol = 3 * ab + floor_;
-        double bab = 0;
-        for (const auto& s : ref.s) bab += (s.b[k] - s.a[k]) / ref.steps;
-        std::printf("    %-26s %.3e vs %.3e (allowed %.2e); mean signed difference %+.2e vs %+.2e\n", kNames[k], r.m[k], ab, tol, r.bias[k], bab);
+        std::printf("    %-26s %.3e vs %.3e (nearest run %.3e; allowed %.2e); mean signed difference %+.2e vs %+.2e\n", kNames[k], r.m[k], ab, nearest, tol, r.bias[k], bab);
         CHECK(r.m[k] <= tol, "{}: {} > {}", kNames[k], r.m[k], tol);
     }
 }
@@ -421,7 +434,7 @@ int main(int argc, char** argv) {
     }
     const auto stream = load(data + "/grains_stream.f32");
     const auto rf = load(data + "/grains_gpu_ref.f32");
-    if (stream.size() < 17 || stream[0] != 0x4753 || rf.size() < 4 || rf[0] != 0x4747) {
+    if (stream.size() < 17 || stream[0] != 0x4753 || rf.size() < 5 || rf[0] != 0x4748) {
         std::printf("FATAL %s/grains_stream.f32 or grains_gpu_ref.f32 missing or bad\n", data.c_str());
         return 2;
     }
@@ -436,6 +449,8 @@ int main(int argc, char** argv) {
     size_t q = 1;
     ref.steps = int(rf[q++]);
     if (int(rf[q++]) != M) { std::printf("FATAL measures\n"); return 2; }
+    ref.runs = int(rf[q++]);
+    if (ref.runs < 2) { std::printf("FATAL runs\n"); return 2; }
     const int nk = int(rf[q++]);
     for (int k = 0; k < nk; ++k) ref.keep.push_back(int(rf[q++]));
     ref.ground_hash = uint32_t(rf[q]) | (uint32_t(rf[q + 1]) << 16);
@@ -444,7 +459,9 @@ int main(int argc, char** argv) {
         Ref::Step st;
         st.n = uint32_t(rf[q++]);
         for (double& a : st.a) a = rf[q++];
-        for (double& b : st.b) b = rf[q++];
+        st.b.resize(size_t(ref.runs - 1));
+        for (auto& run : st.b)
+            for (double& b : run) b = rf[q++];
         if (std::find(ref.keep.begin(), ref.keep.end(), s) != ref.keep.end()) {
             st.x.assign(rf.begin() + ptrdiff_t(q), rf.begin() + ptrdiff_t(q + st.n * 4)); q += st.n * 4;
             st.v.assign(rf.begin() + ptrdiff_t(q), rf.begin() + ptrdiff_t(q + st.n * 4)); q += st.n * 4;
