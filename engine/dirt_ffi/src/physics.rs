@@ -19,7 +19,59 @@ pub struct DirtPhysics {
     soft_bodies: SoftBodySet,
     ccd: CCDSolver,
     poisoned: bool,
+    /// The trees' contact filter (trees.ts `Forest.hooks`), run on the pairs whose colliders ask for it.
+    trees: TreeFilter,
 }
+
+/// trees.ts `Forest.hooks.filterContactPair`, held as data so no callback crosses the boundary. A machine
+/// driven into a standing trunk with more than `1.3 x` the work to snap it (its kinetic energy in the
+/// horizontal plane at the start of the step, `0.5 m (vx^2 + vz^2)`) meets no wall: the pair gets no
+/// impulse and is recorded (`smashed`) for the forest to fell. A log just snapped by a machine passing
+/// through does not catch on that machine. Everything else is computed as usual. (ABI 8)
+#[derive(Default)]
+struct TreeFilter {
+    /// Standing trunks: the work to snap each (J, the browser's `breakWork`).
+    work: std::collections::HashMap<ColliderHandle, f64>,
+    /// The machines' motion as the step starts (vx, vz, mass), by body.
+    motion: std::collections::HashMap<RigidBodyHandle, [f64; 3]>,
+    /// Logs passing through a machine: the machine's body.
+    passing: std::collections::HashMap<ColliderHandle, RigidBodyHandle>,
+    /// Trunks driven through this step, and by which machine, in the order first met (a JS Map).
+    smashed: std::sync::Mutex<Vec<(ColliderHandle, RigidBodyHandle)>>,
+}
+
+impl PhysicsHooks for TreeFilter {
+    fn filter_contact_pair(&self, c: &PairFilterContext) -> Option<SolverFlags> {
+        let (c1, c2) = (c.collider1, c.collider2);
+        if let Some(pass) = self.passing.get(&c1).or_else(|| self.passing.get(&c2)) {
+            let hit = Some(*pass) == c.rigid_body1 || Some(*pass) == c.rigid_body2;
+            return Some(if hit { SolverFlags::empty() } else { SolverFlags::COMPUTE_RIGID_IMPULSES });
+        }
+        let (work, other) = match self.work.get(&c1) {
+            Some(w) => (*w, c.rigid_body2),
+            None => match self.work.get(&c2) { Some(w) => (*w, c.rigid_body1), None => return Some(SolverFlags::COMPUTE_RIGID_IMPULSES) },
+        };
+        let Some(other) = other else { return Some(SolverFlags::COMPUTE_RIGID_IMPULSES) };
+        let Some(m) = self.motion.get(&other) else { return Some(SolverFlags::COMPUTE_RIGID_IMPULSES) };
+        let energy = 0.5 * m[2] * (m[0] * m[0] + m[1] * m[1]);
+        if energy < 1.3 * work { return Some(SolverFlags::COMPUTE_RIGID_IMPULSES); }
+        let tree = if self.work.contains_key(&c1) { c1 } else { c2 };
+        let mut sm = self.smashed.lock().unwrap_or_else(|e| e.into_inner());
+        match sm.iter_mut().find(|(t, _)| *t == tree) { Some(e) => e.1 = other, None => sm.push((tree, other)) }
+        Some(SolverFlags::empty())
+    }
+    fn filter_intersection_pair(&self, _c: &PairFilterContext) -> bool { true }
+}
+/// The other collider of a contact pair of `h`, as the browser's `world.contactPairsWith` hands it over: its
+/// wrappers are found by index alone, so a collider removed since the last step (its pair is still in the
+/// narrow phase) comes back as the collider now at that index, if any, and is skipped when there is none
+/// (the callback throws on null, and the binding drops the error).
+fn js_other(cs: &ColliderSet, h: ColliderHandle, c1: ColliderHandle, c2: ColliderHandle) -> Option<ColliderHandle> {
+    let other = if c1 != h { c1 } else { c2 };
+    if cs.get(other).is_some() { return Some(other); }
+    cs.get_unknown_gen(other.into_raw_parts().0).map(|(_, now)| now)
+}
+fn coll_handle(c: u64) -> ColliderHandle { ColliderHandle::from_raw_parts(c as u32, (c >> 32) as u32) }
 
 /// Rapier handles as one integer: generation in the high 32 bits, index in the low.
 fn pack(i: u32, g: u32) -> u64 { ((g as u64) << 32) | i as u64 }
@@ -110,7 +162,7 @@ pub unsafe extern "C" fn dirt_physics_new(gravity: *const f32, dt: f32, out: *mu
             pipeline: PhysicsPipeline::new(), islands: IslandManager::new(), broad_phase: BroadPhaseBvh::new(),
             narrow_phase: NarrowPhase::new(), bodies: RigidBodySet::new(), colliders: ColliderSet::new(),
             impulse_joints: ImpulseJointSet::new(), multibody_joints: MultibodyJointSet::new(),
-            soft_bodies: SoftBodySet::new(), ccd: CCDSolver::new(), poisoned: false,
+            soft_bodies: SoftBodySet::new(), ccd: CCDSolver::new(), poisoned: false, trees: TreeFilter::default(),
         });
         *out = Box::into_raw(w);
         Ok(())
@@ -130,7 +182,7 @@ pub unsafe extern "C" fn dirt_physics_step(w: *mut DirtPhysics) -> DirtStatus {
         s.pipeline.step(
             s.gravity, &s.params, &mut s.islands, &mut s.broad_phase, &mut s.narrow_phase,
             &mut s.bodies, &mut s.colliders, &mut s.impulse_joints, &mut s.multibody_joints,
-            &mut s.soft_bodies, &mut s.ccd, &(), &(),
+            &mut s.soft_bodies, &mut s.ccd, &s.trees, &(),
         );
         Ok(())
     })
@@ -172,7 +224,7 @@ pub unsafe extern "C" fn dirt_physics_add_collider(w: *mut DirtPhysics, body: u6
         let parent = body_handle(body);
         if s.bodies.get(parent).is_none() { return Err(Fail(DirtStatus::ErrNotFound, format!("no body {body:#x}"))); }
         finite(&d.half, "half")?; finite(&d.position, "position")?;
-        let sizes = match d.shape { 0 => 1, 1 => 3, 2 => 2, 3 => 0, 4 => 2, 5 => 3, k => return Err(invalid(format!("no shape kind {k}"))) };
+        let sizes = match d.shape { 0 => 1, 1 => 3, 2 => 2, 3 => 0, 4 => 2, 5 => 3, 6 => 2, k => return Err(invalid(format!("no shape kind {k}"))) };
         if d.half.iter().take(sizes).any(|h| *h <= 0.0) { return Err(invalid("shape sizes must be positive")); }
         if d.shape == 5 && !(d.border >= 0.0 && d.border.is_finite()) { return Err(invalid("border must be finite and not negative")); }
         let shape = match d.shape {
@@ -181,6 +233,7 @@ pub unsafe extern "C" fn dirt_physics_add_collider(w: *mut DirtPhysics, body: u6
             2 => SharedShape::cylinder(d.half[0], d.half[1]),
             4 => capsule(d.half[0], d.half[1]),
             5 => SharedShape::round_cuboid(d.half[0], d.half[1], d.half[2], d.border),
+            6 => SharedShape::cone(d.half[0], d.half[1]),
             _ => {
                 let p = slice(d.points, d.npoints as usize * 3, "points")?;
                 finite(p, "points")?;
@@ -862,9 +915,11 @@ pub unsafe extern "C" fn dirt_physics_contacts_with(w: *mut DirtPhysics, collide
         if s.colliders.get(h).is_none() { return Err(Fail(DirtStatus::ErrNotFound, format!("no collider {collider:#x}"))); }
         let hits = if cap == 0 { &mut [][..] } else { slice_mut(out, cap, "out")? };
         let mut n = 0usize;
-        for pair in s.narrow_phase.contact_pairs_with(h) {
+        // As world.contactPairsWith then world.contactPair for each other collider, as the browser sees it.
+        let others: Vec<ColliderHandle> = s.narrow_phase.contact_pairs_with(h).filter_map(|p| js_other(&s.colliders, h, p.collider1, p.collider2)).collect();
+        for o in others {
+            let Some(pair) = s.narrow_phase.contact_pair(h, o) else { continue };
             let flipped = pair.collider1 != h;
-            let other = if flipped { pair.collider1 } else { pair.collider2 };
             for m in pair.manifolds() {
                 let nm = m.data.normal;
                 for (i, c) in m.data.solver_contacts.iter().enumerate() {
@@ -872,7 +927,7 @@ pub unsafe extern "C" fn dirt_physics_contacts_with(w: *mut DirtPhysics, collide
                         let (p1, p2) = m.data.solver_contact_world_points(c, &s.bodies);
                         let p = (p1 + p2) / 2.0;
                         let j = m.points.get(i).map(|q| q.data.impulse).unwrap_or(0.0);
-                        hits[n] = DirtContactPoint { other: coll_u64(other), normal: [nm.x, nm.y, nm.z], impulse: j, point: [p.x, p.y, p.z], flipped: flipped as u8 };
+                        hits[n] = DirtContactPoint { other: coll_u64(o), normal: [nm.x, nm.y, nm.z], impulse: j, point: [p.x, p.y, p.z], flipped: flipped as u8 };
                     }
                     n += 1;
                 }
@@ -978,4 +1033,178 @@ pub unsafe extern "C" fn dirt_physics_counts(w: *mut DirtPhysics, out: *mut u32)
 #[no_mangle]
 pub unsafe extern "C" fn dirt_debug_panic(w: *mut DirtPhysics) -> DirtStatus {
     with_world!(w, |_s| { panic!("dirt_debug_panic") })
+}
+
+/// Sets which hooks a collider asks for (`ColliderDesc.setActiveHooks`): bit 0 filters its contact pairs
+/// (the trees' filter). (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_set_active_hooks(w: *mut DirtPhysics, collider: u64, flags: u32) -> DirtStatus {
+    with_world!(w, |s| {
+        let f = ActiveHooks::from_bits(flags).ok_or_else(|| invalid(format!("no hooks {flags:#x}")))?;
+        collider_mut(s, collider)?.set_active_hooks(f);
+        Ok(())
+    })
+}
+
+/// Standing trunks for the trees' filter: `work[k]` (J) is the work to snap `colliders[k]`'s tree; a work
+/// that is not positive takes the trunk out (felled). (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_tree_trunks(w: *mut DirtPhysics, colliders: *const u64, work: *const f64, n: usize) -> DirtStatus {
+    with_world!(w, |s| {
+        let cs = slice(colliders, n, "colliders")?;
+        let ws = slice(work, n, "work")?;
+        for (&c, &wk) in cs.iter().zip(ws) {
+            if wk.is_nan() { return Err(invalid("work is NaN")); }
+            if wk > 0.0 { s.trees.work.insert(coll_handle(c), wk); } else { s.trees.work.remove(&coll_handle(c)); }
+        }
+        Ok(())
+    })
+}
+
+/// The machines' motion as the step starts (`Forest.beforeStep`): replaces the last; `data` holds vx, vz,
+/// mass for each body. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_tree_motion(w: *mut DirtPhysics, bodies: *const u64, data: *const f64, n: usize) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let d = slice(data, n * 3, "data")?;
+        s.trees.motion.clear();
+        for (k, &h) in hs.iter().enumerate() { s.trees.motion.insert(body_handle(h), [d[k * 3], d[k * 3 + 1], d[k * 3 + 2]]); }
+        Ok(())
+    })
+}
+
+/// A log passing through a machine (`passing.set`), or, with `body` DIRT_NONE, no longer (`passing.delete`). (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_tree_passing(w: *mut DirtPhysics, collider: u64, body: u64) -> DirtStatus {
+    with_world!(w, |s| {
+        if body == u64::MAX { s.trees.passing.remove(&coll_handle(collider)); } else { s.trees.passing.insert(coll_handle(collider), body_handle(body)); }
+        Ok(())
+    })
+}
+
+/// The trunks driven through in the last step and the machine that did it, in the order met (2 handles
+/// each); `n_out` receives how many pairs. When they fit in `cap` they are written and the list is
+/// cleared; when not, nothing is written or cleared (call again with room). (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_tree_take_smashed(w: *mut DirtPhysics, out: *mut u64, cap: usize, n_out: *mut usize) -> DirtStatus {
+    with_world!(w, |s| {
+        if n_out.is_null() { return Err(null("n_out")); }
+        let mut sm = s.trees.smashed.lock().unwrap_or_else(|e| e.into_inner());
+        *n_out = sm.len();
+        if sm.len() > cap || sm.is_empty() { return Ok(()); }
+        let o = slice_mut(out, cap * 2, "out")?;
+        for (k, (t, b)) in sm.iter().enumerate() { o[k * 2] = coll_u64(*t); o[k * 2 + 1] = body_u64(*b); }
+        sm.clear();
+        Ok(())
+    })
+}
+
+/// The colliders in contact pairs with `collider` (`world.contactPairsWith`), touching or only near, in
+/// the browser's order. `n_out` receives how many; the first `cap` are written. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_pairs_with(w: *mut DirtPhysics, collider: u64, out: *mut u64, cap: usize, n_out: *mut usize) -> DirtStatus {
+    with_world!(w, |s| {
+        if n_out.is_null() { return Err(null("n_out")); }
+        let h = coll_handle(collider);
+        if s.colliders.get(h).is_none() { return Err(Fail(DirtStatus::ErrNotFound, format!("no collider {collider:#x}"))); }
+        let o = if cap == 0 { &mut [][..] } else { slice_mut(out, cap, "out")? };
+        let mut n = 0usize;
+        for other in s.narrow_phase.contact_pairs_with(h).filter_map(|p| js_other(&s.colliders, h, p.collider1, p.collider2)) {
+            if n < o.len() { o[n] = coll_u64(other); }
+            n += 1;
+        }
+        *n_out = n;
+        Ok(())
+    })
+}
+
+/// One manifold point or solver contact of a pair, as `world.contactPair(c1, c2, m => ...)` reads them:
+/// index `i` of a manifold, `impulse` = `m.contactImpulse(i)`, `point` = `m.solverContactPoint(i)` when
+/// `i` is a solver contact. (ABI 8)
+#[repr(C)]
+pub struct DirtPairContact {
+    pub impulse: f32,
+    pub point: [f32; 3],
+    /// 1 when `i < m.numContacts()`.
+    pub is_contact: u8,
+    /// 1 when `i < m.numSolverContacts()`.
+    pub is_solver: u8,
+    /// Which manifold of the pair (0, 1, ...).
+    pub manifold: u16,
+}
+
+/// The pair of `c1` and `c2`, manifold by manifold, index by index up to the larger of its points and
+/// solver contacts. Nothing when they are not a pair. `n_out` receives how many; the first `cap` are
+/// written. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_contact_pair(w: *mut DirtPhysics, c1: u64, c2: u64, out: *mut DirtPairContact, cap: usize, n_out: *mut usize) -> DirtStatus {
+    with_world!(w, |s| {
+        if n_out.is_null() { return Err(null("n_out")); }
+        let (h1, h2) = (coll_handle(c1), coll_handle(c2));
+        let o = if cap == 0 { &mut [][..] } else { slice_mut(out, cap, "out")? };
+        let mut n = 0usize;
+        if let Some(pair) = s.narrow_phase.contact_pair(h1, h2) {
+            for (mi, m) in pair.manifolds().iter().enumerate() {
+                let (np, ns) = (m.points.len(), m.data.solver_contacts.len());
+                for i in 0..np.max(ns) {
+                    if n < o.len() {
+                        let point = if i < ns {
+                            let (p1, p2) = m.data.solver_contact_world_points(&m.data.solver_contacts[i], &s.bodies);
+                            let p = (p1 + p2) / 2.0;
+                            [p.x, p.y, p.z]
+                        } else { [0.0; 3] };
+                        let j = m.points.get(i).map(|q| q.data.impulse).unwrap_or(0.0);
+                        o[n] = DirtPairContact { impulse: j, point, is_contact: (i < np) as u8, is_solver: (i < ns) as u8, manifold: mi as u16 };
+                    }
+                    n += 1;
+                }
+            }
+        }
+        *n_out = n;
+        Ok(())
+    })
+}
+
+/// A body's colliders in order (`body.numColliders()`, `body.collider(i)`). (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_body_colliders(w: *mut DirtPhysics, body: u64, out: *mut u64, cap: usize, n_out: *mut usize) -> DirtStatus {
+    with_world!(w, |s| {
+        if n_out.is_null() { return Err(null("n_out")); }
+        let b = s.bodies.get(body_handle(body)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {body:#x}")))?;
+        let cs = b.colliders();
+        let o = if cap == 0 { &mut [][..] } else { slice_mut(out, cap, "out")? };
+        for (k, c) in cs.iter().enumerate().take(o.len()) { o[k] = coll_u64(*c); }
+        *n_out = cs.len();
+        Ok(())
+    })
+}
+
+/// Each body's kind: 0 dynamic, 1 fixed, 2 kinematic (position), 3 kinematic (velocity), 4 other. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_read_body_kinds(w: *mut DirtPhysics, bodies: *const u64, n: usize, out: *mut u8) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let o = slice_mut(out, n, "out")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let b = s.bodies.get(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            o[k] = match b.body_type() {
+                RigidBodyType::Dynamic => 0, RigidBodyType::Fixed => 1,
+                RigidBodyType::KinematicPositionBased => 2, RigidBodyType::KinematicVelocityBased => 3, _ => 4,
+            };
+        }
+        Ok(())
+    })
+}
+
+/// `body.setLinearDamping(linear)` and `body.setAngularDamping(angular)`. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_set_damping(w: *mut DirtPhysics, body: u64, linear: f32, angular: f32) -> DirtStatus {
+    with_world!(w, |s| {
+        finite(&[linear, angular], "damping")?;
+        let b = s.bodies.get_mut(body_handle(body)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {body:#x}")))?;
+        b.set_linear_damping(linear);
+        b.set_angular_damping(angular);
+        Ok(())
+    })
 }

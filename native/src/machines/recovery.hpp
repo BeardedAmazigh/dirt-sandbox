@@ -71,6 +71,7 @@ class RecoveryCrane : public Crawler {
     friend struct RecoveryProbe;  // tests/recovery_tests.cpp reads the private state the browser's reference writes out
 
 public:
+    double swing_speed() const override { return slew_vel; }
     struct Hook {
         DirtBody body = DIRT_NONE;
         std::optional<DirtJoint> rope;

@@ -112,6 +112,17 @@ public:
     /// The solver contacts of a collider's contact pairs (contactPairsWith, contactPair), into out (grown as needed).
     Result<> contacts_with(DirtCollider c, std::vector<DirtContactPoint>& out);
     Result<> collider_info(std::span<const DirtCollider> colliders, std::span<DirtColliderInfo> out);
+    // The trees (ABI 8): see dirt_ffi.h.
+    Result<> set_active_hooks(DirtCollider c, uint32_t flags);
+    Result<> tree_trunks(std::span<const DirtCollider> colliders, std::span<const double> work);
+    Result<> tree_motion(std::span<const DirtBody> bodies, std::span<const double> data);
+    Result<> tree_passing(DirtCollider c, DirtBody body);
+    Result<> tree_take_smashed(std::vector<uint64_t>& out);
+    Result<> pairs_with(DirtCollider c, std::vector<DirtCollider>& out);
+    Result<> contact_pair(DirtCollider c1, DirtCollider c2, std::vector<DirtPairContact>& out);
+    Result<> body_colliders(DirtBody b, std::vector<DirtCollider>& out);
+    Result<> read_body_kinds(std::span<const DirtBody> bodies, std::span<uint8_t> out);
+    Result<> set_damping(DirtBody b, float linear, float angular);
     /// cast_rays_filtered with crawler.ts rayFilter: colliders of dynamic bodies of `min_mass` kg or less are passed through.
     Result<> cast_rays_heavy(std::span<const float> rays, bool solid, uint32_t groups, DirtBody exclude, double min_mass, std::span<float> toi,
                              std::span<DirtCollider> hit = {});

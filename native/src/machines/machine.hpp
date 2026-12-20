@@ -13,7 +13,10 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
+
+namespace sim { class Bucket; }
 
 namespace machines {
 
@@ -79,6 +82,40 @@ inline bool on_deck(dirt::Physics& phys, DirtCollider c) {
     DirtColliderInfo info{};
     if (!phys.collider_info(std::span(&c, 1), std::span(&info, 1))) return false;
     return ((info.groups >> 16) & groups::DECK) != 0;
+}
+/// propLoad.ts PropLoad: what machines put on one loose prop this step through their wheel and track rays
+/// (force as applied to the machine, N, and the points it bore at, summed, with their count).
+struct PropLoad { double fx = 0, fy = 0, fz = 0, px = 0, py = 0, pz = 0, n = 0; };
+/// propLoad.ts `loads`: this step's loads by collider, in the order first pressed (a JavaScript Map). The
+/// browser keeps it as module state; so does this, one for the process (the forest takes and clears it each
+/// step, and clears it when it is built).
+class PropLoads {
+public:
+    void press(DirtCollider c, const Vec3& f, const Vec3& p) {
+        PropLoad* l = nullptr;
+        for (auto& e : list_) if (e.first == c) { l = &e.second; break; }
+        if (!l) { list_.emplace_back(c, PropLoad{}); l = &list_.back().second; }
+        l->fx += f.x; l->fy += f.y; l->fz += f.z;
+        l->px += p.x; l->py += p.y; l->pz += p.z; l->n++;
+    }
+    /// takePropLoads: this step's loads, cleared for the next.
+    std::vector<std::pair<DirtCollider, PropLoad>> take() { return std::exchange(list_, {}); }
+    void clear() { list_.clear(); }
+
+private:
+    std::vector<std::pair<DirtCollider, PropLoad>> list_;
+};
+inline PropLoads& prop_loads() {
+    static PropLoads loads;
+    return loads;
+}
+/// propLoad.ts pressProp: a machine bears on collider c with force f (N, as applied to the machine) at point p;
+/// only a dynamic body's collider takes it.
+inline void press_prop(dirt::Physics& phys, DirtCollider c, const Vec3& f, const Vec3& p) {
+    if (c == DIRT_NONE) return;
+    DirtColliderInfo info{};
+    if (!phys.collider_info(std::span(&c, 1), std::span(&info, 1)) || info.body == DIRT_NONE || !info.dynamic) return;
+    prop_loads().press(c, f, p);
 }
 /// propLoad.ts surfaceVel: the velocity of what a wheel or track stands on at point p: zero on the ground, a
 /// moving body's own there (a transporter's deck), so a machine parked on a moving deck rides along with it.
@@ -163,6 +200,11 @@ public:
     virtual std::array<double, 3> translation() const = 0;
     /// Ground speed (m/s), from the velocities read at the last step.
     virtual double speed() const = 0;
+    /// How fast the machine swings or steers (the browser's `swingSpeed`): the trees and props count a
+    /// machine as moving while it does.
+    virtual double swing_speed() const { return 0; }
+    /// Its digging tools (the browser's `tools`), in order; none for a machine without.
+    virtual std::vector<sim::Bucket*> tools() { return {}; }
 
     DirtBody body = DIRT_NONE;
     Mat4 root;  // the machine's frame in the world (the browser's root group), from the body's pose

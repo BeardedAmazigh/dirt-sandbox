@@ -6,9 +6,8 @@
 // (three.js maths, V8's Math functions), and the same calls into Rapier with the same f32 values, so a
 // machine driven the same way on the same map moves to the same bits (tests/driving_tests.cpp).
 //
-// Not here yet (as in the browser, they come from other systems): loads pressed into props and the
-// speed of a moving deck under a tyre (no props or transporter in the native world yet: the tyre rays
-// only meet the ground); tyre traces (drawing). Being pushed by another machine's tool (machineContact.ts)
+// Each tyre's load on a loose prop it stands on is pressed into it (propLoad.ts pressProp), and a moving
+// deck under a tyre lends it its speed (surfaceVel). Not here yet: tyre traces (drawing). Being pushed by another machine's tool (machineContact.ts)
 // comes through `pushed`, the world's register that tool_push.hpp fills.
 //
 // Machine frame: +Z forward, +X to the left, Y up; origin at axle height between the tandem axles (on a
@@ -555,6 +554,7 @@ inline void Chassis::tyres(double dt, const Input& in) {
         if (s.normal <= 0) continue;
         Vec3 f = up;
         f.multiply_scalar(s.normal).add_scaled(s.fwd, s.fl).add_scaled(s.right, s.ft);
+        press_prop(phys_, s.prop, f, s.point);
         f.multiply_scalar(dt);
         ib.push_back(body);
         for (double v : {f.x, f.y, f.z, s.point.x, s.point.y, s.point.z}) imp.push_back(float(v));

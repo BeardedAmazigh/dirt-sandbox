@@ -61,6 +61,7 @@ dirt::Result<> World::step() {
     stats_.grains_ms = ms_since(t0);
     stats_.total_grains_ms += stats_.grains_ms;
     t0 = clock::now();
+    if (before_physics) before_physics(*this);
     {
         ZoneScopedN("Rapier");
         if (auto r = phys_.step(); !r) return r;

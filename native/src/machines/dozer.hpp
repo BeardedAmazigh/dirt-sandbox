@@ -51,6 +51,7 @@ class Dozer : public Crawler {
     friend struct DozerProbe;  // tests/dozer_tests.cpp reads the private state the browser's reference writes out
 
 public:
+    std::vector<sim::Bucket*> tools() override { return {&blade_h}; }
     DozerRig& rig;
     const DozerSpec& spec;
     /// The heap in front of the blade (m³), native ground cut (m³), stones turned up.

@@ -8,8 +8,8 @@
 // blades meeting other machines (tool_push.hpp); kinematic bodies that follow the blades. The same doubles in the
 // same order as the browser's JavaScript and the same f32 values into Rapier (tests/grader_tests.cpp).
 //
-// Boulders push back on the blades through their contact pairs (propReaction). Not here yet (as in the browser,
-// they come from other systems): loads pressed into props and moving decks under a tyre, tyre prints (drawing).
+// Boulders push back on the blades through their contact pairs (propReaction). The tyres press
+// their loads into the props they stand on (pressProp). Not here yet: tyre prints (drawing).
 //
 // Machine frame: +Z forward, +X to the left, Y up; origin between the tandem axles at axle height.
 #pragma once
@@ -72,6 +72,12 @@ class MotorGrader : public Machine {
     friend struct GraderProbe;  // tests/grader_tests.cpp reads the private state the browser's reference writes out
 
 public:
+    double swing_speed() const override { return jv[grader_detail::CIRCLE]; }
+    std::vector<sim::Bucket*> tools() override {
+        std::vector<sim::Bucket*> out;
+        for (auto& b : blades) out.push_back(b.bucket);
+        return out;
+    }
     using Terrain = sim::World::Terrain;
     using Grains = sim::GranularSim<Terrain>;
     struct Wheel {
@@ -583,6 +589,7 @@ inline void MotorGrader::tyres(double dt, const Input& in) {
         if (s.normal <= 0) continue;
         Vec3 f = up;
         f.multiply_scalar(s.normal).add_scaled(s.fwd, s.fl).add_scaled(s.right, s.ft);
+        press_prop(phys_, s.prop, f, s.point);
         f.multiply_scalar(dt);
         ib.push_back(body);
         for (double v : {f.x, f.y, f.z, s.point.x, s.point.y, s.point.z}) imp.push_back(float(v));

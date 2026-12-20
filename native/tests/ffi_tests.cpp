@@ -13,6 +13,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <numbers>
 #include <string>
 #include <thread>
 #include <vector>
@@ -696,11 +697,98 @@ void test_prop_calls() {
     CHECK(!w.read_sleeping(std::span(&gone, 1), std::span(&asleep, 1)));
 }
 
+void test_tree_calls() {
+    // ABI 8: what the forest needs (trees.ts): trunks a machine smashes through when it comes fast and heavy
+    // enough, logs a falling tree's crasher passes through, cones, and the pairs a log reads its loads from.
+    auto run = [](double work, bool pass) {
+        auto w = MUST(dirt::Physics::create({0, 0, 0}, 1 / 60.f));
+        DirtBodyDesc fixed{DIRT_BODY_FIXED, {0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 1};
+        const auto stand = MUST(w.add_body(fixed));
+        DirtColliderDesc cyl{DIRT_SHAPE_CYLINDER, {2, 0.3f, 0}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.8f, 0, DIRT_MASS_FROM_DENSITY, 0, 0, 0, nullptr, 0, 0};
+        const auto trunk = MUST(w.add_collider(stand, cyl));
+        MUST(w.set_active_hooks(trunk, DIRT_HOOK_FILTER_CONTACT_PAIRS));
+        MUST(w.tree_trunks(std::span(&trunk, 1), std::span(&work, 1)));
+        DirtBodyDesc dyn{DIRT_BODY_DYNAMIC, {-2, 0, 0}, {0, 0, 0, 1}, {5, 0, 0}, {0, 0, 0}, 0, 0, 0, 1};
+        const auto mover = MUST(w.add_body(dyn));
+        DirtColliderDesc box{DIRT_SHAPE_CUBOID, {0.5f, 0.5f, 0.5f}, {0, 0, 0}, {0, 0, 0, 1}, 1000, 0.6f, 0, DIRT_MASS_FROM_DENSITY, 0, 0, 0, nullptr, 0, 0};
+        const auto mc = MUST(w.add_collider(mover, box));
+        if (pass) MUST(w.tree_passing(trunk, mover));
+        std::vector<uint64_t> smashed, all;
+        bool paired = false, touched = false;
+        for (int i = 0; i < 60; ++i) {
+            float v[6];
+            MUST(w.read_velocities(std::span(&mover, 1), v));
+            const double m[3] = {v[0], v[2], 1000};
+            MUST(w.tree_motion(std::span(&mover, 1), m));
+            MUST(w.step());
+            MUST(w.tree_take_smashed(smashed));
+            all.insert(all.end(), smashed.begin(), smashed.end());
+            std::vector<DirtCollider> pairs;
+            MUST(w.pairs_with(trunk, pairs));
+            if (std::find(pairs.begin(), pairs.end(), mc) != pairs.end()) paired = true;
+            std::vector<DirtPairContact> cs;
+            MUST(w.contact_pair(mc, trunk, cs));
+            for (const auto& c : cs) touched = touched || (c.is_contact && c.is_solver);
+        }
+        float p[7];
+        MUST(w.read_poses(std::span(&mover, 1), p));
+        // A removed collider's pair stays in the narrow phase until the next step; the browser skips it.
+        MUST(w.remove_body(mover));
+        std::vector<DirtCollider> after;
+        MUST(w.pairs_with(trunk, after));
+        CHECK(paired && touched, "paired {} touched {}", paired, touched);
+        CHECK(after.empty(), "{} pairs left with a removed collider", after.size());
+        struct R { float x; std::vector<uint64_t> smashed; DirtCollider trunk; DirtBody mover; };
+        return R{p[0], all, trunk, mover};
+    };
+    // 0.5 * 1000 kg * (5 m/s)² = 12500 J: through a trunk that takes 1000 J, stopped by one that takes 1e9.
+    const auto soft = run(1000, false);
+    CHECK(soft.x > 2, "smashed through to x {}", soft.x);
+    CHECK(soft.smashed.size() >= 2 && soft.smashed[0] == soft.trunk && soft.smashed[1] == soft.mover, "{} smashed values", soft.smashed.size());
+    const auto hard = run(1e9, false);
+    CHECK(hard.x < -0.7f && hard.smashed.empty(), "stopped at x {}, {} smashed", hard.x, hard.smashed.size());
+    const auto passing = run(1e9, true);
+    CHECK(passing.x > 2 && passing.smashed.empty(), "passed to x {}, {} smashed", passing.x, passing.smashed.size());
+
+    auto w = MUST(dirt::Physics::create({0, -9.81f, 0}, 1 / 60.f));
+    DirtBodyDesc dyn{DIRT_BODY_DYNAMIC, {0, 5, 0}, {0, 0, 0, 1}, {3, 0, 0}, {0, 0, 0}, 0, 0, 0, 1};
+    const auto b = MUST(w.add_body(dyn));
+    // A cone of half height 1 and radius 0.5: π r² h / 3 of it.
+    DirtColliderDesc cone{DIRT_SHAPE_CONE, {1, 0.5f, 0}, {0, 0, 0}, {0, 0, 0, 1}, 100, 0.7f, 0, DIRT_MASS_FROM_DENSITY, 0, 0, 0, nullptr, 0, 0};
+    const auto cc = MUST(w.add_collider(b, cone));
+    DirtColliderDesc ball{DIRT_SHAPE_BALL, {0.2f, 0, 0}, {0, 1, 0}, {0, 0, 0, 1}, 100, 0.7f, 0, DIRT_MASS_FROM_DENSITY, 0, 0, 0, nullptr, 0, 0};
+    const auto bc = MUST(w.add_collider(b, ball));
+    const auto mp = MUST(w.read_mass_props(b));
+    const double cone_m = 100 * std::numbers::pi * 0.25 * 2 / 3, ball_m = 100 * 4.0 / 3 * std::numbers::pi * 0.008;
+    CHECK(std::fabs(mp[0] - (cone_m + ball_m)) < 0.01 * cone_m, "mass {} (cone {} ball {})", mp[0], cone_m, ball_m);
+    std::vector<DirtCollider> cs;
+    MUST(w.body_colliders(b, cs));
+    CHECK(cs.size() == 2 && cs[0] == cc && cs[1] == bc);
+    DirtBodyDesc fixed{DIRT_BODY_FIXED, {0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 1};
+    const auto f = MUST(w.add_body(fixed));
+    const DirtBody both[2] = {b, f};
+    uint8_t kinds[2] = {9, 9};
+    MUST(w.read_body_kinds(both, kinds));
+    CHECK(kinds[0] == 0 && kinds[1] == 1, "kinds {} {}", kinds[0], kinds[1]);
+    // Damped hard, the sideways speed dies away.
+    MUST(w.set_damping(b, 5, 3));
+    for (int i = 0; i < 30; ++i) MUST(w.step());
+    float v[6];
+    MUST(w.read_velocities(std::span(&b, 1), v));
+    CHECK(v[0] > 0 && v[0] < 3 * 0.15f, "vx {}", v[0]);
+    const DirtBody gone = 0xdeadbeefull;
+    CHECK(!w.set_damping(gone, 1, 1));
+    CHECK(!w.body_colliders(gone, cs));
+    CHECK(!w.read_body_kinds(std::span(&gone, 1), std::span(kinds, 1)));
+    CHECK(!w.pairs_with(0xdeadbeefull, cs));
+    CHECK(!w.set_active_hooks(0xdeadbeefull, DIRT_HOOK_FILTER_CONTACT_PAIRS));
+}
+
 int main(int argc, char** argv) {
     data_dir = argc > 1 ? argv[1] : "tests/data";
     std::printf("dirt_ffi tests: %s\n", std::string(dirt::versions()).c_str());
     const std::pair<const char*, void (*)()> tests[] = {
-        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"vehicle calls", test_vehicle_calls}, {"tool calls", test_tool_calls}, {"joint calls", test_joint_calls}, {"prop calls", test_prop_calls}, {"views", test_views},
+        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"vehicle calls", test_vehicle_calls}, {"tool calls", test_tool_calls}, {"joint calls", test_joint_calls}, {"prop calls", test_prop_calls}, {"tree calls", test_tree_calls}, {"views", test_views},
         {"rapier matches browser", test_rapier_matches_browser}, {"grain solver matches browser", test_slab_matches_browser},
         {"coordinator", test_coordinator}, {"threads", test_threads},
     };

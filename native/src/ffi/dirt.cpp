@@ -196,6 +196,62 @@ Result<> Physics::contacts_with(DirtCollider c, std::vector<DirtContactPoint>& o
     }
 }
 
+Result<> Physics::set_active_hooks(DirtCollider c, uint32_t flags) { return ok(dirt_physics_set_active_hooks(raw(), c, flags)); }
+
+Result<> Physics::tree_trunks(std::span<const DirtCollider> colliders, std::span<const double> work) {
+    if (work.size() < colliders.size()) return std::unexpected(Error{DIRT_ERR_INVALID, "tree_trunks: one work per collider"});
+    return ok(dirt_physics_tree_trunks(raw(), colliders.data(), work.data(), colliders.size()));
+}
+
+Result<> Physics::tree_motion(std::span<const DirtBody> bodies, std::span<const double> data) {
+    if (data.size() < bodies.size() * 3) return std::unexpected(Error{DIRT_ERR_INVALID, "tree_motion: 3 values per body"});
+    return ok(dirt_physics_tree_motion(raw(), bodies.data(), data.data(), bodies.size()));
+}
+
+Result<> Physics::tree_passing(DirtCollider c, DirtBody body) { return ok(dirt_physics_tree_passing(raw(), c, body)); }
+
+Result<> Physics::tree_take_smashed(std::vector<uint64_t>& out) {
+    if (out.size() < 16) out.resize(16);
+    for (;;) {
+        size_t n = 0;
+        if (auto r = ok(dirt_physics_tree_take_smashed(raw(), out.data(), out.size() / 2, &n)); !r) return r;
+        if (n * 2 <= out.size()) { out.resize(n * 2); return {}; }
+        out.resize(n * 2);
+    }
+}
+
+namespace {
+template <class T, class F>
+Result<> grow_read(std::vector<T>& out, F&& call) {
+    if (out.size() < 8) out.resize(8);
+    for (;;) {
+        size_t n = 0;
+        if (auto r = call(out.data(), out.size(), &n); !r) return r;
+        if (n <= out.size()) { out.resize(n); return {}; }
+        out.resize(n);
+    }
+}
+}  // namespace
+
+Result<> Physics::pairs_with(DirtCollider c, std::vector<DirtCollider>& out) {
+    return grow_read(out, [&](DirtCollider* d, size_t cap, size_t* n) { return ok(dirt_physics_pairs_with(raw(), c, d, cap, n)); });
+}
+
+Result<> Physics::contact_pair(DirtCollider c1, DirtCollider c2, std::vector<DirtPairContact>& out) {
+    return grow_read(out, [&](DirtPairContact* d, size_t cap, size_t* n) { return ok(dirt_physics_contact_pair(raw(), c1, c2, d, cap, n)); });
+}
+
+Result<> Physics::body_colliders(DirtBody b, std::vector<DirtCollider>& out) {
+    return grow_read(out, [&](DirtCollider* d, size_t cap, size_t* n) { return ok(dirt_physics_body_colliders(raw(), b, d, cap, n)); });
+}
+
+Result<> Physics::read_body_kinds(std::span<const DirtBody> bodies, std::span<uint8_t> out) {
+    if (out.size() < bodies.size()) return std::unexpected(Error{DIRT_ERR_INVALID, "read_body_kinds: out too small"});
+    return ok(dirt_physics_read_body_kinds(raw(), bodies.data(), bodies.size(), out.data()));
+}
+
+Result<> Physics::set_damping(DirtBody b, float linear, float angular) { return ok(dirt_physics_set_damping(raw(), b, linear, angular)); }
+
 Result<> Physics::wake_up(std::span<const DirtBody> bodies, bool only_sleeping) {
     return ok(dirt_physics_wake_up(raw(), bodies.data(), bodies.size(), only_sleeping ? 1 : 0));
 }

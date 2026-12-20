@@ -68,6 +68,8 @@ class WheelLoader : public Machine {
     friend struct LoaderProbe;  // tests/loader_tests.cpp reads the private state the browser's reference writes out
 
 public:
+    double swing_speed() const override { return steer_vel * 2; }
+    std::vector<sim::Bucket*> tools() override { return {bucket_h_}; }
     using Terrain = sim::World::Terrain;
     using Grains = sim::GranularSim<Terrain>;
     struct Wheel {

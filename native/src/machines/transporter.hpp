@@ -7,7 +7,7 @@
 // ground to the machines (groups::deck); loads that ride on it far enough count as hauled. The same doubles in
 // the same order as the browser's JavaScript and the same f32 values into Rapier (tests/transporter_tests.cpp).
 //
-// Not here yet: loads pressed into props (pressProp: no props in the native world), tyre prints (drawing).
+// Not here yet: tyre prints (drawing).
 //
 // Machine frame (the tractor's): +Z forward, +X to the left, Y up; origin at axle height between the tractor's
 // tandem axles. The trailer is laid out in that same frame where the tractor stands when it is made.
@@ -392,6 +392,7 @@ private:
             const double k = c.n / three::jmax(1, N);
             Vec3 f = up;
             f.multiply_scalar(c.n).add_scaled(fwd, fl * k).add_scaled(right, ft * k);
+            press_prop(phys_, c.prop, f, c.p);
             f.multiply_scalar(dt);
             const float imp[6] = {float(f.x), float(f.y), float(f.z), float(c.p.x), float(c.p.y), float(c.p.z)};
             must(phys_.apply_impulses(std::span(&trailer, 1), imp, true));

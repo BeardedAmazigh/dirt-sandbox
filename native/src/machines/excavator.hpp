@@ -69,6 +69,8 @@ class Excavator : public Machine {
     friend struct WalkerProbe;     // tests/walker_tests.cpp
 
 public:
+    double swing_speed() const override { return swing.vel; }
+    std::vector<sim::Bucket*> tools() override { return {&bucket_h}; }
     using Terrain = sim::World::Terrain;
     using Grains = sim::GranularSim<Terrain>;
     struct Joint { double angle, vel, min, max, speed, accel; };

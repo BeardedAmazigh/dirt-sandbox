@@ -68,6 +68,7 @@ class TruckCrane : public Chassis {
     friend struct CraneProbe;  // tests/crane_tests.cpp reads the private state the browser's reference writes out
 
 public:
+    double swing_speed() const override { return slew_vel; }
     struct Leg {
         double ram = 0, n = 0, comp = 0;
         std::optional<double> comp_prev;

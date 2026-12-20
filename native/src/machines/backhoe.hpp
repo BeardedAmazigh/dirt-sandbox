@@ -9,8 +9,8 @@
 // in the same order as the browser's JavaScript and the same f32 values into Rapier (tests/backhoe_tests.cpp).
 //
 // Boulders push back on the buckets through their contact pairs (Tool.react: the buckets' colliders meet only
-// props, particles and debris). Not here yet (as in the browser, they come from other systems): loads pressed
-// into props and moving decks under a tyre, tyre prints (drawing).
+// props, particles and debris). The tyres press their loads into the props they
+// stand on (pressProp). Not here yet: tyre prints (drawing).
 //
 // Machine frame: +Z forward, +X to the left, Y up; origin at the front axle's height above the ground.
 #pragma once
@@ -89,6 +89,8 @@ class BackhoeLoader : public Machine {
     friend struct BackhoeProbe;  // tests/backhoe_tests.cpp reads the private state the browser's reference writes out
 
 public:
+    double swing_speed() const override { return three::jmax(std::fabs(swing_vel) * 2.5, std::fabs(steer_vel)); }
+    std::vector<sim::Bucket*> tools() override { return {loader.h, hoe.h}; }
     using Terrain = sim::World::Terrain;
     using Grains = sim::GranularSim<Terrain>;
     enum class Seat { loader, backhoe };
@@ -676,6 +678,7 @@ inline void BackhoeLoader::tyres(double dt, double throttle, bool parked) {
         if (s.normal <= 0) continue;
         Vec3 f = up;
         f.multiply_scalar(s.normal).add_scaled(s.fwd, s.fl).add_scaled(s.right, s.ft);
+        press_prop(phys_, s.prop, f, s.point);
         f.multiply_scalar(dt);
         ib.push_back(body);
         for (double v : {f.x, f.y, f.z, s.point.x, s.point.y, s.point.z}) imp.push_back(float(v));

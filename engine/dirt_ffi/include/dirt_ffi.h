@@ -64,7 +64,9 @@ typedef struct DirtBodyDesc {
 } DirtBodyDesc;
 
 typedef enum DirtShapeKind { DIRT_SHAPE_BALL = 0, DIRT_SHAPE_CUBOID = 1, DIRT_SHAPE_CYLINDER = 2, DIRT_SHAPE_CONVEX_HULL = 3,
-                             DIRT_SHAPE_CAPSULE = 4, DIRT_SHAPE_ROUND_CUBOID = 5 } DirtShapeKind;
+                             DIRT_SHAPE_CAPSULE = 4, DIRT_SHAPE_ROUND_CUBOID = 5,
+                             /* A cone along y: half[0] half height, half[1] radius. (ABI 8) */
+                             DIRT_SHAPE_CONE = 6 } DirtShapeKind;
 typedef enum DirtMassMode { DIRT_MASS_FROM_DENSITY = 0, DIRT_MASS_GIVEN = 1 } DirtMassMode;
 /* As RAPIER.ColliderDesc. The fields after restitution came in ABI 4: left zero, the collider gets
    its mass from its density and meets every group, as in ABI 3. */
@@ -196,6 +198,41 @@ typedef struct DirtColliderInfo {
     uint32_t groups;
 } DirtColliderInfo;
 DirtStatus dirt_physics_collider_info(DirtPhysics *w, const DirtCollider *colliders, size_t n, DirtColliderInfo *out);
+
+/* The trees (trees.ts Forest), ABI 8. */
+/* Which hooks a collider asks for (ColliderDesc.setActiveHooks): bit 0 filters its contact pairs. */
+#define DIRT_HOOK_FILTER_CONTACT_PAIRS 1u
+DirtStatus dirt_physics_set_active_hooks(DirtPhysics *w, DirtCollider collider, uint32_t flags);
+/* The trees' contact filter (Forest.hooks), run on pairs that ask for it: a machine driven into a standing trunk
+   with more than 1.3 x the work to snap it (0.5 m (vx^2 + vz^2) at the step's start) meets no wall, and the pair is
+   recorded as smashed; a log passing through a machine does not catch on it. */
+/* Standing trunks: work[k] (J) to snap colliders[k]'s tree; a work that is not positive takes it out. */
+DirtStatus dirt_physics_tree_trunks(DirtPhysics *w, const DirtCollider *colliders, const double *work, size_t n);
+/* The machines' motion as the step starts (vx, vz, mass each), replacing the last. */
+DirtStatus dirt_physics_tree_motion(DirtPhysics *w, const DirtBody *bodies, const double *data, size_t n);
+/* A log passing through a machine's body; body DIRT_NONE: no longer. */
+DirtStatus dirt_physics_tree_passing(DirtPhysics *w, DirtCollider collider, DirtBody body);
+/* The trunks driven through in the last step, (trunk collider, machine body) pairs in the order met. n_out receives
+   how many pairs; when they fit in cap they are written to out (2 each) and the list is cleared, else nothing is. */
+DirtStatus dirt_physics_tree_take_smashed(DirtPhysics *w, uint64_t *out, size_t cap, size_t *n_out);
+/* The colliders in contact pairs with collider (world.contactPairsWith), touching or only near. */
+DirtStatus dirt_physics_pairs_with(DirtPhysics *w, DirtCollider collider, DirtCollider *out, size_t cap, size_t *n_out);
+/* world.contactPair(c1, c2, m => ...): manifold by manifold, index i up to the larger of m.numContacts() and
+   m.numSolverContacts(): impulse = m.contactImpulse(i), point = m.solverContactPoint(i) when a solver contact. */
+typedef struct DirtPairContact {
+    float impulse;
+    float point[3];
+    uint8_t is_contact; /* i < m.numContacts() */
+    uint8_t is_solver;  /* i < m.numSolverContacts() */
+    uint16_t manifold;
+} DirtPairContact;
+DirtStatus dirt_physics_contact_pair(DirtPhysics *w, DirtCollider c1, DirtCollider c2, DirtPairContact *out, size_t cap, size_t *n_out);
+/* A body's colliders in order (body.collider(i)). */
+DirtStatus dirt_physics_body_colliders(DirtPhysics *w, DirtBody body, DirtCollider *out, size_t cap, size_t *n_out);
+/* Each body's kind: 0 dynamic, 1 fixed, 2 kinematic (position), 3 kinematic (velocity), 4 other. */
+DirtStatus dirt_physics_read_body_kinds(DirtPhysics *w, const DirtBody *bodies, size_t n, uint8_t *out);
+/* body.setLinearDamping, body.setAngularDamping. */
+DirtStatus dirt_physics_set_damping(DirtPhysics *w, DirtBody body, float linear, float angular);
 /* cast_rays_filtered with crawler.ts rayFilter: a dynamic body's collider counts only if its mass > min_mass. (ABI 8) */
 DirtStatus dirt_physics_cast_rays_heavy(DirtPhysics *w, const float *rays, size_t n, uint8_t solid, uint32_t groups, DirtBody exclude_body,
                                         double min_mass, float *out_toi, DirtCollider *out_collider);
