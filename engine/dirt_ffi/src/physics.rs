@@ -291,6 +291,21 @@ pub unsafe extern "C" fn dirt_physics_apply_impulses(w: *mut DirtPhysics, bodies
     })
 }
 
+/// n torque impulses in order, as body.applyTorqueImpulse(torque, wake): bodies[k] takes data[3k..3k+3]. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_apply_torque_impulses(w: *mut DirtPhysics, bodies: *const u64, data: *const f32, n: usize, wake: u8) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let d = slice(data, n * 3, "data")?;
+        finite(d, "data")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let b = s.bodies.get_mut(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            b.apply_torque_impulse(Vector::new(d[k * 3], d[k * 3 + 1], d[k * 3 + 2]), wake != 0);
+        }
+        Ok(())
+    })
+}
+
 /// Sets the velocities of `n` bodies, as `body.setLinvel(l, wake); body.setAngvel(a, wake)` each: 6 floats a
 /// body in `data` (linear x, y, z, angular x, y, z). (ABI 6)
 #[no_mangle]

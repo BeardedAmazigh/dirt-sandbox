@@ -78,6 +78,8 @@ public:
     Result<std::array<float, 11>> read_mass_props(DirtBody body);
     /// Impulses applied in order: 6 floats each (impulse, world point).
     Result<> apply_impulses(std::span<const DirtBody> bodies, std::span<const float> data, bool wake);
+    /// body.applyTorqueImpulse(torque, wake): 3 floats a body. (ABI 8)
+    Result<> apply_torque_impulses(std::span<const DirtBody> bodies, std::span<const float> data, bool wake);
     /// setLinvel and setAngvel on each body: 6 floats a body (linear, angular). (ABI 6)
     Result<> set_velocities(std::span<const DirtBody> bodies, std::span<const float> data, bool wake);
     /// body.setNextKinematicTranslation / setNextKinematicRotation: 7 floats each (translation, x, y, z, w).

@@ -136,6 +136,8 @@ DirtStatus dirt_physics_read_mass_props(DirtPhysics *w, DirtBody body, float *ou
 /* n impulses in order, as body.applyImpulseAtPoint(impulse, point, wake): bodies[k] takes the impulse
    data[6k..6k+3] at the world point data[6k+3..6k+6]. (ABI 4) */
 DirtStatus dirt_physics_apply_impulses(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n, uint8_t wake);
+/* n torque impulses in order, as body.applyTorqueImpulse(torque, wake): 3 floats a body. (ABI 8) */
+DirtStatus dirt_physics_apply_torque_impulses(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n, uint8_t wake);
 /* ABI 6. Velocities set, as body.setLinvel(l, wake); body.setAngvel(a, wake): 6 floats a body in data
    (linear x, y, z, angular x, y, z). */
 DirtStatus dirt_physics_set_velocities(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n, uint8_t wake);

@@ -629,6 +629,16 @@ void test_joint_calls() {
     CHECK(info[1].body == ground && info[1].dynamic == 0, "floor {} {}", info[1].body, info[1].dynamic);
     const DirtCollider no_c = 0xdeadbeefull;
     CHECK(!w.collider_info(std::span(&no_c, 1), std::span(info, 1)));
+    // A torque impulse spins a body up about its axis at once (body.applyTorqueImpulse), as the walker's legs use it.
+    const float tq[3] = {0, 50, 0};
+    float s0[6], sv[6];
+    MUST(w.read_velocities(std::span(&sleeper, 1), s0));
+    MUST(w.apply_torque_impulses(std::span(&sleeper, 1), tq, true));
+    MUST(w.read_velocities(std::span(&sleeper, 1), sv));
+    CHECK(sv[4] - s0[4] > 1 && std::fabs(sv[3] - s0[3]) < 1e-4f && std::fabs(sv[5] - s0[5]) < 1e-4f, "spin {} {} {}", sv[3] - s0[3], sv[4] - s0[4], sv[5] - s0[5]);
+    const float nan_t[3] = {0, NAN, 0};
+    CHECK(!w.apply_torque_impulses(std::span(&sleeper, 1), nan_t, true));
+    CHECK(!w.apply_torque_impulses(std::span(&gone, 1), tq, true));
 }
 
 int main(int argc, char** argv) {

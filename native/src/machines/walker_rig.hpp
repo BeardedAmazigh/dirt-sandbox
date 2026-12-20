@@ -1,11 +1,17 @@
 // The walking excavator's rig (src/walkerModel.ts), ported step for step for drawing: the house, arm and
 // cylinders as on the excavator (ExcavatorRig's linkage and update), and the four legs (hip, thigh, shin and
 // foot about their pins). Parts are smooth shaded with creased normals, and each part's joint end is drawn in
-// a little so matching rings on two parts do not cross. (The legs' sphere hulls and the arm's probes are
-// physics, for a later step.)
+// a little so matching rings on two parts do not cross. For the physics: the bucket's mouth and opening, the legs
+// as clusters of spheres and points on the stick and bucket (the arm is kept out of the legs: excavator.hpp).
 #pragma once
 
 #include "machines/excavator_rig.hpp"
+
+#include <array>
+#include <cmath>
+#include <map>
+#include <utility>
+#include <vector>
 
 namespace machines {
 
@@ -19,8 +25,93 @@ struct WalkerRig {
         double sole_below_ankle = 0;
     };
     std::vector<Leg> legs;
+    /// SelfHull: spheres covering one leg part's mesh, in the frame of its group `obj`.
+    struct Hull {
+        int obj = -1;
+        Vec3 centre;
+        double radius = 0;
+        std::vector<std::pair<Vec3, double>> spheres;
+    };
+    /// ArmProbe: points sampled over the stick's or bucket's surface, in the frame of its group `obj`.
+    struct Probe {
+        int obj = -1;
+        std::vector<Vec3> pts;
+        Vec3 centre;
+        double radius = 0;
+    };
+    std::vector<Hull> leg_hulls;
+    std::vector<Probe> arm_probes;
     Rig& rig() { return arm.rig; }
 };
+
+namespace walker_detail {
+/// cells: a mesh's vertices grouped into cubes of `size`, in the order each cube is first met.
+inline std::vector<std::vector<Vec3>> cells(const Geo& g, double size) {
+    std::vector<std::vector<Vec3>> out;
+    std::map<std::array<long long, 3>, size_t> index;
+    for (size_t i = 0; i + 3 <= g.position.size(); i += 3) {
+        const Vec3 v{g.position[i], g.position[i + 1], g.position[i + 2]};
+        const std::array<long long, 3> k{(long long)std::floor(v.x / size), (long long)std::floor(v.y / size), (long long)std::floor(v.z / size)};
+        auto [it, fresh] = index.try_emplace(k, out.size());
+        if (fresh) out.emplace_back();
+        out[it->second].push_back(v);
+    }
+    return out;
+}
+inline Vec3 mean(const std::vector<Vec3>& vs) {
+    Vec3 c{0, 0, 0};
+    for (const auto& v : vs) c.add(v);
+    return c.divide_scalar(double(vs.size()));
+}
+struct Bounds {
+    Vec3 min{INFINITY, INFINITY, INFINITY}, max{-INFINITY, -INFINITY, -INFINITY};
+    void expand(const Vec3& p) {
+        min.set(three::jmin(min.x, p.x), three::jmin(min.y, p.y), three::jmin(min.z, p.z));
+        max.set(three::jmax(max.x, p.x), three::jmax(max.y, p.y), three::jmax(max.z, p.z));
+    }
+    Vec3 centre() const {
+        Vec3 c;
+        return c.add_vectors(min, max).multiply_scalar(0.5);
+    }
+};
+inline WalkerRig::Hull hull_of(int obj, const Geo& g) {
+    WalkerRig::Hull h;
+    h.obj = obj;
+    Bounds box;
+    for (const auto& vs : cells(g, 0.3 * WalkerRig::SCALE)) {
+        const Vec3 c = mean(vs);
+        double r = 0.08;
+        for (const auto& v : vs) r = three::jmax(r, v.distance_to(c));
+        h.spheres.push_back({c, r});
+        box.expand(c);
+    }
+    h.centre = box.centre();
+    h.radius = -INFINITY;
+    for (const auto& [c, r] : h.spheres) h.radius = three::jmax(h.radius, c.distance_to(h.centre) + r);
+    return h;
+}
+inline double dist_sq(const Vec3& a, const Vec3& b) {
+    const double dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+    return dx * dx + dy * dy + dz * dz;
+}
+inline WalkerRig::Probe probe_of(int obj, const Geo& g, double size) {
+    WalkerRig::Probe p;
+    p.obj = obj;
+    Bounds box;
+    for (const auto& vs : cells(g, size)) {
+        const Vec3 c = mean(vs);
+        Vec3 b = vs[0];
+        for (const auto& v : vs)
+            if (dist_sq(v, c) > dist_sq(b, c)) b = v;
+        p.pts.push_back(b);
+        box.expand(b);
+    }
+    p.centre = box.centre();
+    p.radius = -INFINITY;
+    for (const auto& q : p.pts) p.radius = three::jmax(p.radius, q.distance_to(p.centre));
+    return p;
+}
+}  // namespace walker_detail
 
 inline std::optional<WalkerRig> load_walker_rig(const std::string& path, std::string* err = nullptr) {
     using W = WalkerRig;
@@ -110,7 +201,7 @@ inline std::optional<WalkerRig> load_walker_rig(const std::string& path, std::st
     mesh(0, "base", Vec3{}, false);
     mesh(x.house, "house", swing_pivot, true);
     mesh(x.boom, "boom", foot, true);
-    mesh(x.stick, "stick", bs, true);
+    const int stick_mesh = mesh(x.stick, "stick", bs, true);
     const int bucket_mesh = mesh(x.bucket, "bucket", pb, true);
     mesh(x.rocker, "rocker", R, true);
     mesh(x.hlink, "hlink", B0, true);
@@ -196,10 +287,12 @@ inline std::optional<WalkerRig> load_walker_rig(const std::string& path, std::st
         r.at(leg.shin).position = offset(leg.K, leg.H);
         leg.foot = r.group(leg.shin);
         r.at(leg.foot).position = offset(leg.A, leg.K);
-        mesh(leg.yaw, std::string("hip") + name, leg.Y, true);
-        mesh(leg.thigh, std::string("thigh") + name, leg.H, true);
-        mesh(leg.shin, std::string("shin") + name, leg.K, true);
-        mesh(leg.foot, std::string("foot") + name, leg.A, true);
+        const std::pair<int, int> segs[4] = {{leg.yaw, mesh(leg.yaw, std::string("hip") + name, leg.Y, true)},
+                                             {leg.thigh, mesh(leg.thigh, std::string("thigh") + name, leg.H, true)},
+                                             {leg.shin, mesh(leg.shin, std::string("shin") + name, leg.K, true)},
+                                             {leg.foot, mesh(leg.foot, std::string("foot") + name, leg.A, true)}};
+        if (!missing)
+            for (const auto& [grp, node] : segs) wk.leg_hulls.push_back(walker_detail::hull_of(grp, r.meshes[size_t(r.at(node).mesh)].geo));
         Vec3 out{leg.A.x - leg.Y.x, 0, leg.A.z - leg.Y.z};
         out.normalize();
         leg.axis = out;
@@ -210,6 +303,25 @@ inline std::optional<WalkerRig> load_walker_rig(const std::string& path, std::st
     if (missing) {
         if (err) *err = path + ": walker model: no part " + missing_name;
         return std::nullopt;
+    }
+    {
+        const Geo& bg = r.meshes[size_t(r.at(bucket_mesh).mesh)].geo;
+        wk.arm_probes.push_back(walker_detail::probe_of(x.bucket, bg, 0.22 * W::SCALE));
+        wk.arm_probes.push_back(walker_detail::probe_of(x.stick, r.meshes[size_t(r.at(stick_mesh).mesh)].geo, 0.3 * W::SCALE));
+        // The bucket's mouth and opening, as excavatorModel.ts (the shell, not its ears, is 7.8 file units wide).
+        const Box3 bb = bounding_box(bg);
+        x.mouth_local.add_vectors(bb.min, bb.max).multiply_scalar(0.5);
+        x.mouth_local.x = 0;
+        Vec3 chord = x.tip_local;
+        chord.normalize();
+        x.opening_local = Vec3{0, chord.z, -chord.y};
+        Vec3 mid = x.tip_local;
+        mid.multiply_scalar(0.5);
+        Vec3 d = x.mouth_local;
+        d.sub(mid);
+        if (x.opening_local.dot(d) > 0) x.opening_local.multiply_scalar(-1);
+        x.mouth_local.lerp(mid, 0.4);
+        x.bucket_width = 7.8 * W::S;
     }
     x.update();
     return wk;

@@ -11,12 +11,14 @@
 // Not here (as in the browser, they come from other systems, none of which the native world has yet):
 // props and boulders pushing back on the bucket (propReaction: the bucket's collider meets only props,
 // particles and debris), loads pressed into props and moving decks under the tracks, stones unearthed by
-// the bucket (stones.ts, through GranularSim.on_native_cut), track prints (drawing). The walking excavator
-// (legs.ts) is 6.5d. The tracks' random throw of spun-out soil (Math.random in the browser) comes from
+// the bucket (stones.ts, through GranularSim.on_native_cut), track prints (drawing). The walking excavator is the
+// same machine on legs (legs.hpp) in place of tracks, with its arm kept off its own legs. The tracks' random throw of spun-out soil (Math.random in the browser) comes from
 // `random`, which tests seed as the reference seeds Math.random.
 #pragma once
 
 #include "machines/excavator_rig.hpp"
+#include "machines/legs.hpp"
+#include "machines/walker_rig.hpp"
 #include "machines/machine.hpp"
 #include "machines/tool_push.hpp"
 #include "machines/tracks.hpp"
@@ -64,6 +66,7 @@ constexpr Soil COMPACT{9000, 0.65, 0.035, 0.02}, LOOSE{2500, 0.62, 0.05, 0.06}, 
 
 class Excavator : public Machine {
     friend struct ExcavatorProbe;  // tests/excavator_tests.cpp reads the private state the browser's reference writes out
+    friend struct WalkerProbe;     // tests/walker_tests.cpp
 
 public:
     using Terrain = sim::World::Terrain;
@@ -90,9 +93,18 @@ public:
     std::function<double()> random;
     DirtBody bucket_body = DIRT_NONE;
     DirtCollider bucket_collider = DIRT_NONE, house_collider = DIRT_NONE;
+    /// The walking excavator's legs (none on tracks).
+    std::optional<Legs> legs;
 
     Excavator(sim::World& world, ExcavatorRig& r, double x, double z, double yaw = 0, ExcavatorSpec s = {})
-        : rig(r), spec(std::move(s)), bucket_h(attach(world.grains(), r)), world_(world), phys_(world.physics()),
+        : Excavator(world, r, nullptr, x, z, yaw, std::move(s)) {}
+    /// The walking excavator: legs in place of tracks (legs.hpp).
+    Excavator(sim::World& world, WalkerRig& w, double x, double z, double yaw, ExcavatorSpec s)
+        : Excavator(world, w.arm, &w, x, z, yaw, std::move(s)) {}
+
+private:
+    Excavator(sim::World& world, ExcavatorRig& r, WalkerRig* walker, double x, double z, double yaw, ExcavatorSpec s)
+        : rig(r), spec(std::move(s)), bucket_h(attach(world.grains(), r)), walker_(walker), world_(world), phys_(world.physics()),
           terrain_(world.terrain()), grains_(world.grains()) {
         using namespace excavator_detail;
         random = [rng = sim::grain::Rng(0x5eed)]() mutable { return rng(); };
@@ -100,14 +112,30 @@ public:
         mouth_local_ = r.mouth_local;
         opening_local_ = r.opening_local;
         opening_local_.normalize();
-        const double y = terrain_.height_at(x, z) + RIDE_HEIGHT + 0.3;
+        const double y = terrain_.height_at(x, z) + (walker ? Legs::stand_height() + 0.15 : RIDE_HEIGHT + 0.3);
         Quat q;
         q.set_from_axis_angle(Vec3{0, 1, 0}, yaw);
         DirtBodyDesc d{DIRT_BODY_DYNAMIC, {float(x), float(y), float(z)}, {float(q.x), float(q.y), float(q.z), float(q.w)},
                        {0, 0, 0}, {0, 0, 0}, 0.05f, 0.6f, 0, 0};
         body = must(phys_.add_body(d));
+        if (walker) {
+            // Walking: the frame the legs hang from, high off the ground, and the house over it. The legs carry
+            // the machine through their feet; these solids only meet what the body itself runs into.
+            constexpr double k = WalkerRig::SCALE;
+            DirtColliderDesc fr{DIRT_SHAPE_ROUND_CUBOID, {float(1.0 * k), float(0.6 * k), float(1.7 * k)}, {0, float(0.1 * k), float(-0.05 * k)},
+                                {0, 0, 0, 1}, 1, 0.4f, 0, DIRT_MASS_GIVEN, float(spec.mass * 0.45), 1, groups::vehicle, nullptr, 0, float(0.1 * k)};
+            must(phys_.add_collider(body, fr));
+            house_off_ = Vec3{-0.3 * k, 2.1 * k, -0.85 * k};
+            DirtColliderDesc hc{DIRT_SHAPE_CUBOID, {float(1.7 * k), float(1.25 * k), float(2.0 * k)},
+                                {float(house_off_.x), float(house_off_.y), float(house_off_.z)}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_GIVEN,
+                                float(spec.mass * 0.55), 1, groups::vehicle, nullptr, 0, 0};
+            house_collider = must(phys_.add_collider(body, hc));
+            legs.emplace(phys_, terrain_, body, *walker, spec.mass);
+            tip_base_ = legs->tip_base;
+        }
         const double half_span = r.half_span, shoe_w = r.shoe_width;
         const auto idl = r.idler, spr = r.sprocket;
+        if (!walker) {
         tip_base_ = half_span + shoe_w / 2;
         const double frame_r = 0.3, frame_y = -RIDE_HEIGHT + 0.36 + frame_r;
         const double frame_half = (idl.z - spr.z) / 2 - 0.25, frame_z = (idl.z + spr.z) / 2;
@@ -124,17 +152,20 @@ public:
         DirtColliderDesc hc{DIRT_SHAPE_CUBOID, {1.25f, 0.6f, 1.5f}, {0, 1.0f, -0.4f}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_GIVEN, 9000, 1,
                             groups::vehicle, nullptr, 0, 0};
         house_collider = must(phys_.add_collider(body, hc));
+        }
         total_mass = spec.mass;
         // The kinematic bucket: a ball behind the cavity first, then the bucket's whole shell.
         DirtBodyDesc kd{DIRT_BODY_KINEMATIC_POSITION, {0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 1};
         bucket_body = must(phys_.add_body(kd));
+        const double ks = walker ? WalkerRig::SCALE : 1;
         Vec3 back = mouth_local_;
-        back.add_scaled(opening_local_, -0.4);
-        DirtColliderDesc ball{DIRT_SHAPE_BALL, {0.38f, 0, 0}, {float(back.x), float(back.y), float(back.z)}, {0, 0, 0, 1}, 1, 0.5f, 0,
+        back.add_scaled(opening_local_, -0.4 * ks);
+        DirtColliderDesc ball{DIRT_SHAPE_BALL, {float(0.38 * ks), 0, 0}, {float(back.x), float(back.y), float(back.z)}, {0, 0, 0, 1}, 1, 0.5f, 0,
                               DIRT_MASS_FROM_DENSITY, 0, 1, groups::tool, nullptr, 0, 0};
         bucket_collider = must(phys_.add_collider(bucket_body, ball));
         // Track contacts: under each roller, idler and sprocket, then round the idlers' fronts and the sprockets' backs.
-        const auto& pts = r.contacts;
+        const std::vector<Vec3> none;
+        const auto& pts = walker ? none : r.contacts;
         if (!pts.empty()) {
             double lo = std::numeric_limits<double>::infinity(), hi = -lo;
             for (const auto& p : pts) { lo = three::jmin(lo, p.z); hi = three::jmax(hi, p.z); }
@@ -142,7 +173,8 @@ public:
         }
         shoe_width_ = shoe_w;
         for (const auto& p : pts) contacts_.push_back({Vec3{p.x, 0, p.z}, Vec3{0, -1, 0}, Vec3{0, 0, 1}, true, p.x > 0 ? 1 : -1, 0, 0, std::nullopt, 0});
-        for (double side : {-1.0, 1.0})
+        constexpr double SIDES[2] = {-1.0, 1.0};
+        for (const double side : std::span(SIDES, walker ? 0 : 2))
             for (int wi = 0; wi < 2; ++wi) {
                 const auto& w = wi == 0 ? idl : spr;
                 const double front = wi == 0 ? 1 : -1;
@@ -171,7 +203,8 @@ public:
         prev_tip_.apply_matrix4(root.inverse());
     }
 
-    Rig& model() override { return rig.rig; }
+public:
+    Rig& model() override { return walker_ ? walker_->rig() : rig.rig; }
     std::array<double, 3> translation() const override { return {pose_[0], pose_[1], pose_[2]}; }
     Quat rotation() const { return Quat{pose_[3], pose_[4], pose_[5], pose_[6]}; }
     double speed() const override { return js::hypot({vel_[0], vel_[2]}); }
@@ -191,15 +224,17 @@ public:
         drive_joint(boom_j, in.boom, dt, resist * (in.boom > 0 ? 1 - 0.3 * load_frac : 1));
         drive_joint(stick_j, in.stick, dt, resist);
         drive_joint(bucket_j, in.bucket, dt, resist);
+        if (walker_) keep_arm_clear(saved);
         // The house's collider follows the swing.
         Quat sq;
         sq.set_from_axis_angle(Vec3{0, 1, 0}, swing.angle);
-        Vec3 off{0, 0, -0.4};
+        Vec3 off{house_off_.x, 0, house_off_.z};
         off.apply_quaternion(sq);
-        const float t[3] = {float(off.x), 1.0f, float(off.z)}, rq[4] = {float(sq.x), float(sq.y), float(sq.z), float(sq.w)};
+        const float t[3] = {float(off.x), float(house_off_.y), float(off.z)}, rq[4] = {float(sq.x), float(sq.y), float(sq.z), float(sq.w)};
         must(phys_.set_collider_local(house_collider, t, rq));
         sync_visual();
-        tracks(dt, in);
+        if (legs) legs->step(dt, in.throttle, travel_steer(in), machine_com());
+        else tracks(dt, in);
         arm_forces(dt);
         const bool machine_stall = machine_reaction(dt);
         if (dig(dt, saved) || machine_stall) {
@@ -220,8 +255,9 @@ public:
     void update_visual() override {
         must(read_body());
         sync_visual();
+        if (legs) legs->update_visual(rig.rig, root);
         rig.update();
-        rig.tracks(belt_travel[0], belt_travel[1]);
+        if (!legs) rig.tracks(belt_travel[0], belt_travel[1]);
         rig.rig.update_world(&root);
     }
 
@@ -229,7 +265,26 @@ public:
     void reset_contacts() {
         for (auto& c : contacts_) { c.prev.reset(); c.jl = 0; c.jt = 0; }
         belt = {0, 0}; belt_cmd_ = {0, 0}; belt_hold_ = {0, 0};
+        if (legs) legs->reset();
     }
+
+    /// machineCom: the whole machine's centre of mass, arm and load included (machine frame, x and z).
+    Vec3 machine_com() {
+        Mat4 inv = root.inverse();
+        Vec3 b = world_com();
+        b.apply_matrix4(inv);
+        Vec3 boom_mid = world_pos(rig.boom);
+        boom_mid.add(world_pos(rig.stick)).multiply_scalar(0.5).apply_matrix4(inv);
+        Vec3 bucket_at = world_pos(rig.bucket);
+        bucket_at.apply_matrix4(inv);
+        const double bucket_mass = 1400 + three::jmin(load(), bucket_capacity()) * 1700;
+        const double m = spec.arm_mass + bucket_mass;
+        b.multiply_scalar(total_mass).add_scaled(boom_mid, spec.arm_mass).add_scaled(bucket_at, bucket_mass).divide_scalar(total_mass + m);
+        b.y = 0;
+        return b;
+    }
+    /// Debug/tests: how often the arm was held off the legs.
+    int arm_held = 0;
 
     /// World-space direction the bucket's open face points (debug/tests).
     Vec3 opening_dir() const {
@@ -330,6 +385,65 @@ private:
         return {e[12], e[13], e[14]};
     }
 
+    /// keepArmClear: the legs carry no colliders, so a joint whose motion would push the stick or bucket further
+    /// into a leg stops, while motions that keep clear or back out go on. `saved`: the angles before this step's motion.
+    void keep_arm_clear(const std::array<double, 4>& saved) {
+        std::array<Joint*, 4> joints{&swing, &boom_j, &stick_j, &bucket_j};
+        std::array<double, 4> now;
+        for (int i = 0; i < 4; ++i) now[size_t(i)] = joints[size_t(i)]->angle;
+        auto pose = [&](const std::array<double, 4>& a) {
+            for (int i = 0; i < 4; ++i) joints[size_t(i)]->angle = a[size_t(i)];
+            sync_visual();
+        };
+        pose(saved);
+        legs->update_visual(rig.rig, root);
+        const double before = arm_in_legs();
+        pose(now);
+        if (arm_in_legs() <= before + 1e-4) return;
+        std::array<double, 4> ok = saved;
+        for (int i = 0; i < 4; ++i) {
+            if (now[size_t(i)] == saved[size_t(i)]) continue;
+            std::array<double, 4> a = saved;
+            a[size_t(i)] = now[size_t(i)];
+            pose(a);
+            if (arm_in_legs() <= before + 1e-4) ok[size_t(i)] = now[size_t(i)];
+        }
+        pose(ok);
+        if (arm_in_legs() > before + 1e-4) pose(saved);
+        for (int i = 0; i < 4; ++i)
+            if (joints[size_t(i)]->angle != now[size_t(i)]) joints[size_t(i)]->vel = 0;
+        arm_held++;
+    }
+    /// armInLegs: how deep the arm's probe points are inside the legs (summed over the legs' spheres, m).
+    double arm_in_legs() const {
+        constexpr double MARGIN = 0.06;
+        const Rig& g = walker_->arm.rig;
+        double pen = 0;
+        for (const auto& pr : walker_->arm_probes) {
+            const Mat4& pw = g.nodes[size_t(pr.obj)].world;
+            Vec3 pc = pr.centre;
+            pc.apply_matrix4(pw);
+            for (const auto& h : walker_->leg_hulls) {
+                const Mat4& hw = g.nodes[size_t(h.obj)].world;
+                Vec3 hc = h.centre;
+                hc.apply_matrix4(hw);
+                if (hc.distance_to(pc) > h.radius + pr.radius + MARGIN) continue;
+                Mat4 m;
+                m.multiply_matrices(hw.inverse(), pw);
+                for (const auto& q : pr.pts) {
+                    Vec3 p = q;
+                    p.apply_matrix4(m);
+                    if (p.distance_to(h.centre) > h.radius + MARGIN) continue;
+                    for (const auto& [c, r] : h.spheres) {
+                        const double e = r + MARGIN - p.distance_to(c);
+                        if (e > 0) pen += e;
+                    }
+                }
+            }
+        }
+        return pen;
+    }
+
     void drive_joint(Joint& j, double cmd, double dt, double factor) {
         const double target = three::clamp(cmd, -1, 1) * j.speed * factor;
         const double dv = three::clamp(target - j.vel, -j.accel * dt, j.accel * dt);
@@ -369,6 +483,8 @@ private:
     bool machine_reaction(double dt);
     bool dig(double dt, const std::array<double, 4>& saved);
 
+    WalkerRig* walker_ = nullptr;
+    Vec3 house_off_{0, 1.0, -0.4};
     sim::World& world_;
     dirt::Physics& phys_;
     Terrain& terrain_;
