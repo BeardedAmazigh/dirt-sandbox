@@ -259,25 +259,25 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
     // ---- The land beyond the map, under the detailed ground inside it.
     {
         ZoneScopedN("Far terrain");
-        const auto far = scenery::far_terrain(Terrain::HALF, jobs);
-        const size_t n = far.position.size() / 3;
+        const auto land = scenery::far_terrain(Terrain::HALF, jobs);
+        const size_t n = land.position.size() / 3;
         std::vector<FarVertex> fv(n);
         for (size_t i = 0; i < n; ++i) {
             for (int c = 0; c < 3; ++c) {
-                fv[i].p[c] = far.position[i * 3 + size_t(c)];
-                fv[i].c[c] = far.colour[i * 3 + size_t(c)];
-                fv[i].n[c] = far.normal[i * 3 + size_t(c)];
+                fv[i].p[c] = land.position[i * 3 + size_t(c)];
+                fv[i].c[c] = land.colour[i * 3 + size_t(c)];
+                fv[i].n[c] = land.normal[i * 3 + size_t(c)];
             }
-            fv[i].rocky = far.rocky[i];
+            fv[i].rocky = land.rocky[i];
         }
         auto vb = static_buffer(d, ring, fv.data(), fv.size() * sizeof(FarVertex), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                                 L"far terrain vertices");
         if (!vb) return std::unexpected(vb.error());
         r->far_vb_ = std::move(*vb);
-        auto ib = static_buffer(d, ring, far.index.data(), far.index.size() * 4, D3D12_RESOURCE_STATE_INDEX_BUFFER, L"far terrain indices");
+        auto ib = static_buffer(d, ring, land.index.data(), land.index.size() * 4, D3D12_RESOURCE_STATE_INDEX_BUFFER, L"far terrain indices");
         if (!ib) return std::unexpected(ib.error());
         r->far_ib_ = std::move(*ib);
-        r->far_indices_ = uint32_t(far.index.size());
+        r->far_indices_ = uint32_t(land.index.size());
         r->stats_.far_triangles = r->far_indices_ / 3;
     }
 
@@ -318,9 +318,9 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         r->rocks_ = std::move(*rocks);
         g.vs = gpu::shaders::scene_far_vs();
         g.ps = gpu::shaders::scene_ground_ps();
-        auto far = gpu::graphics_pipeline(dv, g, L"far terrain");
-        if (!far) return std::unexpected(far.error());
-        r->far_ = std::move(*far);
+        auto land = gpu::graphics_pipeline(dv, g, L"far terrain");
+        if (!land) return std::unexpected(land.error());
+        r->far_ = std::move(*land);
         g.vs = gpu::shaders::scene_water_vs();
         g.ps = gpu::shaders::scene_water_ps();
         g.depth_write = false;

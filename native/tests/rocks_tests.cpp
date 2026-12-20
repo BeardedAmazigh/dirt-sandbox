@@ -134,14 +134,14 @@ int main(int argc, char** argv) {
     fails += rbad;
 
     // ---- Far terrain.
-    const auto far = scenery::far_terrain(terrain::CompactTerrain::HALF, &jobs);
+    const auto land = scenery::far_terrain(terrain::CompactTerrain::HALF, &jobs);
     const uint32_t nvx = r.get<uint32_t>(), nix = r.get<uint32_t>();
     const uint64_t hp = r.get<uint64_t>(), hc = r.get<uint64_t>(), hr = r.get<uint64_t>(), hn = r.get<uint64_t>(), hi = r.get<uint64_t>();
-    const bool counts = far.position.size() / 3 == nvx && far.index.size() == nix;
-    const bool hpos = fnv(far.position) == hp, hcol = fnv(far.colour) == hc, hrock = fnv(far.rocky) == hr, hnrm = fnv(far.normal) == hn,
-               hidx = fnv(far.index) == hi;
+    const bool counts = land.position.size() / 3 == nvx && land.index.size() == nix;
+    const bool hpos = fnv(land.position) == hp, hcol = fnv(land.colour) == hc, hrock = fnv(land.rocky) == hr, hnrm = fnv(land.normal) == hn,
+               hidx = fnv(land.index) == hi;
     std::printf("far terrain: %zu vertices (browser %u), %zu indices (browser %u); positions %s, colours %s, rocky %s, normals %s, triangles %s\n",
-                far.position.size() / 3, nvx, far.index.size(), nix, hpos ? "equal" : "DIFFER", hcol ? "equal" : "DIFFER", hrock ? "equal" : "DIFFER",
+                land.position.size() / 3, nvx, land.index.size(), nix, hpos ? "equal" : "DIFFER", hcol ? "equal" : "DIFFER", hrock ? "equal" : "DIFFER",
                 hnrm ? "equal" : "DIFFER", hidx ? "equal" : "DIFFER");
     fails += !counts + !hpos + !hcol + !hrock + !hnrm + !hidx;
     int cbad = 0;
