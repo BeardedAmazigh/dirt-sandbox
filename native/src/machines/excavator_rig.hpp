@@ -28,6 +28,19 @@ struct ExcavatorRig {
     Vec3 pS, rS, b0_local, j_prev;
     double r_rock = 0, r_link = 0, rock_ang0 = 0, link_ang0 = 0;
     Vec3 tip_local;
+    // In bucket-local space: the cavity's centre (moved towards the lip) and the way the open face
+    // points; the bucket's width (excavatorModel.ts mouthLocal, openingLocal, bucketWidth).
+    Vec3 mouth_local, opening_local;
+    double bucket_width = 0;
+    // The tracks as the physics sees them (RigTracks): ground contacts (machine space, y 0) under each
+    // roller, idler and sprocket; the shoe's width; the idler (front) and sprocket (rear) centres and the
+    // track's outer radius round them.
+    struct Round {
+        double y = 0, z = 0, r = 0;
+    };
+    std::vector<Vec3> contacts;
+    double shoe_width = 0;
+    Round idler, sprocket;
     double rest_boom = 0, rest_stick = 0, rest_bucket = 0;
     // The undercarriage.
     struct Wheel {
@@ -346,6 +359,28 @@ inline std::optional<ExcavatorRig> load_excavator_rig(const std::string& path, s
             }
         }
 
+    // The bucket's box, its cavity and opening (excavatorModel.ts).
+    {
+        Box bb;
+        for (const auto& g : lists[BUCKET]) {
+            Box gb;
+            for (size_t i = 0; i + 3 <= g.position.size(); i += 3) gb.expand(Vec3{g.position[i], g.position[i + 1], g.position[i + 2]});
+            bb.unite(gb);
+        }
+        x.mouth_local = bb.centre();
+        x.mouth_local.x = 0;
+        Vec3 chord = x.tip_local;
+        chord.normalize();
+        x.opening_local = Vec3{0, chord.z, -chord.y};
+        Vec3 mid = x.tip_local;
+        mid.multiply_scalar(0.5);
+        Vec3 d = x.mouth_local;
+        d.sub(mid);
+        if (x.opening_local.dot(d) > 0) x.opening_local.multiply_scalar(-1);
+        x.mouth_local.lerp(mid, 0.4);
+        x.bucket_width = bb.max.x - bb.min.x;
+    }
+
     struct CylDef {
         Part key;
         double cx;
@@ -477,6 +512,16 @@ inline std::optional<ExcavatorRig> load_excavator_rig(const std::string& path, s
         x.n_shoes = int(q - fl >= 0.5 ? fl + 1 : fl);
     }
     x.pitch = x.loop_len / x.n_shoes;
+    // The contacts: rollers, idlers, sprockets (buildTracks' order), and the outer radius round the ends.
+    for (int k : {2, 1, 0})
+        for (const auto& o : kinds[k]) x.contacts.push_back(Vec3{o.x, 0, o.z});
+    // The shoe's size as the browser reads it: its box recomputed after the shoe is centred (translate).
+    Box sz;
+    for (size_t i = 0; i + 3 <= shoe.position.size(); i += 3) sz.expand(Vec3{shoe.position[i], shoe.position[i + 1], shoe.position[i + 2]});
+    x.shoe_width = sz.max.x - sz.min.x;
+    const double bottom = shoe_y - (sz.max.y - sz.min.y) / 2;
+    x.idler = {idl.y, idl.z, idl.y - bottom};
+    x.sprocket = {spr.y, spr.z, spr.y - bottom};
     x.chain = r.mesh(x.under, std::move(shoe), paint, true, true);
     r.meshes.back().instances.assign(size_t(x.n_shoes) * 2, std::array<float, 16>{});
     x.tracks(0, 0);

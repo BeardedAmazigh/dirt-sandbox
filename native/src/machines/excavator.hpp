@@ -1,0 +1,745 @@
+// The tracked excavator (src/excavator.ts), ported step for step: hydraulic joints that ramp to the
+// commanded speed and slow while cutting or loaded, a house collider that swings with the house, crawler
+// tracks whose belts grip the soil through Janosi-Hanamoto shear (sub-stepped against a flow-controlled
+// travel drive with a holding brake), ground contacts round the idlers and sprockets, the belly ploughing
+// loose fill, ruts and spin-outs, the arm's and payload's weight on the chassis, the bucket cutting the
+// ground into grains (GranularSim.excavate), bearing on it or on rock, the arm meeting other machines
+// (tool_push.hpp), and a kinematic bucket body that follows the bucket. The same doubles in the same order
+// as the browser's JavaScript and the same f32 values into Rapier, so a machine worked the same way on the
+// same map moves and digs to the same bits (tests/excavator_tests.cpp).
+//
+// Not here (as in the browser, they come from other systems, none of which the native world has yet):
+// props and boulders pushing back on the bucket (propReaction: the bucket's collider meets only props,
+// particles and debris), loads pressed into props and moving decks under the tracks, stones unearthed by
+// the bucket (stones.ts, through GranularSim.on_native_cut), track prints (drawing). The walking excavator
+// (legs.ts) is 6.5d. The tracks' random throw of spun-out soil (Math.random in the browser) comes from
+// `random`, which tests seed as the reference seeds Math.random.
+#pragma once
+
+#include "machines/excavator_rig.hpp"
+#include "machines/machine.hpp"
+#include "machines/tool_push.hpp"
+#include "machines/tracks.hpp"
+#include "sim/granular.hpp"
+#include "sim/world.hpp"
+#include "terrain/js_exp.hpp"
+#include "terrain/js_math.hpp"
+#include "terrain/js_trig.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace machines {
+
+/// ExcavatorSpec: what sets one excavator apart from another.
+struct ExcavatorSpec {
+    std::string name = "EXCAVATOR", model = "EX-22";
+    double mass = 22000, arm_mass = 2600, arm_force = 150000, swing_torque = 70000;
+    std::optional<double> bucket_open;  // deg past the stick line
+};
+
+namespace excavator_detail {
+constexpr double PI = 3.141592653589793, DEG = PI / 180;
+constexpr double RIDE_HEIGHT = 0.6, RAY_LEN = 0.95, BUCKET_CAPACITY = 0.9;
+constexpr double PUSH_LIMIT = 3.0, CUT_EASE = 7.0, CUT_MIN_SPEED = 0.85, STD_BUCKET = 2.1;
+constexpr double SUSP_K = 160000, SUSP_C = 22000;
+struct Travel {
+    double max_speed = 1.5, turn_speed = 0.72, ramp = 0.72, decel = 2.5, motor_force = 100000, brake_force = 220000,
+           stiffness = 600000, hold = 400000, belt_mass = 1800, internal = 0.035, lateral = 1.0, power = 66000;
+};
+constexpr Travel TRAVEL{};
+constexpr double ARC_CONTACTS[3] = {35, 60, 82};
+constexpr double ARC_STIFF = 3, ARC_LATERAL = 0.15, BELLY_Y = -0.05, SINK_PRESSURE = 80000, SHEAR_SAT = 4;
+struct Soil { double c, tan_phi, K, dig; };
+constexpr Soil COMPACT{9000, 0.65, 0.035, 0.02}, LOOSE{2500, 0.62, 0.05, 0.06}, ROCK{0, 0.6, 0.01, 0};
+}  // namespace excavator_detail
+
+class Excavator : public Machine {
+    friend struct ExcavatorProbe;  // tests/excavator_tests.cpp reads the private state the browser's reference writes out
+
+public:
+    using Terrain = sim::World::Terrain;
+    using Grains = sim::GranularSim<Terrain>;
+    struct Joint { double angle, vel, min, max, speed, accel; };
+    static Joint joint(double angle, double min, double max, double speed_deg, double accel_deg) {
+        using excavator_detail::DEG;
+        return {angle * DEG, 0, min * DEG, max * DEG, speed_deg * DEG, accel_deg * DEG};
+    }
+
+    ExcavatorRig& rig;
+    ExcavatorSpec spec;
+    Joint swing = joint(0, -1e9, 1e9, 24, 22);
+    Joint boom_j = joint(28, -45, 62, 18, 36);
+    Joint stick_j = joint(-118, -160, -32, 24, 45);
+    Joint bucket_j = joint(-110, -175, 12, 40, 80);
+    sim::Bucket& bucket_h;
+    double moved = 0;  // m³ dug
+    bool cutting = false;
+    double relief = 0;
+    std::array<double, 2> belt_travel{0, 0}, belt{0, 0}, slip{0, 0};
+    double total_mass = 0;
+    /// Math.random for the soil a spinning track throws (tests seed it as the reference does).
+    std::function<double()> random;
+    DirtBody bucket_body = DIRT_NONE;
+    DirtCollider bucket_collider = DIRT_NONE, house_collider = DIRT_NONE;
+
+    Excavator(sim::World& world, ExcavatorRig& r, double x, double z, double yaw = 0, ExcavatorSpec s = {})
+        : rig(r), spec(std::move(s)), bucket_h(attach(world.grains(), r)), world_(world), phys_(world.physics()),
+          terrain_(world.terrain()), grains_(world.grains()) {
+        using namespace excavator_detail;
+        random = [rng = sim::grain::Rng(0x5eed)]() mutable { return rng(); };
+        tip_local_ = r.tip_local;
+        mouth_local_ = r.mouth_local;
+        opening_local_ = r.opening_local;
+        opening_local_.normalize();
+        const double y = terrain_.height_at(x, z) + RIDE_HEIGHT + 0.3;
+        Quat q;
+        q.set_from_axis_angle(Vec3{0, 1, 0}, yaw);
+        DirtBodyDesc d{DIRT_BODY_DYNAMIC, {float(x), float(y), float(z)}, {float(q.x), float(q.y), float(q.z), float(q.w)},
+                       {0, 0, 0}, {0, 0, 0}, 0.05f, 0.6f, 0, 0};
+        body = must(phys_.add_body(d));
+        const double half_span = r.half_span, shoe_w = r.shoe_width;
+        const auto idl = r.idler, spr = r.sprocket;
+        tip_base_ = half_span + shoe_w / 2;
+        const double frame_r = 0.3, frame_y = -RIDE_HEIGHT + 0.36 + frame_r;
+        const double frame_half = (idl.z - spr.z) / 2 - 0.25, frame_z = (idl.z + spr.z) / 2;
+        const float s2 = float(0.7071067811865476);
+        for (double side : {-1.0, 1.0}) {
+            DirtColliderDesc c{DIRT_SHAPE_CAPSULE, {float(frame_half), float(frame_r), 0}, {float(side * half_span), float(frame_y), float(frame_z)},
+                               {s2, 0, 0, s2}, 1, 0.05f, 0, DIRT_MASS_GIVEN, 4000, 1, groups::vehicle, nullptr, 0, 0};
+            must(phys_.add_collider(body, c));
+        }
+        car_w_ = three::jmax(0.5, half_span - shoe_w / 2 - 0.08);
+        DirtColliderDesc cb{DIRT_SHAPE_ROUND_CUBOID, {float(car_w_ - 0.1), 0.18f, 1.2f}, {0, 0.23f, 0}, {0, 0, 0, 1}, 1, 0.3f, 0,
+                            DIRT_MASS_GIVEN, 5000, 1, groups::vehicle, nullptr, 0, 0.1f};
+        must(phys_.add_collider(body, cb));
+        DirtColliderDesc hc{DIRT_SHAPE_CUBOID, {1.25f, 0.6f, 1.5f}, {0, 1.0f, -0.4f}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_GIVEN, 9000, 1,
+                            groups::vehicle, nullptr, 0, 0};
+        house_collider = must(phys_.add_collider(body, hc));
+        total_mass = spec.mass;
+        // The kinematic bucket: a ball behind the cavity first, then the bucket's whole shell.
+        DirtBodyDesc kd{DIRT_BODY_KINEMATIC_POSITION, {0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 1};
+        bucket_body = must(phys_.add_body(kd));
+        Vec3 back = mouth_local_;
+        back.add_scaled(opening_local_, -0.4);
+        DirtColliderDesc ball{DIRT_SHAPE_BALL, {0.38f, 0, 0}, {float(back.x), float(back.y), float(back.z)}, {0, 0, 0, 1}, 1, 0.5f, 0,
+                              DIRT_MASS_FROM_DENSITY, 0, 1, groups::tool, nullptr, 0, 0};
+        bucket_collider = must(phys_.add_collider(bucket_body, ball));
+        // Track contacts: under each roller, idler and sprocket, then round the idlers' fronts and the sprockets' backs.
+        const auto& pts = r.contacts;
+        if (!pts.empty()) {
+            double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+            for (const auto& p : pts) { lo = three::jmin(lo, p.z); hi = three::jmax(hi, p.z); }
+            seg_len_ = (hi - lo) / (double(pts.size()) / 2 - 1);
+        }
+        shoe_width_ = shoe_w;
+        for (const auto& p : pts) contacts_.push_back({Vec3{p.x, 0, p.z}, Vec3{0, -1, 0}, Vec3{0, 0, 1}, true, p.x > 0 ? 1 : -1, 0, 0, std::nullopt, 0});
+        for (double side : {-1.0, 1.0})
+            for (int wi = 0; wi < 2; ++wi) {
+                const auto& w = wi == 0 ? idl : spr;
+                const double front = wi == 0 ? 1 : -1;
+                for (double deg : ARC_CONTACTS) {
+                    const double a = (deg * PI) / 180;
+                    const Vec3 dir{0, -js::cos(a), front * js::sin(a)};
+                    Vec3 surf{side * half_span, w.y, w.z};
+                    surf.add_scaled(dir, w.r + 0.05);
+                    const Vec3 tan{0, front * js::sin(a), js::cos(a)};
+                    surf.add_scaled(dir, -RIDE_HEIGHT);
+                    contacts_.push_back({surf, dir, tan, false, int(side), 0, 0, std::nullopt, 0});
+                }
+            }
+        dig_scale_ = three::jmax(1, bucket_capacity() / STD_BUCKET);
+        if (spec.bucket_open) bucket_j.max = *spec.bucket_open * DEG;
+        // Boulders and logs meet the bucket's whole shell, not just a ball at its back.
+        if (const auto hull = bucket_h.hull_points(); !hull.empty()) {
+            must(phys_.remove_collider(bucket_collider, false));
+            DirtColliderDesc hd{DIRT_SHAPE_CONVEX_HULL, {}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_FROM_DENSITY, 0, 1, groups::tool,
+                                hull.data(), uint32_t(hull.size() / 3), 0};
+            bucket_collider = must(phys_.add_collider(bucket_body, hd));
+        }
+        must(read_body());
+        sync_visual();
+        prev_tip_ = tip_world();
+        prev_tip_.apply_matrix4(root.inverse());
+    }
+
+    Rig& model() override { return rig.rig; }
+    std::array<double, 3> translation() const override { return {pose_[0], pose_[1], pose_[2]}; }
+    Quat rotation() const { return Quat{pose_[3], pose_[4], pose_[5], pose_[6]}; }
+    double speed() const { return js::hypot({vel_[0], vel_[2]}); }
+    double load() const { return bucket_h.load; }
+    double bucket_capacity() const { return bucket_h.volume() != 0 ? bucket_h.volume() : excavator_detail::BUCKET_CAPACITY; }
+    double cut_resist() const { return cut_resist_; }
+    const ToolPush* push() const { return push_ ? &*push_ : nullptr; }
+
+    void step(double dt, const Input& in) override {
+        using namespace excavator_detail;
+        must(read_body());
+        const double load_frac = load() / bucket_capacity();
+        relief = three::jmax(0, relief - dt);
+        const double resist = cut_resist_;
+        const std::array<double, 4> saved{swing.angle, boom_j.angle, stick_j.angle, bucket_j.angle};
+        drive_joint(swing, in.swing, dt, 1);
+        drive_joint(boom_j, in.boom, dt, resist * (in.boom > 0 ? 1 - 0.3 * load_frac : 1));
+        drive_joint(stick_j, in.stick, dt, resist);
+        drive_joint(bucket_j, in.bucket, dt, resist);
+        // The house's collider follows the swing.
+        Quat sq;
+        sq.set_from_axis_angle(Vec3{0, 1, 0}, swing.angle);
+        Vec3 off{0, 0, -0.4};
+        off.apply_quaternion(sq);
+        const float t[3] = {float(off.x), 1.0f, float(off.z)}, rq[4] = {float(sq.x), float(sq.y), float(sq.z), float(sq.w)};
+        must(phys_.set_collider_local(house_collider, t, rq));
+        sync_visual();
+        tracks(dt, in);
+        arm_forces(dt);
+        const bool machine_stall = machine_reaction(dt);
+        if (dig(dt, saved) || machine_stall) {
+            // Hydraulic stall: the arm stops rather than driving through what it cannot cut.
+            restore(saved, 0.3);
+            relief = 0.15;
+        }
+        // The kinematic bucket follows the bucket.
+        const Mat4& bw = rig.rig.at(rig.bucket).world;
+        Vec3 p, sc;
+        Quat bq;
+        bw.decompose(p, bq, sc);
+        const float next[7] = {float(bw.e[12]), float(bw.e[13]), float(bw.e[14]), float(bq.x), float(bq.y), float(bq.z), float(bq.w)};
+        must(phys_.set_next_kinematic(std::span(&bucket_body, 1), next));
+        bucket_h.world = bw;  // the grains step next, with the bucket where it is now
+    }
+
+    void update_visual() override {
+        must(read_body());
+        sync_visual();
+        rig.update();
+        rig.tracks(belt_travel[0], belt_travel[1]);
+        rig.rig.update_world(&root);
+    }
+
+    /// resetContacts: forget the track contacts' history and the drive (after a teleport or reset).
+    void reset_contacts() {
+        for (auto& c : contacts_) { c.prev.reset(); c.jl = 0; c.jt = 0; }
+        belt = {0, 0}; belt_cmd_ = {0, 0}; belt_hold_ = {0, 0};
+    }
+
+    /// World-space direction the bucket's open face points (debug/tests).
+    Vec3 opening_dir() const {
+        Vec3 p, s;
+        Quat q;
+        rig.rig.at(rig.bucket).world.decompose(p, q, s);
+        Vec3 o = opening_local_;
+        return o.apply_quaternion(q);
+    }
+    Vec3 bucket_pos() const {
+        const auto& e = rig.rig.at(rig.bucket).world.e;
+        return {e[12], e[13], e[14]};
+    }
+
+private:
+    struct Contact {
+        Vec3 local, dir, tan;
+        bool bottom;
+        int side;
+        double jl = 0, jt = 0;
+        std::optional<Vec3> prev;
+        double n = 0;
+    };
+
+    template <class T>
+    static T must(dirt::Result<T> r) {
+        if (!r) throw std::runtime_error("excavator: " + r.error().message);
+        if constexpr (!std::is_void_v<T>) return std::move(*r);
+    }
+
+    /// The bucket as the grains see it: its triangles in its own frame, at the rig's loaded pose with the
+    /// root group where it starts (BucketShape runs before the machine's first syncVisual).
+    static sim::Bucket& attach(Grains& grains, ExcavatorRig& r) {
+        const Mat4 id;
+        r.rig.update_world(&id);
+        Mat4 inv = r.rig.at(r.bucket).world;
+        inv.invert();
+        std::vector<double> tris;
+        std::vector<int> stack{r.bucket};
+        while (!stack.empty()) {
+            const int i = stack.back();
+            stack.pop_back();
+            const Node& n = r.rig.at(i);
+            if (n.mesh >= 0 && r.rig.meshes[size_t(n.mesh)].instances.empty()) {
+                Mat4 m;
+                m.multiply_matrices(inv, n.world);
+                const auto& pos = r.rig.meshes[size_t(n.mesh)].geo.position;
+                for (size_t k = 0; k + 3 <= pos.size(); k += 3) {
+                    Vec3 v{pos[k], pos[k + 1], pos[k + 2]};
+                    v.apply_matrix4(m);
+                    tris.insert(tris.end(), {v.x, v.y, v.z});
+                }
+            }
+            for (size_t c = n.children.size(); c-- > 0;) stack.push_back(n.children[c]);
+        }
+        return grains.attach_bucket(r.rig.at(r.bucket).world, tris);
+    }
+
+    dirt::Result<> read_body() {
+        float p[7];
+        if (auto r = phys_.read_poses(std::span(&body, 1), p); !r) return r;
+        for (int k = 0; k < 7; ++k) pose_[k] = p[k];
+        float v[6];
+        if (auto r = phys_.read_velocities(std::span(&body, 1), v); !r) return r;
+        for (int k = 0; k < 6; ++k) vel_[k] = v[k];
+        return {};
+    }
+    Vec3 world_com() {
+        float c[3];
+        must(phys_.read_world_com(std::span(&body, 1), c));
+        return {c[0], c[1], c[2]};
+    }
+
+    /// syncVisual and root.updateMatrixWorld(true): the root from the body, the joints, every world matrix.
+    void sync_visual() {
+        root.compose(Vec3{pose_[0], pose_[1], pose_[2]}, rotation(), Vec3{1, 1, 1});
+        Rig& g = rig.rig;
+        g.set_rotation_y(rig.house, swing.angle);
+        g.set_rotation_x(rig.boom, -(boom_j.angle - rig.rest_boom));
+        g.set_rotation_x(rig.stick, -(stick_j.angle - rig.rest_stick));
+        g.set_rotation_x(rig.bucket, -(bucket_j.angle - rig.rest_bucket));
+        g.update_world(&root);
+    }
+    /// The joints back to `saved`, their speeds cut, the pose redrawn and the tip's last place reset.
+    void restore(const std::array<double, 4>& saved, double keep) {
+        swing.angle = saved[0]; boom_j.angle = saved[1]; stick_j.angle = saved[2]; bucket_j.angle = saved[3];
+        for (Joint* j : {&swing, &boom_j, &stick_j, &bucket_j}) j->vel *= keep;
+        sync_visual();
+        prev_tip_ = tip_world();
+        prev_tip_.apply_matrix4(root.inverse());
+    }
+    Vec3 tip_world() const {
+        Vec3 v = tip_local_;
+        return v.apply_matrix4(rig.rig.at(rig.bucket).world);
+    }
+    Vec3 world_pos(int node) const {
+        const auto& e = rig.rig.at(node).world.e;
+        return {e[12], e[13], e[14]};
+    }
+
+    void drive_joint(Joint& j, double cmd, double dt, double factor) {
+        const double target = three::clamp(cmd, -1, 1) * j.speed * factor;
+        const double dv = three::clamp(target - j.vel, -j.accel * dt, j.accel * dt);
+        j.vel += dv;
+        j.angle += j.vel * dt;
+        if (j.angle < j.min) { j.angle = j.min; j.vel = 0; if (cmd < -0.3) relief = 0.1; }
+        if (j.angle > j.max) { j.angle = j.max; j.vel = 0; if (cmd > 0.3) relief = 0.1; }
+    }
+
+    /// The flat index of a world point's nearest vertex, or none where JavaScript's typed array has none
+    /// (`tr.loose[i] ?? 0`: an index past either end reads 0).
+    std::optional<size_t> cell_of(double x, double z) const {
+        const double ix = js::round(Terrain::to_grid(x)), iz = js::round(Terrain::to_grid(z));
+        const double i = iz * double(Terrain::V) + ix;
+        if (!(i >= 0 && i < double(Terrain::V) * double(Terrain::V))) return std::nullopt;
+        return size_t(i);
+    }
+
+    struct Ground { excavator_detail::Soil s; double loose; };
+    /// groundAt: the soil under a track contact.
+    Ground ground_at(const Vec3& p) const {
+        using namespace excavator_detail;
+        const auto i = cell_of(p.x, p.z);
+        const double loose = i ? double(terrain_.loose(*i)) : 0, soil = i ? double(terrain_.soil(*i)) : 0;
+        if (loose + soil < 0.03) return {ROCK, loose};
+        if (loose > 0.12) return {LOOSE, loose};
+        return {COMPACT, loose};
+    }
+
+    void tracks(double dt, const Input& in);
+    void belly(const Vec3& pos, const Quat& rot, const Vec3& fwd, const Vec3& right, const Vec3& up);
+    void work_ground(const Vec3& p, const Ground& g, double slip_speed, double slip_dir, const Vec3& fwd, const Vec3& right,
+                     double normal, double area, double dt);
+    void arm_forces(double dt);
+    bool arm_reaction(Vec3 force, const Vec3& at, double dt);
+    double liftable();
+    bool machine_reaction(double dt);
+    bool dig(double dt, const std::array<double, 4>& saved);
+
+    sim::World& world_;
+    dirt::Physics& phys_;
+    Terrain& terrain_;
+    Grains& grains_;
+    Vec3 tip_local_, mouth_local_, opening_local_;
+    double tip_base_ = 1.45, car_w_ = 0.9, shoe_width_ = 0.6, seg_len_ = 0.4, dig_scale_ = 1, cut_resist_ = 1, prev_pen_ = 0;
+    std::array<double, 2> belt_cmd_{0, 0}, belt_target_{0, 0}, pl_{0, 0}, belt_hold_{0, 0};
+    std::vector<Contact> contacts_;
+    Vec3 prev_tip_;
+    double pose_[7] = {0, 0, 0, 0, 0, 0, 1};
+    double vel_[6] = {0, 0, 0, 0, 0, 0};
+    std::optional<ToolPush> push_;
+    std::vector<PushShape> push_shapes_;
+};
+
+inline void Excavator::tracks(double dt, const Input& in) {
+    using namespace excavator_detail;
+    const auto& target = belt_targets(in, TRAVEL.max_speed, TRAVEL.turn_speed, belt_target_);
+    const bool travelling = std::fabs(in.throttle) > 0.02 || std::fabs(in.steer) > 0.02;
+    ramp_belts(target, belt_cmd_, belt, TRAVEL.ramp, TRAVEL.decel, dt);
+    const Vec3 pos{pose_[0], pose_[1], pose_[2]};
+    const Quat rot = rotation();
+    Vec3 up{0, 1, 0}, fwd{0, 0, 1}, right{-1, 0, 0};
+    up.apply_quaternion(rot);
+    fwd.apply_quaternion(rot);
+    right.apply_quaternion(rot);
+    int n_bottom = 0;
+    for (const auto& c : contacts_) n_bottom += c.bottom ? 1 : 0;
+    const double kN = (SUSP_K * 12) / n_bottom, cN = (SUSP_C * 12) / n_bottom;
+    const double area = shoe_width_ * seg_len_;
+
+    // 1. Normal loads and ground properties at each contact (the rays all cast at once: nothing between
+    // them changes the world).
+    struct St {
+        Contact* ct;
+        Vec3 point, dir, tan;
+        double normal = 0, vf = 0, vl = 0, fmax = 0, K = 0;
+        Ground soil;
+        double fl = 0, ft = 0;
+    };
+    const size_t nc = contacts_.size();
+    std::vector<St> st(nc);
+    std::vector<float> rays(nc * 7);
+    std::vector<Vec3> origins(nc), pvs(nc);
+    for (size_t i = 0; i < nc; ++i) {
+        Contact& ct = contacts_[i];
+        Vec3 origin = ct.local;
+        origin.apply_quaternion(rot).add(pos);
+        Vec3 dir = ct.dir, tan = ct.tan;
+        dir.apply_quaternion(rot);
+        tan.apply_quaternion(rot);
+        Vec3 pv;
+        if (ct.prev) { pv = origin; pv.sub(*ct.prev).divide_scalar(dt); }
+        ct.prev = origin;
+        origins[i] = origin;
+        pvs[i] = pv;
+        st[i].ct = &ct;
+        st[i].dir = dir;
+        st[i].tan = tan;
+        const float ray[7] = {float(origin.x), float(origin.y), float(origin.z), float(dir.x), float(dir.y), float(dir.z), float(RAY_LEN)};
+        std::copy_n(ray, 7, rays.begin() + ptrdiff_t(i * 7));
+    }
+    std::vector<float> toi(nc);
+    must(phys_.cast_rays_filtered(rays, true, groups::ground_query, body, toi));
+    for (size_t i = 0; i < nc; ++i) {
+        St& s = st[i];
+        Contact& ct = *s.ct;
+        const bool hit = toi[i] >= 0;
+        const double dist = hit ? double(toi[i]) : RAY_LEN;
+        Vec3 point = origins[i];
+        point.add_scaled(s.dir, dist);
+        const Vec3& pv = pvs[i];  // surfaceVel: the ground stands still
+        const double compression = RIDE_HEIGHT - dist;
+        const double k = ct.bottom ? 1 : ARC_STIFF;
+        const double normal = hit && compression > 0 ? three::jmax(0, k * (kN * compression + cN * pv.dot(s.dir))) : 0;
+        ct.n = normal;
+        s.soil = ground_at(point);
+        s.point = point;
+        s.normal = normal;
+        s.vf = pv.dot(s.tan);
+        s.vl = pv.dot(right);
+        s.fmax = s.soil.s.c * area + normal * s.soil.s.tan_phi;
+        s.K = s.soil.s.K;
+    }
+
+    // 2. Belts and soil shear, sub-stepped (stiff hydraulic drive against stiff soil).
+    constexpr int SUB = 8;
+    const double h = dt / SUB;
+    std::array<double, 2> side_load{0, 0};
+    for (const auto& c : st) side_load[c.ct->side > 0 ? 0 : 1] += c.normal;
+    for (int sub = 0; sub < SUB; ++sub) {
+        std::array<double, 2> ground{0, 0};
+        for (auto& c : st) {
+            const int si = c.ct->side > 0 ? 0 : 1;
+            if (c.normal <= 0) { c.ct->jl = 0; c.ct->jt = 0; continue; }
+            const double slip_l = belt[si] - c.vf, slip_t = -c.vl;
+            c.ct->jl += slip_l * h;
+            c.ct->jt += slip_t * h;
+            double m = js::hypot({c.ct->jl, c.ct->jt}) / c.K;
+            if (m > SHEAR_SAT) {
+                const double kk = SHEAR_SAT / m;
+                c.ct->jl *= kk;
+                c.ct->jt *= kk;
+                m = SHEAR_SAT;
+            }
+            double fl = 0, ft = 0;
+            const double lat = c.ct->bottom ? TRAVEL.lateral : ARC_LATERAL;
+            if (m > 1e-9) {
+                const double mag = c.fmax * (1 - js::exp(-m));
+                fl = (mag * (c.ct->jl / c.K)) / m;
+                ft = (lat * mag * (c.ct->jt / c.K)) / m;
+                if (m < SHEAR_SAT) {
+                    const double cd = (0.1 * c.fmax) / c.K;
+                    fl += cd * slip_l;
+                    ft += lat * cd * slip_t;
+                    const double lim = js::hypot({fl, ft / lat}) / c.fmax;
+                    if (lim > 1) { fl /= lim; ft /= lim; }
+                }
+            }
+            if (c.ct->bottom) {
+                plough(c.normal, slip_l, slip_t, pl_);
+                fl += pl_[0];
+                ft += pl_[1];
+            }
+            c.fl += fl / SUB;
+            c.ft += ft / SUB;
+            ground[si] += fl;
+        }
+        for (int si = 0; si < 2; ++si) {
+            const double v = belt[si];
+            const double f_max =
+                travelling ? three::jmin(TRAVEL.motor_force, TRAVEL.power / three::jmax(std::fabs(v), 0.4)) : TRAVEL.brake_force;
+            const double e = belt_cmd_[si] - v;
+            belt_hold_[si] = three::clamp(belt_hold_[si] + e * h, -f_max / TRAVEL.hold, f_max / TRAVEL.hold);
+            const double motor = three::clamp(TRAVEL.stiffness * e + TRAVEL.hold * belt_hold_[si], -f_max, f_max);
+            const double internal = TRAVEL.internal * side_load[si] * js::tanh(v / 0.05);
+            belt[si] += ((motor - internal - ground[si]) / TRAVEL.belt_mass) * h;
+        }
+    }
+    for (int si = 0; si < 2; ++si) belt_travel[si] += belt[si] * dt;
+
+    // 3. Push the machine, and let the tracks work the ground.
+    std::array<double, 2> slip_sum{0, 0}, slip_n{0, 0};
+    std::vector<DirtBody> ib;
+    std::vector<float> imp;
+    for (auto& c : st) {
+        if (c.normal <= 0) continue;
+        const int si = c.ct->side > 0 ? 0 : 1;
+        Vec3 f = c.dir;
+        f.multiply_scalar(-c.normal).add_scaled(c.tan, c.fl).add_scaled(right, c.ft);
+        f.multiply_scalar(dt);
+        ib.push_back(body);
+        for (double v : {f.x, f.y, f.z, c.point.x, c.point.y, c.point.z}) imp.push_back(float(v));
+        const double vb = belt[si];
+        const double slip_speed = std::fabs(vb - c.vf);
+        slip_sum[si] += slip_speed / three::jmax(three::jmax(std::fabs(vb), std::fabs(c.vf)), 0.1);
+        slip_n[si]++;
+        if (!c.ct->bottom) continue;
+        if (std::fabs(c.vf) > 0.05 || std::fabs(vb) > 0.05) {
+            terrain_.trample(c.point.x, c.point.z);
+            if (c.soil.loose <= 0.06) rut_ground(terrain_, c.point, c.tan, shoe_width_, seg_len_, c.normal, dt);
+        }
+        work_ground(c.point, c.soil, slip_speed, vb - c.vf, fwd, right, c.normal, area, dt);
+    }
+    if (!ib.empty()) must(phys_.apply_impulses(ib, imp, true));
+    for (int si = 0; si < 2; ++si) slip[si] = slip_n[si] != 0 ? three::jmin(1, slip_sum[si] / slip_n[si]) : 0;
+    belly(pos, rot, fwd, right, up);
+}
+
+inline void Excavator::belly(const Vec3& pos, const Quat& rot, const Vec3& fwd, const Vec3& right, const Vec3& up) {
+    using namespace excavator_detail;
+    Terrain& tr = terrain_;
+    if (up.y < 0.5) return;
+    for (double lz : {-1.65, -0.9, 0.0, 0.9, 1.65})
+        for (double lx : {-0.5, 0.5}) {
+            Vec3 p{lx * car_w_, BELLY_Y, lz};
+            p.apply_quaternion(rot).add(pos);
+            if (!Terrain::in_bounds(p.x, p.z, 3)) continue;
+            const double ground = tr.height_at(p.x, p.z);
+            if (ground < p.y - 0.02) continue;
+            const size_t i = tr.index(int(js::round(Terrain::to_grid(p.x))), int(js::round(Terrain::to_grid(p.z))));
+            const double loose = tr.loose(i);
+            const double floor = three::jmax(p.y - 0.06, ground - loose);
+            if (floor >= ground - 0.005) continue;
+            const double got = tr.cut(p.x, p.z, fwd.x, fwd.z, car_w_ * 0.5, 0.45, floor, 0.4);
+            if (got <= 0) continue;
+            const double off = (tip_base_ + 0.35) * three::sign(lx);
+            tr.deposit_at(p.x - right.x * off, p.z - right.z * off, got);
+        }
+}
+
+inline void Excavator::work_ground(const Vec3& p, const Ground& g, double slip_speed, double slip_dir, const Vec3& fwd,
+                                   const Vec3& right, double normal, double area, double dt) {
+    using namespace excavator_detail;
+    Terrain& tr = terrain_;
+    if (!Terrain::in_bounds(p.x, p.z, 3)) return;
+    const double ground = tr.height_at(p.x, p.z);
+    // Sinkage in loose fill: material squeezes out sideways into low berms.
+    if (g.loose > 0.06 && normal > 0) {
+        const double press = three::jmin(1, normal / area / SINK_PRESSURE);
+        const double vol = three::jmin((g.loose - 0.06) * area, 0.05 * press * dt * area);
+        const double got = tr.cut(p.x, p.z, fwd.x, fwd.z, shoe_width_ / 2, seg_len_ / 2, ground - (g.loose - 0.06), vol);
+        if (got > 0) {
+            const double off = shoe_width_ / 2 + 0.3;
+            tr.deposit_at(p.x + right.x * off, p.z + right.z * off, got / 2);
+            tr.deposit_at(p.x - right.x * off, p.z - right.z * off, got / 2);
+        }
+    }
+    // Spinning: grousers dig and fling soil out behind the direction the belt runs.
+    if (slip_speed > 0.35 && g.s.dig > 0) {
+        const double vol = g.s.dig * area * (slip_speed - 0.35) * dt;
+        const double got = tr.cut(p.x, p.z, fwd.x, fwd.z, shoe_width_ / 2, seg_len_ / 2, ground - 0.1, vol);
+        if (got > 0) {
+            const double back = -three::sign(slip_dir) * (0.8 + random() * 0.6);
+            tr.deposit_at(p.x + fwd.x * back, p.z + fwd.z * back, got);
+        }
+    }
+}
+
+inline void Excavator::arm_forces(double dt) {
+    constexpr double g = 9.81;
+    Vec3 boom_mid = world_pos(rig.stick);
+    boom_mid.add(world_pos(rig.boom)).multiply_scalar(0.5);
+    const Vec3 bucket_at = world_pos(rig.bucket);
+    double bucket_mass = 1400 + three::jmin(load(), 1.4) * 1700;
+    const double ground = terrain_.height_at(bucket_at.x, bucket_at.z);
+    bucket_mass *= three::clamp((bucket_at.y - ground) / 0.6, 0, 1);
+    const Vec3 com = world_com();
+    auto lever = [&](const Vec3& p) { return js::hypot({p.x - com.x, p.z - com.z}); };
+    const double moment = spec.arm_mass * lever(boom_mid) + bucket_mass * lever(bucket_at);
+    const double limit = 0.7 * total_mass * tip_base_;
+    const double k = moment > limit ? limit / moment : 1;
+    const DirtBody b2[2] = {body, body};
+    const float imp[12] = {0, float(-spec.arm_mass * g * dt * k), 0, float(boom_mid.x), float(boom_mid.y), float(boom_mid.z),
+                           0, float(-bucket_mass * g * dt * k), 0, float(bucket_at.x), float(bucket_at.y), float(bucket_at.z)};
+    must(phys_.apply_impulses(b2, imp, true));
+}
+
+inline bool Excavator::arm_reaction(Vec3 force, const Vec3& at, double dt) {
+    bool stall = false;
+    const Vec3 com = world_com();
+    const Vec3 r{at.x - com.x, 0, at.z - com.z};
+    const double lever = three::jmax(r.length(), 1);
+    Vec3 tan{-r.z, 0, r.x};
+    tan.divide_scalar(lever);
+    const double ft = force.dot(tan), ft_max = spec.swing_torque / lever;
+    if (std::fabs(ft) > ft_max) {
+        force.add_scaled(tan, three::sign(ft) * ft_max - ft);
+        stall = true;
+    }
+    const double f = force.length();
+    if (f > spec.arm_force) {
+        force.multiply_scalar(spec.arm_force / f);
+        stall = true;
+    }
+    force.multiply_scalar(liftable() * dt);
+    const float imp[6] = {float(force.x), float(force.y), float(force.z), float(at.x), float(at.y), float(at.z)};
+    must(phys_.apply_impulses(std::span(&body, 1), imp, true));
+    return stall;
+}
+
+inline double Excavator::liftable() {
+    Vec3 up{0, 1, 0};
+    up.apply_quaternion(rotation());
+    const Terrain& T = terrain_;
+    constexpr double e = 2;
+    const double tx = pose_[0], tz = pose_[2];
+    Vec3 n{T.height_at(tx - e, tz) - T.height_at(tx + e, tz), 2 * e, T.height_at(tx, tz - e) - T.height_at(tx, tz + e)};
+    n.normalize();
+    const double tilt = js::acos(three::clamp(up.dot(n), -1, 1));
+    return three::clamp(1 - tilt / 0.35, 0, 1);
+}
+
+inline bool Excavator::machine_reaction(double dt) {
+    if (push_shapes_.empty()) {
+        PushShape bk{"bucket", {DIRT_QUERY_COLLIDER_SHAPE, {0, 0}, bucket_collider, {}, {}}, {}, {}};
+        PushShape bm{"boom", {DIRT_QUERY_CAPSULE, {1, 0.32f}, DIRT_NONE, {}, {}}, {}, {}};
+        PushShape sk{"stick", {DIRT_QUERY_CAPSULE, {1, 0.24f}, DIRT_NONE, {}, {}}, {}, {}};
+        push_shapes_ = {bk, bm, sk};
+        push_.emplace(phys_, pushed, spec.arm_force, std::vector<DirtBody>{body, bucket_body});
+    }
+    PushShape& bk = push_shapes_[0];
+    PushShape& bm = push_shapes_[1];
+    PushShape& sk = push_shapes_[2];
+    // The bucket's collider sits at its body's origin (no offset), so its pose is the bucket's.
+    Vec3 p, sc;
+    rig.rig.at(rig.bucket).world.decompose(p, bk.rot, sc);
+    bk.pos = world_pos(rig.bucket);
+    const Vec3 a = world_pos(rig.boom), b = world_pos(rig.stick), c = world_pos(rig.bucket);
+    auto seg = [](PushShape& ps, const Vec3& from, const Vec3& to, double r) {
+        Vec3 d = to;
+        d.sub(from);
+        const double len = d.length();
+        const double inset = three::jmin(r + 0.1, len * 0.3);
+        Vec3 f = from, t = to;
+        f.add_scaled(d, inset / len);
+        t.add_scaled(d, -inset / len);
+        capsule_pose(f, t, ps.pos, ps.rot);
+        ps.shape.half[0] = float(three::jmax(0.05, (len - 2 * inset) / 2));
+    };
+    seg(bm, a, b, 0.32);
+    seg(sk, b, c, 0.24);
+    const PushResult r = push_->step(push_shapes_, dt);
+    if (r.force.length_sq() < 1e-6) return false;
+    return arm_reaction(r.force, r.at, dt) || r.stall;
+}
+
+inline bool Excavator::dig(double dt, const std::array<double, 4>& saved) {
+    using namespace excavator_detail;
+    const Vec3 tip = tip_world();
+    Vec3 tip_l = tip;
+    tip_l.apply_matrix4(root.inverse());
+    Vec3 rp, rs;
+    Quat rq;
+    root.decompose(rp, rq, rs);
+    Vec3 tip_vel = tip_l;
+    tip_vel.sub(prev_tip_).divide_scalar(three::jmax(dt, 1e-4)).apply_quaternion(rq);
+    prev_tip_ = tip_l;
+    const double ground = terrain_.height_at(tip.x, tip.z);
+    const double rock_y = terrain_.rock_at(tip.x, tip.z);
+    cutting = false;
+    Vec3 bp, bs;
+    Quat bq;
+    rig.rig.at(rig.bucket).world.decompose(bp, bq, bs);
+    Vec3 opening = opening_local_;
+    opening.apply_quaternion(bq);
+    Vec3 teeth{0, 0, 1};
+    teeth.apply_quaternion(bq);
+    const double speed = tip_vel.length();
+    Vec3 dir;
+    if (speed > 1e-4) { dir = tip_vel; dir.divide_scalar(speed); }
+    const bool scooping = speed > 0.05 && (dir.dot(opening) > 0.15 || dir.dot(teeth) > 0.6);
+    const bool lifting_out = dir.y > 0.3;
+    const bool pressing_down = !scooping && !lifting_out && dir.y < -0.2 && speed > 0.02;
+    bucket_h.world = rig.rig.at(rig.bucket).world;
+    const auto probe = grains_.excavate(bucket_h, false);
+    const double push_rate = probe.pushed / three::jmax(dt, 1e-4);
+    double bearing = 0;
+    const double push_limit = PUSH_LIMIT * dig_scale_;
+    if (push_rate > 2 * push_limit) bearing = three::jmin(1, (push_rate - 2 * push_limit) / push_limit);
+    if (bearing >= 1 && !lifting_out) {
+        // Three times the limit: the arm can't shove that, it stalls and bears on the ground.
+        restore(saved, 0.2);
+        const Vec3 at = world_pos(rig.bucket);
+        const double f = total_mass * 9.81 * 0.45;
+        if (speed > 1e-3) arm_reaction(Vec3{-dir.x * f, -dir.y * f, -dir.z * f}, at, dt);
+    }
+    bucket_h.world = rig.rig.at(rig.bucket).world;
+    const auto dug = grains_.excavate(bucket_h, true);
+    moved += dug.native;
+    const double rate = (dug.cut + dug.pushed) / three::jmax(dt, 1e-4) + bearing * dig_scale_;
+    cut_resist_ = rate > 0.02 * dig_scale_ ? three::jmax(CUT_MIN_SPEED, 1 / (1 + rate / (CUT_EASE * dig_scale_))) : 1;
+    cutting = rate > 0.02 * dig_scale_;
+    const double solid_y = pressing_down ? three::jmax(rock_y, ground - 0.2) : rock_y;
+    const double pen = solid_y - tip.y;
+    bool stall = false;
+    if (pen > 0) {
+        const double f = three::jmin(pen * 2000000, spec.arm_force * (1 - bearing));
+        Vec3 n{0, 1, 0};
+        if (!pressing_down || rock_y > ground - 0.2) {
+            constexpr double e = 0.35;
+            const Terrain& T = terrain_;
+            n.set(T.rock_at(tip.x - e, tip.z) - T.rock_at(tip.x + e, tip.z), 2 * e, T.rock_at(tip.x, tip.z - e) - T.rock_at(tip.x, tip.z + e));
+            n.normalize();
+        }
+        arm_reaction(n.multiply_scalar(f), tip, dt);
+        cutting = true;
+        stall = pen > 0.08 && pen > prev_pen_ + 1e-4;
+    }
+    prev_pen_ = three::jmax(pen, 0);
+    return stall;
+}
+
+}  // namespace machines

@@ -136,6 +136,21 @@ public:
     bool is_ok() const { return shape.ok; }
     double volume() const { return shape.cavity_volume; }
     Vec3 opening_local() const { return {0, shape.chord_n.x, shape.chord_n.y}; }
+    /// hullPoints: the shell's outline at both side plates (bucket frame), for a convex hull collider;
+    /// empty when the shape has none.
+    std::vector<float> hull_points() const {
+        const BucketShape& S = shape;
+        if (!S.ok || S.hull.size() < 3) return {};
+        const double w = S.half_w + grain::PLATE;
+        std::vector<float> out;
+        for (double x : {S.cx - w, S.cx + w})
+            for (const Vec2& h : S.hull) {
+                out.push_back(float(x));
+                out.push_back(float(h.x));
+                out.push_back(float(h.y));
+            }
+        return out;
+    }
     void steel_frame();
 };
 

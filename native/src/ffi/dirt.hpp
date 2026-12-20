@@ -16,6 +16,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace dirt {
 
@@ -77,6 +78,13 @@ public:
     Result<std::array<float, 11>> read_mass_props(DirtBody body);
     /// Impulses applied in order: 6 floats each (impulse, world point).
     Result<> apply_impulses(std::span<const DirtBody> bodies, std::span<const float> data, bool wake);
+    /// body.setNextKinematicTranslation / setNextKinematicRotation: 7 floats each (translation, x, y, z, w).
+    Result<> set_next_kinematic(std::span<const DirtBody> bodies, std::span<const float> data);
+    /// body.worldCom(): 3 floats per body.
+    Result<> read_world_com(std::span<const DirtBody> bodies, std::span<float> out);
+    /// world.intersectionsWithShape with ToolPush's filter (dynamic bodies, not `own`), each hit with
+    /// its contact (collider.contactShape(shape, pos, rot, 0)) and its body's state; in visiting order.
+    Result<std::vector<DirtShapeHit>> shape_contacts(const DirtQueryShape& shape, uint32_t groups, std::span<const DirtBody> own);
     Result<PhysicsCounts> counts();
     DirtPhysics* raw() const { return p_.get(); }
 

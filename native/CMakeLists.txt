@@ -205,6 +205,17 @@ else()
   target_compile_options(dirt_driving_tests PRIVATE -ffp-contract=off)
 endif()
 add_test(NAME driving COMMAND dirt_driving_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
+# The excavator driven, digging and loading a truck in the native loop, against the browser's own (excavator_ref.f64).
+add_executable(dirt_excavator_tests tests/excavator_tests.cpp)
+target_link_libraries(dirt_excavator_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_excavator_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_excavator_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME excavator COMMAND dirt_excavator_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
 add_executable(dirt_sim_world_tests tests/sim_world_tests.cpp)
 target_link_libraries(dirt_sim_world_tests PRIVATE dirt_sim)
 add_test(NAME sim_world COMMAND dirt_sim_world_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)

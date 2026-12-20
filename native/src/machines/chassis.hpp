@@ -8,13 +8,15 @@
 //
 // Not here yet (as in the browser, they come from other systems): loads pressed into props and the
 // speed of a moving deck under a tyre (no props or transporter in the native world yet: the tyre rays
-// only meet the ground); being pushed by another machine (machineContact.ts); tyre traces (drawing).
+// only meet the ground); tyre traces (drawing). Being pushed by another machine's tool (machineContact.ts)
+// comes through `pushed`, the world's register that tool_push.hpp fills.
 //
 // Machine frame: +Z forward, +X to the left, Y up; origin at axle height between the tandem axles (on a
 // two-axle machine, on the rear axle).
 #pragma once
 
 #include "ffi/dirt.hpp"
+#include "machines/machine.hpp"
 #include "machines/wheeled_rigs.hpp"
 #include "sim/three_math.hpp"
 #include "sim/world.hpp"
@@ -28,27 +30,13 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace machines {
 
 using three::Quat;
 using three::Vec3;
-
-/// The driver's controls (ExcavatorInput): throttle W/S, steer A/D (+ right), boom I/K (a truck's tipping).
-struct Input {
-    double throttle = 0, steer = 0, swing = 0, boom = 0, stick = 0, bucket = 0, aux1 = 0, aux2 = 0;
-};
-
-/// Rapier collision groups (src/groups.ts): memberships << 16 | filter.
-namespace groups {
-constexpr uint32_t TERRAIN = 1, VEHICLE = 2, PARTICLE = 4, PROP = 8, TOOL = 16, DEBRIS = 32, DECK = 64;
-constexpr uint32_t g(uint32_t member, uint32_t filter) { return (member << 16) | filter; }
-constexpr uint32_t vehicle = g(VEHICLE, TERRAIN | PARTICLE | PROP | VEHICLE | DECK);
-constexpr uint32_t vehicle_no_ground = g(VEHICLE, PROP | VEHICLE | DECK);
-constexpr uint32_t tyre = g(VEHICLE, PROP | VEHICLE);
-constexpr uint32_t ground_query = g(VEHICLE, TERRAIN | PROP | DECK);
-}  // namespace groups
 
 namespace chassis_detail {
 constexpr double DEG = 3.141592653589793 / 180;
@@ -113,30 +101,19 @@ struct ChassisWheel {
     DirtCollider collider = DIRT_NONE;
 };
 
-class Chassis {
+class Chassis : public Machine {
 public:
-    virtual ~Chassis() = default;
-    Chassis(const Chassis&) = delete;
-    Chassis& operator=(const Chassis&) = delete;
-    /// One fixed step with the driver's controls (before the grains and the world step).
-    virtual void step(double dt, const Input& in) = 0;
-    /// After the physics: the root, the rig's pose, the wheels' spin and droop.
-    virtual void update_visual() = 0;
-    /// The machine's rig (drawn at `root`).
-    virtual Rig& model() = 0;
     using Terrain = sim::World::Terrain;
     /// Water depth over the ground (TruckChassis.waterAt): wet ground is slippery. Empty: none.
     std::function<double(double, double)> water_at;
 
-    DirtBody body = DIRT_NONE;
     double steer = 0, steer_vel = 0;
     double speed_limit = 1;
     std::vector<ChassisWheel> wheels;
     double wheelbase = 1;
-    Mat4 root;  // the machine's frame in the world (the browser's root group), from the body's pose
 
     /// The body's pose as Rapier has it (f32): translation, rotation (x, y, z, w).
-    std::array<double, 3> translation() const { return {pose_[0], pose_[1], pose_[2]}; }
+    std::array<double, 3> translation() const override { return {pose_[0], pose_[1], pose_[2]}; }
     Quat rotation() const { return Quat{pose_[3], pose_[4], pose_[5], pose_[6]}; }
     /// Horizontal speed (m/s).
     double speed() const { return js::hypot({vel_[0], vel_[2]}); }
@@ -187,7 +164,7 @@ protected:
     /// A convex hull collider on the body with a given mass (ColliderDesc.convexHull(pts).setMass(m)).
     DirtCollider add_hull(const std::vector<float>& pts, float mass, float friction, uint32_t grp) {
         DirtColliderDesc c{DIRT_SHAPE_CONVEX_HULL, {}, {0, 0, 0}, {0, 0, 0, 1}, 1, friction, 0, DIRT_MASS_GIVEN, mass, 1, grp,
-                           pts.data(), uint32_t(pts.size() / 3)};
+                           pts.data(), uint32_t(pts.size() / 3), 0};
         return must(phys_.add_collider(body, c));
     }
 
@@ -199,7 +176,7 @@ protected:
             DirtColliderDesc c{DIRT_SHAPE_CYLINDER, {float(w.width / 2), float(w.radius), 0},
                                {float(w.centre.x), float(w.centre.y), float(w.centre.z)},
                                {float(tq.x), float(tq.y), float(tq.z), float(tq.w)}, 0, 0.8f, 0, DIRT_MASS_FROM_DENSITY, 0, 1,
-                               groups::tyre, nullptr, 0};
+                               groups::tyre, nullptr, 0, 0};
             ChassisWheel cw;
             cw.collider = must(phys_.add_collider(body, c));
             const auto& k = w.front ? spec_.tyre.front : spec_.tyre.rear;
@@ -373,7 +350,7 @@ inline void Chassis::tyres(double dt, const Input& in) {
     axis.apply_quaternion(r0);
     const double vf = Vec3{vel_[0], vel_[1], vel_[2]}.dot(axis);
     const bool against = thr * vf < 0 && std::fabs(vf) > 0.3;
-    const bool pushed_now = false;  // machineContact.beingPushed: no machine pushes another here yet
+    const bool pushed_now = pushed ? pushed->being_pushed(body) : false;  // machineContact.beingPushed
     if (thr != 0 && !against) gear_ = sign(thr);
     const bool rolling_back = sign(vf) != gear_ && std::fabs(vf) > 0.05;
     const bool holding = thr == 0 && !pushed_now && (std::fabs(vf) < (vf < 0 ? 2 * HOLD_SPEED : HOLD_SPEED) || rolling_back);

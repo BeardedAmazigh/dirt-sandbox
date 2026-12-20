@@ -114,6 +114,27 @@ Result<> Physics::apply_impulses(std::span<const DirtBody> bodies, std::span<con
     if (data.size() != bodies.size() * 6) return std::unexpected(Error{DIRT_ERR_INVALID, "6 floats per impulse"});
     return ok(dirt_physics_apply_impulses(raw(), bodies.data(), data.data(), bodies.size(), wake ? 1 : 0));
 }
+Result<> Physics::set_next_kinematic(std::span<const DirtBody> bodies, std::span<const float> data) {
+    if (data.size() != bodies.size() * 7) return std::unexpected(Error{DIRT_ERR_INVALID, "7 floats per body"});
+    return ok(dirt_physics_set_next_kinematic(raw(), bodies.data(), data.data(), bodies.size()));
+}
+Result<> Physics::read_world_com(std::span<const DirtBody> bodies, std::span<float> out) {
+    if (out.size() < bodies.size() * 3) return std::unexpected(Error{DIRT_ERR_INVALID, "out holds 3 floats per body"});
+    return ok(dirt_physics_read_world_com(raw(), bodies.data(), bodies.size(), out.data()));
+}
+Result<std::vector<DirtShapeHit>> Physics::shape_contacts(const DirtQueryShape& shape, uint32_t groups, std::span<const DirtBody> own) {
+    std::vector<DirtShapeHit> hits(8);
+    for (;;) {
+        size_t n = 0;
+        if (auto r = ok(dirt_physics_shape_contacts(raw(), &shape, groups, own.data(), own.size(), hits.data(), hits.size(), &n)); !r)
+            return std::unexpected(r.error());
+        if (n <= hits.size()) {
+            hits.resize(n);
+            return hits;
+        }
+        hits.resize(n);  // more than fitted: ask again with room for all (nothing changed in between)
+    }
+}
 Result<PhysicsCounts> Physics::counts() {
     uint32_t c[3] = {};
     if (auto r = ok(dirt_physics_counts(raw(), c)); !r) return std::unexpected(r.error());

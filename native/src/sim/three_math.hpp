@@ -74,6 +74,12 @@ struct Vec3 {
     double length_sq() const { return x * x + y * y + z * z; }
     double length() const { return std::sqrt(x * x + y * y + z * z); }
     Vec3& normalize() { const double l = length(); return divide_scalar(l != 0 && !std::isnan(l) ? l : 1); }
+    Vec3& lerp(const Vec3& v, double t) {
+        x += (v.x - x) * t;
+        y += (v.y - y) * t;
+        z += (v.z - z) * t;
+        return *this;
+    }
     Vec3& lerp_vectors(const Vec3& a, const Vec3& b, double t) {
         x = a.x + (b.x - a.x) * t;
         y = a.y + (b.y - a.y) * t;

@@ -51,7 +51,8 @@ pub struct DirtBodyDesc {
 #[repr(C)]
 pub struct DirtColliderDesc {
     /// 0 ball (`half[0]` radius), 1 cuboid (half extents), 2 cylinder along y (`half[0]` half
-    /// height, `half[1]` radius), 3 convex hull of `points`.
+    /// height, `half[1]` radius), 3 convex hull of `points`, 4 capsule along y (`half[0]` half
+    /// height, `half[1]` radius), 5 round cuboid (half extents, `border`). 4 and 5 came in ABI 5.
     pub shape: u32,
     pub half: [f32; 3],
     pub position: [f32; 3],
@@ -68,6 +69,8 @@ pub struct DirtColliderDesc {
     /// Convex hull points, 3 floats each (copied), and how many points.
     pub points: *const f32,
     pub npoints: u32,
+    /// Round cuboid: the border radius. (ABI 5)
+    pub border: f32,
 }
 
 fn v3(a: [f32; 3]) -> Vector { Vector::new(a[0], a[1], a[2]) }
@@ -169,12 +172,15 @@ pub unsafe extern "C" fn dirt_physics_add_collider(w: *mut DirtPhysics, body: u6
         let parent = body_handle(body);
         if s.bodies.get(parent).is_none() { return Err(Fail(DirtStatus::ErrNotFound, format!("no body {body:#x}"))); }
         finite(&d.half, "half")?; finite(&d.position, "position")?;
-        let sizes = match d.shape { 0 => 1, 1 => 3, 2 => 2, 3 => 0, k => return Err(invalid(format!("no shape kind {k}"))) };
+        let sizes = match d.shape { 0 => 1, 1 => 3, 2 => 2, 3 => 0, 4 => 2, 5 => 3, k => return Err(invalid(format!("no shape kind {k}"))) };
         if d.half.iter().take(sizes).any(|h| *h <= 0.0) { return Err(invalid("shape sizes must be positive")); }
+        if d.shape == 5 && !(d.border >= 0.0 && d.border.is_finite()) { return Err(invalid("border must be finite and not negative")); }
         let shape = match d.shape {
             0 => SharedShape::ball(d.half[0]),
             1 => SharedShape::cuboid(d.half[0], d.half[1], d.half[2]),
             2 => SharedShape::cylinder(d.half[0], d.half[1]),
+            4 => capsule(d.half[0], d.half[1]),
+            5 => SharedShape::round_cuboid(d.half[0], d.half[1], d.half[2], d.border),
             _ => {
                 let p = slice(d.points, d.npoints as usize * 3, "points")?;
                 finite(p, "points")?;
@@ -447,6 +453,129 @@ pub unsafe extern "C" fn dirt_physics_cast_rays_filtered(
             toi[k] = hit.map_or(-1.0, |(_, t)| t);
             if let Some(c) = coll.as_deref_mut() { c[k] = hit.map_or(u64::MAX, |(h, _)| coll_u64(h)); }
         }
+        Ok(())
+    })
+}
+
+/// `RawShape.capsule(halfHeight, radius)`: a segment from -Y·halfHeight to +Y·halfHeight.
+fn capsule(half_height: f32, radius: f32) -> SharedShape {
+    let p2 = Vector::Y * half_height;
+    SharedShape::capsule(-p2, p2, radius)
+}
+
+/// Sets each body's next kinematic pose, as `body.setNextKinematicTranslation(t)` then
+/// `body.setNextKinematicRotation(q)`: 7 floats a body (translation, rotation x, y, z, w); the rotation
+/// is normalised, and a zero one ignored, as rapier.js does. (ABI 5)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_set_next_kinematic(w: *mut DirtPhysics, bodies: *const u64, data: *const f32, n: usize) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let d = slice(data, n * 7, "data")?;
+        finite(d, "data")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let b = s.bodies.get_mut(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            let a = &d[k * 7..k * 7 + 7];
+            b.set_next_kinematic_translation(Vector::new(a[0], a[1], a[2]));
+            let q = Rotation::from_xyzw(a[3], a[4], a[5], a[6]);
+            if q.length_squared() > 0.0 { b.set_next_kinematic_rotation(q.normalize()); }
+        }
+        Ok(())
+    })
+}
+
+/// Each body's centre of mass in the world, as `body.worldCom()`: 3 floats a body. (ABI 5)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_read_world_com(w: *mut DirtPhysics, bodies: *const u64, n: usize, out: *mut f32) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let o = slice_mut(out, n * 3, "out")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let b = s.bodies.get(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            let c = b.mass_properties().world_com;
+            o[k * 3..k * 3 + 3].copy_from_slice(&[c.x, c.y, c.z]);
+        }
+        Ok(())
+    })
+}
+
+/// A shape to test against the world, posed in it. (ABI 5)
+#[repr(C)]
+pub struct DirtQueryShape {
+    /// 0 ball (`half[0]` radius), 1 capsule along y (`half[0]` half height, `half[1]` radius), 2 the
+    /// shape of `collider` (`collider.shape` in rapier.js: the shape it was made from, built again).
+    pub kind: u32,
+    pub half: [f32; 2],
+    pub collider: u64,
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+}
+
+/// One collider the shape overlaps or touches: the contact as `collider.contactShape(shape, pos,
+/// rot, 0)` gives it (distance, negative when they overlap; point and normal on the collider), and
+/// the state of the body it hangs on (mass, velocities, world centre of mass). (ABI 5)
+#[repr(C)]
+pub struct DirtShapeHit {
+    pub collider: u64,
+    pub body: u64,
+    pub distance: f32,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub mass: f32,
+    pub linvel: [f32; 3],
+    pub angvel: [f32; 3],
+    pub com: [f32; 3],
+}
+
+/// The colliders a shape intersects, in the order `world.intersectionsWithShape(pos, rot, shape, cb,
+/// undefined, groups, undefined, undefined, filter)` visits them, where the filter keeps colliders on
+/// dynamic bodies other than the `own` ones (ToolPush's), each with its contact (see DirtShapeHit;
+/// colliders with no contact are left out). Up to `cap` go to `out`; `n_out` receives how many
+/// there were in all. (ABI 5)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_shape_contacts(
+    w: *mut DirtPhysics, q: *const DirtQueryShape, groups_packed: u32, own: *const u64, n_own: usize,
+    out: *mut DirtShapeHit, cap: usize, n_out: *mut usize,
+) -> DirtStatus {
+    with_world!(w, |s| {
+        if q.is_null() { return Err(null("shape")); }
+        if n_out.is_null() { return Err(null("n_out")); }
+        let q = &*q;
+        let own: Vec<RigidBodyHandle> = if n_own == 0 { Vec::new() } else { slice(own, n_own, "own")?.iter().map(|&h| body_handle(h)).collect() };
+        let hits = if cap == 0 { &mut [][..] } else { slice_mut(out, cap, "out")? };
+        finite(&q.half, "half")?; finite(&q.position, "position")?;
+        let shape = match q.kind {
+            0 => SharedShape::ball(q.half[0]),
+            1 => capsule(q.half[0], q.half[1]),
+            2 => {
+                let h = ColliderHandle::from_raw_parts(q.collider as u32, (q.collider >> 32) as u32);
+                let co = s.colliders.get(h).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no collider {:#x}", q.collider)))?;
+                co.shared_shape().clone()
+            }
+            k => return Err(invalid(format!("no query shape kind {k}"))),
+        };
+        let pose = Pose::from_parts(v3(q.position), quat(q.rotation)?);
+        let pred = |_: ColliderHandle, c: &Collider| match c.parent() {
+            Some(b) => !own.contains(&b) && s.bodies.get(b).is_some_and(|rb| rb.is_dynamic()),
+            None => false,
+        };
+        let filter = QueryFilter { flags: QueryFilterFlags::empty(), groups: Some(groups(groups_packed)), exclude_collider: None, exclude_rigid_body: None, predicate: Some(&pred) };
+        let qp = s.broad_phase.as_query_pipeline(s.narrow_phase.query_dispatcher(), &s.bodies, &s.colliders, filter);
+        let mut n = 0usize;
+        for (h, co) in qp.intersect_shape(pose, &*shape) {
+            let Ok(Some(c)) = rapier3d::parry::query::contact(co.position(), co.shape(), &pose, &*shape, 0.0) else { continue };
+            let Some(bh) = co.parent() else { continue };
+            let Some(b) = s.bodies.get(bh) else { continue };
+            if n < hits.len() {
+                let (v, a, m) = (b.linvel(), b.angvel(), b.mass_properties().world_com);
+                hits[n] = DirtShapeHit {
+                    collider: coll_u64(h), body: body_u64(bh), distance: c.dist,
+                    point: [c.point1.x, c.point1.y, c.point1.z], normal: [c.normal1.x, c.normal1.y, c.normal1.z],
+                    mass: b.mass(), linvel: [v.x, v.y, v.z], angvel: [a.x, a.y, a.z], com: [m.x, m.y, m.z],
+                };
+            }
+            n += 1;
+        }
+        *n_out = n;
         Ok(())
     })
 }

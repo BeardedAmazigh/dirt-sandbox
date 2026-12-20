@@ -56,7 +56,7 @@ public:
                 pts.push_back(float(v));
         body_collider_ = add_hull(pts, float(t.mass_body), 0.5f, groups::vehicle_no_ground);
         DirtColliderDesc pay{DIRT_SHAPE_CUBOID, {0.3f, 0.3f, 0.3f}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_GIVEN, 1, 1, 0,
-                             nullptr, 0};
+                             nullptr, 0, 0};
         payload_ = must(phys_.add_collider(body, pay));
         empty_mass = t.mass_frame + t.mass_front + t.mass_body;
         add_wheels(r.wheels);

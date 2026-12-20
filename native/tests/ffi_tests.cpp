@@ -82,7 +82,7 @@ void test_errors() {
     d.position[1] = NAN;
     CHECK(!w.add_body(d));
     auto b = MUST(w.add_body(kDynamic));
-    DirtColliderDesc c{DIRT_SHAPE_BALL, {-1, 0, 0}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, 0, 0, 0, 0, nullptr, 0};
+    DirtColliderDesc c{DIRT_SHAPE_BALL, {-1, 0, 0}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, 0, 0, 0, 0, nullptr, 0, 0};
     CHECK(!w.add_collider(b, c));  // negative radius
     c.half[0] = 0.5f;
     CHECK(!w.add_collider(0xdeadbeefull, c) && dirt::last_error(DIRT_ERR_NOT_FOUND).status == DIRT_ERR_NOT_FOUND);
@@ -106,7 +106,7 @@ void test_vehicle_calls() {
     // cylinders in their own groups, rays that skip the machine itself and pass a groups filter,
     // impulses at points, colliders moved on their body, a collider's mass changed.
     auto w = MUST(dirt::Physics::create({0, -9.81f, 0}, 1 / 60.f));
-    DirtColliderDesc ground{DIRT_SHAPE_CUBOID, {20, 0.5f, 20}, {0, -0.5f, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, 0, 0, 0, 0, nullptr, 0};
+    DirtColliderDesc ground{DIRT_SHAPE_CUBOID, {20, 0.5f, 20}, {0, -0.5f, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, 0, 0, 0, 0, nullptr, 0, 0};
     ground.has_groups = 1;
     ground.groups = (1u << 16) | 0xffff;  // terrain
     DirtBodyDesc fixed = kDynamic;
@@ -119,14 +119,14 @@ void test_vehicle_calls() {
     auto b = MUST(w.add_body(car));
     const float hull[] = {-1, 0, -2, 1, 0, -2, -1, 0, 2, 1, 0, 2, -1, 1, -2, 1, 1, -2, -1, 1, 2, 1, 1, 2};
     DirtColliderDesc h{DIRT_SHAPE_CONVEX_HULL, {}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.35f, 0, DIRT_MASS_GIVEN, 2300, 1,
-                       (2u << 16) | 0x4f, hull, 8};
+                       (2u << 16) | 0x4f, hull, 8, 0};
     MUST(w.add_collider(b, h));
     h.npoints = 2;  // two points make no hull
     CHECK(!w.add_collider(b, h));
     h.npoints = 8;
     h.mass_mode = 5;
     CHECK(!w.add_collider(b, h));
-    DirtColliderDesc tyre{DIRT_SHAPE_CYLINDER, {0.15f, 0.35f, 0}, {0.8f, 0, 1.5f}, {0, 0, 0.70710677f, 0.70710677f}, 0, 0.8f, 0, 0, 0, 0, 0, nullptr, 0};
+    DirtColliderDesc tyre{DIRT_SHAPE_CYLINDER, {0.15f, 0.35f, 0}, {0.8f, 0, 1.5f}, {0, 0, 0.70710677f, 0.70710677f}, 0, 0.8f, 0, 0, 0, 0, 0, nullptr, 0, 0};
     tyre.has_groups = 1;
     tyre.groups = (2u << 16) | (8 | 2);
     auto tc = MUST(w.add_collider(b, tyre));
@@ -165,6 +165,66 @@ void test_vehicle_calls() {
     CHECK(std::abs(mp[0] - 4600) < 0.01f && mp[2] > 0 && mp[2] < 0.5f, "mass {} com y {}", mp[0], mp[2]);
     CHECK(mp[4] > 0 && mp[5] > 0 && mp[6] > 0);
     CHECK(!w.read_mass_props(0xdeadbeefull));
+}
+
+void test_tool_calls() {
+    // ABI 5: what a digging machine needs (excavator.ts, machineContact.ts): capsule and round cuboid
+    // colliders, a kinematic bucket moved to its next pose, the centre of mass in the world, and shapes
+    // tested against the other machines with their contacts.
+    auto w = MUST(dirt::Physics::create({0, -9.81f, 0}, 1 / 60.f));
+    DirtBodyDesc dyn{DIRT_BODY_DYNAMIC, {0, 1, 0}, {0, 0, 0, 1}, {0.5f, 0, 0}, {0, 0.2f, 0}, 0, 0, 0, 0};
+    auto m = MUST(w.add_body(dyn));
+    DirtColliderDesc cap{DIRT_SHAPE_CAPSULE, {1, 0.3f, 0}, {0, 0, 0}, {0.70710677f, 0, 0, 0.70710677f}, 1, 0.05f, 0, DIRT_MASS_GIVEN, 4000, 1,
+                         (2u << 16) | 0x5f, nullptr, 0, 0};
+    const auto cc = MUST(w.add_collider(m, cap));
+    DirtColliderDesc rc{DIRT_SHAPE_ROUND_CUBOID, {0.8f, 0.18f, 1.2f}, {2, 0.25f, 0}, {0, 0, 0, 1}, 1, 0.3f, 0, DIRT_MASS_GIVEN, 4000, 1,
+                        (2u << 16) | 0x5f, nullptr, 0, 0.1f};
+    MUST(w.add_collider(m, rc));
+    rc.border = -1;
+    CHECK(!w.add_collider(m, rc));
+    float com[3];
+    MUST(w.step());  // mass properties are worked out in a step
+    MUST(w.read_world_com(std::span(&m, 1), com));
+    CHECK(std::abs(com[0] - 1) < 0.02f, "com x {}", com[0]);  // half way to the round cuboid, the two weigh the same
+    CHECK(!w.read_world_com(std::span(&m, 1), std::span(com, 2)));
+    // A kinematic body follows its next pose in a step.
+    DirtBodyDesc kin{DIRT_BODY_KINEMATIC_POSITION, {0, 5, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 0};
+    auto k = MUST(w.add_body(kin));
+    const float next[7] = {1, 5, 0, 0, 0, 0, 2};  // a rotation of length 2: normalised to the identity
+    MUST(w.set_next_kinematic(std::span(&k, 1), next));
+    MUST(w.step());
+    float pose[7];
+    MUST(w.read_poses(std::span(&k, 1), pose));
+    CHECK(pose[0] == 1 && pose[6] == 1, "{} {}", pose[0], pose[6]);
+    CHECK(!w.set_next_kinematic(std::span(&k, 1), std::span(next, 6)));
+    // A ball dipped 0.1 m into the capsule (along z, radius 0.3, centre 1 m up): one hit, overlapping,
+    // normal out of the capsule (up), the body's state with it. The body itself is left out as `own`,
+    // and a groups filter that misses vehicles finds nothing.
+    MUST(w.read_poses(std::span(&m, 1), pose));
+    DirtQueryShape ball{DIRT_QUERY_BALL, {0.2f, 0}, DIRT_NONE, {pose[0], pose[1] + 0.4f, pose[2]}, {0, 0, 0, 1}};
+    auto hits = MUST(w.shape_contacts(ball, (2u << 16) | 2, {}));
+    CHECK(hits.size() == 1, "{} hits", hits.size());
+    if (hits.size() == 1) {
+        const auto& h = hits[0];
+        CHECK(h.collider == cc && h.body == m && h.distance < -0.05f && h.distance > -0.15f, "distance {}", h.distance);
+        CHECK(h.normal[1] > 0.9f && std::abs(h.mass - 8000) < 0.1f && std::abs(h.linvel[0] - 0.5f) < 0.05f, "n {} mass {}", h.normal[1], h.mass);
+    }
+    CHECK(MUST(w.shape_contacts(ball, (2u << 16) | 2, std::span(&m, 1))).empty());
+    CHECK(MUST(w.shape_contacts(ball, (2u << 16) | 8, {})).empty());
+    // A capsule query, and a collider's own shape (a hull, read back as a convex mesh) on the kinematic body.
+    DirtQueryShape stick{DIRT_QUERY_CAPSULE, {0.5f, 0.1f}, DIRT_NONE, {pose[0], pose[1] + 0.35f, pose[2]}, {0, 0, 0, 1}};
+    CHECK(MUST(w.shape_contacts(stick, (2u << 16) | 2, {})).size() == 1);
+    const float hull[] = {-0.2f, -0.2f, -0.2f, 0.2f, -0.2f, -0.2f, -0.2f, 0.2f, -0.2f, 0.2f, 0.2f, -0.2f, -0.2f, -0.2f, 0.2f, 0.2f, -0.2f, 0.2f, -0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f};
+    DirtColliderDesc hk{DIRT_SHAPE_CONVEX_HULL, {}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, 0, 0, 1, (16u << 16) | 0x2c, hull, 8, 0};
+    const auto kc = MUST(w.add_collider(k, hk));
+    DirtQueryShape own{DIRT_QUERY_COLLIDER_SHAPE, {0, 0}, kc, {pose[0], pose[1] + 0.45f, pose[2]}, {0, 0, 0, 1}};
+    hits = MUST(w.shape_contacts(own, (2u << 16) | 2, {}));
+    CHECK(hits.size() == 1 && hits[0].distance < 0, "{} hits", hits.size());
+    own.collider = 0xdeadbeefull;
+    CHECK(!w.shape_contacts(own, (2u << 16) | 2, {}));
+    own.rotation[3] = 3;  // not a unit quaternion
+    own.collider = kc;
+    CHECK(!w.shape_contacts(own, (2u << 16) | 2, {}));
 }
 
 void test_panic() {
@@ -222,7 +282,7 @@ RapierScene build_rapier(Reader& r) {
         DirtBodyDesc d = kDynamic;
         std::copy_n(pos, 3, d.position); std::copy_n(q, 4, d.rotation); std::copy_n(vel, 3, d.linvel);
         auto b = MUST(w.add_body(d));
-        DirtColliderDesc c{box ? uint32_t(DIRT_SHAPE_CUBOID) : uint32_t(DIRT_SHAPE_BALL), {half[0], half[1], half[2]}, {0, 0, 0}, {0, 0, 0, 1}, density, friction, restitution, 0, 0, 0, 0, nullptr, 0};
+        DirtColliderDesc c{box ? uint32_t(DIRT_SHAPE_CUBOID) : uint32_t(DIRT_SHAPE_BALL), {half[0], half[1], half[2]}, {0, 0, 0}, {0, 0, 0, 1}, density, friction, restitution, 0, 0, 0, 0, nullptr, 0, 0};
         MUST(w.add_collider(b, c));
         bodies.push_back(b);
     }
@@ -431,7 +491,7 @@ int main(int argc, char** argv) {
     data_dir = argc > 1 ? argv[1] : "tests/data";
     std::printf("dirt_ffi tests: %s\n", std::string(dirt::versions()).c_str());
     const std::pair<const char*, void (*)()> tests[] = {
-        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"vehicle calls", test_vehicle_calls}, {"views", test_views},
+        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"vehicle calls", test_vehicle_calls}, {"tool calls", test_tool_calls}, {"views", test_views},
         {"rapier matches browser", test_rapier_matches_browser}, {"grain solver matches browser", test_slab_matches_browser},
         {"coordinator", test_coordinator}, {"threads", test_threads},
     };

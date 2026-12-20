@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define DIRT_FFI_ABI_VERSION 4u
+#define DIRT_FFI_ABI_VERSION 5u
 
 typedef enum DirtStatus {
     DIRT_OK = 0,
@@ -63,13 +63,15 @@ typedef struct DirtBodyDesc {
     uint8_t can_sleep;
 } DirtBodyDesc;
 
-typedef enum DirtShapeKind { DIRT_SHAPE_BALL = 0, DIRT_SHAPE_CUBOID = 1, DIRT_SHAPE_CYLINDER = 2, DIRT_SHAPE_CONVEX_HULL = 3 } DirtShapeKind;
+typedef enum DirtShapeKind { DIRT_SHAPE_BALL = 0, DIRT_SHAPE_CUBOID = 1, DIRT_SHAPE_CYLINDER = 2, DIRT_SHAPE_CONVEX_HULL = 3,
+                             DIRT_SHAPE_CAPSULE = 4, DIRT_SHAPE_ROUND_CUBOID = 5 } DirtShapeKind;
 typedef enum DirtMassMode { DIRT_MASS_FROM_DENSITY = 0, DIRT_MASS_GIVEN = 1 } DirtMassMode;
 /* As RAPIER.ColliderDesc. The fields after restitution came in ABI 4: left zero, the collider gets
    its mass from its density and meets every group, as in ABI 3. */
 typedef struct DirtColliderDesc {
     uint32_t shape;    /* DirtShapeKind */
-    float half[3];     /* ball: half[0] radius; cuboid: half extents; cylinder (along y): half[0] half height, half[1] radius */
+    float half[3];     /* ball: half[0] radius; cuboid, round cuboid: half extents; cylinder, capsule (along y):
+                          half[0] half height, half[1] radius */
     float position[3]; /* relative to the body */
     float rotation[4];
     float density;
@@ -81,6 +83,7 @@ typedef struct DirtColliderDesc {
     uint32_t groups;
     const float *points;   /* convex hull: npoints points, 3 floats each (copied) */
     uint32_t npoints;
+    float border;          /* round cuboid: border radius (ABI 5) */
 } DirtColliderDesc;
 
 /* A world with gravity[3] (m/s^2) and a fixed step dt (s), as `new RAPIER.World(g); world.timestep = dt`. */
@@ -134,6 +137,35 @@ DirtStatus dirt_physics_read_mass_props(DirtPhysics *w, DirtBody body, float *ou
    data[6k..6k+3] at the world point data[6k+3..6k+6]. (ABI 4) */
 DirtStatus dirt_physics_apply_impulses(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n, uint8_t wake);
 /* out[3]: bodies, colliders, dynamic bodies awake. */
+/* ABI 5. Next kinematic poses, as body.setNextKinematicTranslation(t); body.setNextKinematicRotation(q):
+   7 floats a body (translation, rotation x, y, z, w; normalised, a zero rotation ignored). */
+DirtStatus dirt_physics_set_next_kinematic(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n);
+/* body.worldCom() of each body: 3 floats a body. */
+DirtStatus dirt_physics_read_world_com(DirtPhysics *w, const DirtBody *bodies, size_t n, float *out);
+typedef enum DirtQueryKind { DIRT_QUERY_BALL = 0, DIRT_QUERY_CAPSULE = 1, DIRT_QUERY_COLLIDER_SHAPE = 2 } DirtQueryKind;
+typedef struct DirtQueryShape {
+    uint32_t kind;        /* DirtQueryKind */
+    float half[2];        /* ball: half[0] radius; capsule (along y): half[0] half height, half[1] radius */
+    DirtCollider collider;/* DIRT_QUERY_COLLIDER_SHAPE: collider.shape (the shape it was made from) */
+    float position[3];
+    float rotation[4];    /* x, y, z, w */
+} DirtQueryShape;
+typedef struct DirtShapeHit {
+    DirtCollider collider;
+    DirtBody body;
+    float distance;       /* collider.contactShape(shape, pos, rot, 0): negative when they overlap */
+    float point[3];       /* on the collider */
+    float normal[3];      /* out of the collider */
+    float mass;           /* the body's mass, velocities and world centre of mass */
+    float linvel[3];
+    float angvel[3];
+    float com[3];
+} DirtShapeHit;
+/* The colliders the shape intersects, in world.intersectionsWithShape's order, keeping those in `groups`
+   (packed) on dynamic bodies other than own[0..n_own], each with its contact. Up to cap hits go to out;
+   *n_out receives how many there were. */
+DirtStatus dirt_physics_shape_contacts(DirtPhysics *w, const DirtQueryShape *shape, uint32_t groups, const DirtBody *own,
+                                       size_t n_own, DirtShapeHit *out, size_t cap, size_t *n_out);
 DirtStatus dirt_physics_counts(DirtPhysics *w, uint32_t *out);
 
 /* ---------------------------------------------------------------- dirt_core: the grain slab solver */
