@@ -9,6 +9,7 @@
 #include "machines/loader_rig.hpp"
 #include "machines/recovery_rig.hpp"
 #include "machines/transporter_rig.hpp"
+#include "machines/walker_rig.hpp"
 #include "machines/wheeled_rigs.hpp"
 
 #include <cstdio>
@@ -94,6 +95,7 @@ int main(int argc, char** argv) {
         {"transporter", [&]() -> std::optional<Rig> { auto t = load_transporter_rig(models + "/transporter.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"transporter trailer", [&]() -> std::optional<Rig> { auto t = load_transporter_rig(models + "/transporter.glb", &err); return t ? std::optional(t->trailer) : std::nullopt; }},
         {"excavator", [&]() -> std::optional<Rig> { auto t = load_excavator_rig(models + "/excavator.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
+        {"walker", [&]() -> std::optional<Rig> { auto t = load_walker_rig(models + "/walker.glb", &err); return t ? std::optional(t->arm.rig) : std::nullopt; }},
     };
     const uint32_t n_rigs = r.get<uint32_t>();
     int fails = 0;
