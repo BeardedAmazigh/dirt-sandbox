@@ -1,6 +1,7 @@
 // The machine rigs against the browser's (tests/reference/make_machines_reference.ts): for each machine, every
 // mesh in traversal order: material, shadow flags, world matrix at the rest pose, and its triangles
 // (vertex count and hashes of positions, colours and normals).
+#include "machines/loader_rig.hpp"
 #include "machines/wheeled_rigs.hpp"
 
 #include <cstdio>
@@ -71,6 +72,7 @@ int main(int argc, char** argv) {
         {"truck HT-30", [&]() -> std::optional<Rig> { auto t = load_truck_rig(models + "/truck2.glb", truck_ht30(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"car SC-4", [&]() -> std::optional<Rig> { auto t = load_car_rig(models + "/car.glb", car_sc4(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"car CW", [&]() -> std::optional<Rig> { auto t = load_car_rig(models + "/wagon.glb", car_cw(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
+        {"loader", [&]() -> std::optional<Rig> { auto t = load_loader_rig(models + "/loader.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
     };
     const uint32_t n_rigs = r.get<uint32_t>();
     int fails = 0;

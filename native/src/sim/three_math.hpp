@@ -68,6 +68,7 @@ struct Vec3 {
         return std::sqrt(dx * dx + dy * dy + dz * dz);
     }
     Vec3& multiply_scalar(double s) { x *= s; y *= s; z *= s; return *this; }
+    Vec3& add_scaled(const Vec3& v, double s) { x += v.x * s; y += v.y * s; z += v.z * s; return *this; }
     Vec3& divide_scalar(double s) { return multiply_scalar(1 / s); }
     double length() const { return std::sqrt(x * x + y * y + z * z); }
     Vec3& normalize() { const double l = length(); return divide_scalar(l != 0 && !std::isnan(l) ? l : 1); }
@@ -181,6 +182,8 @@ struct Mat4 {
         return set(c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
     }
     inline Mat4& make_rotation_from_quaternion(const Quat& q);
+    Mat4& multiply(const Mat4& m) { const Mat4 a = *this; return multiply_matrices(a, m); }
+    Mat4& premultiply(const Mat4& m) { const Mat4 b = *this; return multiply_matrices(m, b); }
     Mat4& compose(const Vec3& p, const Quat& q, const Vec3& s) {
         const double x = q.x, y = q.y, z = q.z, w = q.w;
         const double x2 = x + x, y2 = y + y, z2 = z + z;
