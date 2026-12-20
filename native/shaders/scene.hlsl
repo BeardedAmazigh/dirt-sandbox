@@ -26,12 +26,12 @@ cbuffer Frame : register(b0) {
     float3 hemi_sky;       float sun_intensity;
     float3 hemi_ground;    uint verts;
     float3 sun_colour;     float grain_r;
-    uint chunks;           uint n_grains;       float2 pad;
+    uint chunks;           uint n_grains;       float contour_on;   float contour_step;
 };
 cbuffer Draw : register(b1) {
     uint first;  // this draw's first entry in the chunk list
-    uint step;   // vertex step of its level of detail (1, 2, 4, 8)
-    uint cells;  // cells a side of its chunks (64 / step)
+    uint lod_step;   // vertex step of its level of detail (1, 2, 4, 8)
+    uint lod_cells;  // cells a side of its chunks (64 / lod_step)
     uint kind;
 };
 StructuredBuffer<float> rock : register(t0);
@@ -136,7 +136,7 @@ Targets sky_ps(SkyOut i) {
 // ---------------------------------------------------------------- ground
 // The chunk vertex `id` of this draw's level of detail: grid vertex (k, j), or a skirt hanging below one.
 void chunk_vertex(uint id, uint instance, out uint ix, out uint iz, out bool skirt) {
-    uint row = cells + 1, gv = row * row;
+    uint row = lod_cells + 1, gv = row * row;
     uint k, j;
     skirt = id >= gv;
     if (!skirt) {
@@ -146,13 +146,13 @@ void chunk_vertex(uint id, uint instance, out uint ix, out uint iz, out bool ski
         uint s = id - gv, side = s / row, t = s % row;
         // skirtGrid
         if (side == 0) { k = t; j = 0; }
-        else if (side == 1) { k = cells; j = t; }
-        else if (side == 2) { k = t; j = cells; }
+        else if (side == 1) { k = lod_cells; j = t; }
+        else if (side == 2) { k = t; j = lod_cells; }
         else { k = 0; j = t; }
     }
     uint c = chunk_list[first + instance];
-    ix = (c % chunks) * 64 + k * step;
-    iz = (c / chunks) * 64 + j * step;
+    ix = (c % chunks) * 64 + k * lod_step;
+    iz = (c / chunks) * 64 + j * lod_step;
 }
 
 struct GroundOut {
@@ -171,11 +171,11 @@ GroundOut ground_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     uint n = verts - 1;
     float h = height(ix, iz);
     // fillChunk's normal: central differences over the level of detail's step.
-    float hl = height(ix >= step ? ix - step : 0, iz), hr = height(min(n, ix + step), iz);
-    float hd = height(ix, iz >= step ? iz - step : 0), hu = height(ix, min(n, iz + step));
+    float hl = height(ix >= lod_step ? ix - lod_step : 0, iz), hr = height(min(n, ix + lod_step), iz);
+    float hd = height(ix, iz >= lod_step ? iz - lod_step : 0), hu = height(ix, min(n, iz + lod_step));
     GroundOut o;
-    o.normal = normalize(float3(hl - hr, 2 * step * cell, hd - hu));
-    o.world = float3(ix * cell - half_extent, h - (skirt ? 0.6 + step * 0.9 : 0), iz * cell - half_extent);
+    o.normal = normalize(float3(hl - hr, 2 * lod_step * cell, hd - hu));
+    o.world = float3(ix * cell - half_extent, h - (skirt ? 0.6 + lod_step * 0.9 : 0), iz * cell - half_extent);
     o.pos = mul(float4(o.world, 1), view_proj);
     uint2 p = colours[iz * verts + ix];
     o.colour = float3(f16tof32(p.x), f16tof32(p.x >> 16), f16tof32(p.y));
@@ -183,10 +183,143 @@ GroundOut ground_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     return o;
 }
 
+// The browser's ground material (terrain.ts groundMaterial): a MeshStandardMaterial (roughness 0.95) on
+// the vertex colours, with procedural detail drawn per pixel in world space. Ported line for line.
+static const float3 ROCK = float3(0.40198, 0.36131, 0.29614);
+static const float3 ROCK_DARK = float3(0.19807, 0.17465, 0.14413);
+static const float3 ROCK_WARM = float3(0.39157, 0.28744, 0.19462);
+static const float3 ROCK_HIGH = float3(0.59720, 0.57112, 0.50888);
+static const float3 DIRT_A = float3(0.31399, 0.09084, 0.03190);
+static const float3 GRASS_A = float3(0.07819, 0.19462, 0.02956);
+
+// Coverage of a line every `stepm` metres of height, about `px` pixels wide, anti-aliased (contourLine).
+float contour_line(float h, float stepm, float px) {
+    float f = h / stepm, w = fwidth(f);
+    float d = abs(frac(f + 0.5) - 0.5) / max(w, 1e-5);
+    return (1.0 - smoothstep(px * 0.5, px * 0.5 + 1.0, d)) * (1.0 - smoothstep(0.15, 0.4, w));
+}
+// Worley cells: x = distance to the nearest centre, y = to the second, z = the cell's id; o = to the nearest centre.
+float3 cells(float2 p, out float2 o) {
+    float2 i = floor(p), f = frac(p);
+    float d1 = 9.0, d2 = 9.0, id = 0.0;
+    o = float2(0, 0);
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+            float2 g = float2(x, y);
+            float2 r = g + 0.15 + float2(h21(i + g), h21(i + g + 17.3)) * 0.7 - f;
+            float d = dot(r, r);
+            if (d < d1) { d2 = d1; d1 = d; id = h21(i + g + 5.1); o = r; }
+            else if (d < d2) d2 = d;
+        }
+    return float3(sqrt(d1), sqrt(d2), id);
+}
+// The water's wet value (0..1) at a point, bilinear over the fine cells (the browser's uWet texture).
+float wet_at(float2 xz) {
+    uint n = verts - 1;
+    float2 g = (xz + half_extent) / cell - 0.5;
+    if (any(g < 0) || any(g >= float(n - 1))) return 0;
+    int2 c = int2(floor(g));
+    float2 f = g - c;
+    float a = water[c.y * n + c.x].x, b = water[c.y * n + c.x + 1].x;
+    float d = water[(c.y + 1) * n + c.x].x, e = water[(c.y + 1) * n + c.x + 1].x;
+    return lerp(lerp(a, b, f.x), lerp(d, e, f.x), f.y);
+}
+// three.js MeshStandardMaterial, direct light: Lambert plus GGX (Smith-correlated visibility, Schlick
+// Fresnel from 0.04); the hemisphere adds diffuse only (no environment map, so no indirect specular).
+float3 lit_standard(float3 albedo, float3 n, float roughness, float3 world) {
+    float3 v = normalize(eye - world);
+    float3 l = sun_dir, h = normalize(l + v);
+    float nl = saturate(dot(n, l)), nv = saturate(abs(dot(n, v)) + 1e-5), nh = saturate(dot(n, h)), vh = saturate(dot(v, h));
+    float a = max(roughness, 0.0525);
+    a *= a;
+    float a2 = a * a;
+    float dd = nh * nh * (a2 - 1) + 1;
+    float D = a2 / (PI * dd * dd);
+    float gv = nl * sqrt(a2 + (1 - a2) * nv * nv), gl = nv * sqrt(a2 + (1 - a2) * nl * nl);
+    float Vis = 0.5 / max(gv + gl, 1e-6);
+    float fres = exp2((-5.55473 * vh - 6.98316) * vh);
+    float3 F = 0.04 * (1 - fres) + fres;
+    float3 hemi = lerp(hemi_ground, hemi_sky, 0.5 * n.y + 0.5) * hemi_intensity;
+    float3 sun = sun_colour * sun_intensity * nl;
+    return albedo / PI * (hemi + sun) + F * (Vis * D) * sun;
+}
+
 [RootSignature(RS)]
 Targets ground_ps(GroundOut i) {
+    float3 colour = i.colour;
+    float vRocky = i.rocky_loose_bare.x, vLoose = i.rocky_loose_bare.y, vBare = i.rocky_loose_bare.z;
+    float3 wp = i.world;
+    float dn = vn(wp.xz * 2.7) * 0.6 + vn(wp.xz * 9.0) * 0.4;
+    float3 n = normalize(i.normal);
+    float steep = 1.0 - smoothstep(0.35, 0.8, n.y);
+    float2 face = float2(dot(wp.xz, normalize(float2(-n.z, n.x) + 1e-4)), wp.y);
+    // Earth: crumbly clods where the turf is gone, with a torn, dark-rimmed edge against the turf.
+    float rawDirt = vBare;
+    float brk = (vn(wp.xz * 1.7) - 0.5) * 0.5 + (vn(wp.xz * 6.5) - 0.5) * 0.25;
+    float gDirt = smoothstep(0.47, 0.53, rawDirt + brk * min(1.0, rawDirt * 4.0) * min(1.0, (1.0 - rawDirt) * 4.0)) * (1.0 - smoothstep(0.5, 0.9, vRocky));
+    float3 gBump = 0;
+    colour = lerp(colour, GRASS_A * (0.85 + dn * 0.3), rawDirt * (1.0 - gDirt) * 0.85);
+    colour = lerp(colour, DIRT_A * (0.85 + dn * 0.3), (1.0 - rawDirt) * gDirt);
+    if (gDirt > 0.0) {
+        float wall = step(0.55, steep);
+        float2 q = lerp(wp.xz, face, wall);
+        q += float2(vn(q * 0.9 + 4.0), vn(q * 0.9 - 7.0)) * 0.7;
+        float2 tW = normalize(float2(-n.z, n.x) + 1e-4);
+        float lo = vLoose;
+        float2 o1, o2;
+        float3 c1 = cells(q * lerp(3.0, 2.4, lo), o1);
+        float3 c2 = cells(q * 7.5 + 3.7, o2);
+        float gap1 = (1.0 - smoothstep(0.0, lerp(0.07, 0.12, lo), c1.y - c1.x)) * (0.4 + 0.6 * vn(q * 3.1));
+        float gap2 = (1.0 - smoothstep(0.0, 0.08, c2.y - c2.x)) * vn(q * 5.3 + 2.0);
+        float t1 = c1.z;
+        float3 tone = t1 < 0.25 ? float3(0.66, 0.62, 0.6) : t1 > 0.78 ? float3(1.22, 1.12, 1.0) : float3(1, 1, 1);
+        tone = lerp(float3(1, 1, 1), tone, lerp(0.6, 1.0, lo));
+        float crumb = c2.z < 0.22 ? 0.78 : c2.z > 0.85 ? 1.15 : 1.0;
+        float blot = smoothstep(0.55, 0.66, vn(q * 1.3 + 11.0) * 0.7 + vn(q * 4.0) * 0.3);
+        float3 ec = colour * tone * crumb;
+        ec = lerp(ec, ec * float3(0.5, 0.45, 0.42), blot * 0.75);
+        ec *= 1.0 - gap1 * lerp(0.3, 0.42, lo) - gap2 * 0.18;
+        float e = rawDirt + brk;
+        float rim = smoothstep(0.52, 0.58, e) * (1.0 - smoothstep(0.6, 0.72, e)) * (1.0 - wall);
+        ec = lerp(ec, float3(0.07, 0.045, 0.03), rim * 0.5);
+        colour = lerp(colour, ec, gDirt);
+        float2 b2 = -(o1 * lerp(0.4, 0.7, lo) + o2 * 0.3) * gDirt;
+        gBump = wall > 0.5 ? float3(tW.x * b2.x, b2.y, tW.y * b2.x) : float3(b2.x, 0.0, b2.y);
+    } else {
+        colour *= 0.9 + dn * 0.2;  // turf: soft mottling
+    }
+    // Rock, in world space: beds, joints, gullies, cracks, warm and dark patches, lichen; a broken edge.
+    float edgeN = (vn(float2(face.x * 0.18, face.y * 0.25) + wp.xz * 0.05) - 0.5) * 0.7 + (vn(wp.xz * 1.3 + face.y) - 0.5) * 0.25;
+    float rk = smoothstep(0.42, 0.58, vRocky + edgeN * (0.6 + steep * 0.4));
+    float beds = vn(float2(face.x * 0.05, face.y * 0.55)) * 0.6 + vn(float2(face.x * 0.2, face.y * 1.6)) * 0.4;
+    float joints = smoothstep(0.78, 0.92, vn(float2(face.x * 0.45, face.y * 0.08)));
+    float gully = vn(float2(face.x * 0.09, face.y * 0.025));
+    float cracks = smoothstep(0.83, 0.95, vn(float2(face.x * 1.3, face.y * 0.35)));
+    float3 rc = lerp(ROCK, ROCK_WARM, smoothstep(0.5, 0.8, vn(face * float2(0.025, 0.05))) * 0.8);
+    rc = lerp(rc, ROCK_DARK, smoothstep(0.55, 0.85, vn(face * float2(0.06, 0.03) + 31.0)) * 0.6);
+    rc = lerp(rc, ROCK_HIGH, smoothstep(30.0, 60.0, wp.y) * 0.6);
+    float rtone = 0.74 + beds * 0.34 - joints * 0.24 - cracks * 0.2 + (gully - 0.5) * 0.28;
+    rc *= lerp(0.96 + beds * 0.08, rtone, steep);
+    float lichen = smoothstep(0.62, 0.88, vn(wp.xz * 0.7 + face.y * 0.3)) * (0.35 + 0.65 * (1.0 - steep));
+    rc = lerp(rc, float3(0.16, 0.19, 0.1), lichen * 0.4);
+    colour = lerp(colour, rc * (0.93 + dn * 0.1), rk);
+    // Ground the free water ran over: darker and glossier, drying from the edges in.
+    float gWet = smoothstep(0.05, 0.6, wet_at(wp.xz) + (dn - 0.5) * 0.25);
+    colour *= 1.0 - gWet * 0.38;
+    if (contour_on > 0.5) {
+        // Topographic contours: thin lines every step, an index line every five, ink-brown (pale on bare earth).
+        float minor = contour_line(wp.y, contour_step, 1.1);
+        float major = contour_line(wp.y, contour_step * 5.0, 2.2);
+        float fade = 1.0 - smoothstep(220.0, 380.0, length(wp - eye));
+        float ink = max(minor * 0.55, major * 0.85) * fade;
+        float bareK = saturate(max(gDirt, vBare)) * (1.0 - vRocky);
+        float3 inkC = lerp(float3(0.16, 0.1, 0.06), float3(0.86, 0.75, 0.56), bareK);
+        colour = lerp(colour, inkC, ink * (1.0 - bareK * 0.4));
+    }
+    float roughness = lerp(0.95, 0.42, gWet * 0.8);
+    if (gDirt > 0.0) n = normalize(n + gBump);
     Targets o;
-    o.colour = float4(fogged(lit(i.colour, normalize(i.normal)), i.world), 1);
+    o.colour = float4(fogged(lit_standard(colour, n, roughness, wp), wp), 1);
     o.what = 1;
     return o;
 }

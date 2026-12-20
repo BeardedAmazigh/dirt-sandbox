@@ -79,6 +79,7 @@ private:
     std::unique_ptr<Renderer> renderer_;  // the 3D view (Phase 6)
     render::OrbitCamera cam_;
     double view_time_ = 0;
+    bool contours_ = true;  // the browser's topographic lines (C)
     gpu::Resource view_grains_buf_;  // upload: the grains' positions, a region per frame in flight
     float* view_grains_map_ = nullptr;
     uint32_t view_count_ = 0;        // grains drawn this frame

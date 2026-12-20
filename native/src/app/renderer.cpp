@@ -34,7 +34,7 @@ struct FrameConstants {
     F3 hemi_ground;    uint32_t verts;
     F3 sun_colour;     float grain_r;
     uint32_t chunks, n_grains;
-    float pad[2];
+    float contour_on, contour_step;
 };
 static_assert(sizeof(FrameConstants) == 256 && sizeof(FrameConstants) <= kConstBytes);
 F3 f3(const render::Vec3& v) { return {float(v.x), float(v.y), float(v.z)}; }
@@ -305,6 +305,8 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         k.grain_r = v.grain_r;
         k.chunks = uint32_t(kChunks);
         k.n_grains = v.n_grains;
+        k.contour_on = v.contours ? 1.f : 0.f;
+        k.contour_step = 1.f;  // the browser's default spacing (1 m)
         std::memcpy(region, &k, sizeof k);
     }
     std::array<uint32_t, 4> first{};

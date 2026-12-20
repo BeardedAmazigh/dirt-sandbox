@@ -296,6 +296,7 @@ int App::run() {
                     else if (e.key.key == SDLK_F1) show_overlay_ = !show_overlay_;
                     else if (e.key.key == SDLK_R && world_) (void)world_->reset();
                     else if (e.key.key == SDLK_V) opt_.vsync = !opt_.vsync;
+                    else if (e.key.key == SDLK_C) contours_ = !contours_;
                     break;
                 default: break;
             }
@@ -473,6 +474,7 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     v.grains = view_count_ ? view_grains_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * kMaxViewGrains * 16 : 0;
     v.n_grains = view_count_;
     v.grain_r = float(sim::grain::R);
+    v.contours = contours_;
     return renderer_->record(cl, slot, *timer_, *wgpu_, surface, v, scene_, scene_uav_.gpu);
 }
 
@@ -554,7 +556,7 @@ void App::world_overlay() {
     }
     ImGui::Separator();
     ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured (machines come later in Phase 6)");
-    ImGui::TextDisabled("Mouse drag orbit  wheel zoom  F1 overlay  V vsync  Esc quit");
+    ImGui::TextDisabled("Mouse drag orbit  wheel zoom  C contours  F1 overlay  V vsync  Esc quit");
     ImGui::End();
 }
 

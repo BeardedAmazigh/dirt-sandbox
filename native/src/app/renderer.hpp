@@ -42,6 +42,7 @@ public:
         D3D12_GPU_VIRTUAL_ADDRESS grains = 0; // float4 per grain
         uint32_t n_grains = 0;
         float grain_r = 0.05f;
+        bool contours = true;                 // the browser's topographic lines (on by default, C toggles)
     };
     /// Records the frame: the colours of `changed` (a vertex rectangle, inclusive) rebuilt and uploaded, the
     /// scene drawn, and the composite written to `out` (left in UNORDERED_ACCESS).
