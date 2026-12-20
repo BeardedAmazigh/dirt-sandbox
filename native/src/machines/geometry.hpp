@@ -5,6 +5,7 @@
 
 #include "render/model_pack.hpp"
 #include "sim/three_math.hpp"
+#include "terrain/js_math.hpp"
 #include "terrain/js_pow.hpp"
 
 #include <algorithm>
@@ -172,6 +173,87 @@ inline Geo cylinder_geometry(double radius_top, double radius_bottom, double hei
             g.position.push_back(float(v[i * 3 + k]));
             g.normal.push_back(float(n[i * 3 + k]));
         }
+    return g;
+}
+
+/// BufferGeometryUtils.toCreasedNormals (three r187) on an unshared geometry: each corner's normal is the mean
+/// of the face normals around its (quantised) position within `crease` of its own face's.
+inline Geo& creased_normals(Geo& g, double crease) {
+    const std::vector<float>& p = g.position;
+    const size_t vc = p.size() / 3, fc = vc / 3;
+    const double crease_dot = js::cos(crease), mult = (1 + 1e-10) * 1e2;
+    std::vector<double> fnrm(fc * 3);
+    for (size_t f = 0; f < fc; ++f) {
+        const size_t f9 = 9 * f;
+        const double ax = p[f9], ay = p[f9 + 1], az = p[f9 + 2], bx = p[f9 + 3], by = p[f9 + 4], bz = p[f9 + 5], cx = p[f9 + 6], cy = p[f9 + 7],
+                     cz = p[f9 + 8];
+        const double v1x = cx - bx, v1y = cy - by, v1z = cz - bz, v2x = ax - bx, v2y = ay - by, v2z = az - bz;
+        const double nx = v1y * v2z - v1z * v2y, ny = v1z * v2x - v1x * v2z, nz = v1x * v2y - v1y * v2x;
+        const double l = std::sqrt(nx * nx + ny * ny + nz * nz);
+        const double inv = 1 / (l != 0 && !std::isnan(l) ? l : 1);
+        fnrm[3 * f] = nx * inv;
+        fnrm[3 * f + 1] = ny * inv;
+        fnrm[3 * f + 2] = nz * inv;
+    }
+    std::vector<int32_t> ids(vc);
+    std::vector<double> quant(vc * 3);
+    size_t table_size = 1;
+    while (table_size < vc * 2) table_size <<= 1;
+    const uint32_t mask = uint32_t(table_size - 1);
+    std::vector<int32_t> table(table_size, 0);
+    int32_t unique = 0;
+    auto imul = [](int32_t a, int32_t b) { return int32_t(uint32_t(a) * uint32_t(b)); };
+    for (size_t i = 0; i < vc; ++i) {
+        const double qx = std::trunc(p[3 * i] * mult), qy = std::trunc(p[3 * i + 1] * mult), qz = std::trunc(p[3 * i + 2] * mult);
+        uint32_t slot = uint32_t(imul(js::to_int32(qx), 73856093) ^ imul(js::to_int32(qy), 19349663) ^ imul(js::to_int32(qz), 83492791)) & mask;
+        while (true) {
+            const int32_t id = table[slot];
+            if (id == 0) {
+                quant[3 * size_t(unique)] = qx;
+                quant[3 * size_t(unique) + 1] = qy;
+                quant[3 * size_t(unique) + 2] = qz;
+                table[slot] = unique + 1;
+                ids[i] = unique++;
+                break;
+            }
+            const size_t q3 = 3 * size_t(id - 1);
+            if (quant[q3] == qx && quant[q3 + 1] == qy && quant[q3 + 2] == qz) {
+                ids[i] = id - 1;
+                break;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+    std::vector<int32_t> offsets(size_t(unique) + 1, 0);
+    for (size_t i = 0; i < vc; ++i) offsets[size_t(ids[i]) + 1]++;
+    for (int32_t i = 0; i < unique; ++i) offsets[size_t(i) + 1] += offsets[size_t(i)];
+    std::vector<int32_t> faces(vc);
+    std::vector<int32_t> cursor(offsets.begin(), offsets.begin() + unique);
+    for (size_t f = 0; f < fc; ++f)
+        for (int n = 0; n < 3; ++n) faces[size_t(cursor[size_t(ids[3 * f + size_t(n)])]++)] = int32_t(f);
+    g.normal.assign(vc * 3, 0.f);
+    for (size_t f = 0; f < fc; ++f) {
+        const double nx = fnrm[3 * f], ny = fnrm[3 * f + 1], nz = fnrm[3 * f + 2];
+        for (int n = 0; n < 3; ++n) {
+            const size_t i = 3 * f + size_t(n);
+            const int32_t id = ids[i];
+            double sx = 0, sy = 0, sz = 0;
+            for (int32_t k = offsets[size_t(id)], end = offsets[size_t(id) + 1]; k < end; ++k) {
+                const size_t o3 = 3 * size_t(faces[size_t(k)]);
+                const double ox = fnrm[o3], oy = fnrm[o3 + 1], oz = fnrm[o3 + 2];
+                if (nx * ox + ny * oy + nz * oz > crease_dot) {
+                    sx += ox;
+                    sy += oy;
+                    sz += oz;
+                }
+            }
+            const double l = std::sqrt(sx * sx + sy * sy + sz * sz);
+            const double inv = 1 / (l != 0 && !std::isnan(l) ? l : 1);
+            g.normal[3 * i] = float(sx * inv);
+            g.normal[3 * i + 1] = float(sy * inv);
+            g.normal[3 * i + 2] = float(sz * inv);
+        }
+    }
     return g;
 }
 
