@@ -6,6 +6,7 @@
 #include "machines/dozer_rig.hpp"
 #include "machines/grader_rig.hpp"
 #include "machines/loader_rig.hpp"
+#include "machines/recovery_rig.hpp"
 #include "machines/wheeled_rigs.hpp"
 
 #include <cstdio>
@@ -85,6 +86,9 @@ int main(int argc, char** argv) {
         {"backhoe", [&]() -> std::optional<Rig> { auto t = load_backhoe_rig(models + "/backhoe.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"dozer BZ-24", [&]() -> std::optional<Rig> { auto t = load_dozer_rig(models + "/dozer.glb", dozer_bz24(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"dozer CZ-7", [&]() -> std::optional<Rig> { auto t = load_dozer_rig(models + "/crawler.glb", dozer_cz7(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
+        {"recovery", [&]() -> std::optional<Rig> { auto t = load_recovery_rig(models + "/recovery.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
+        {"recovery hook L", [&]() -> std::optional<Rig> { auto t = load_recovery_rig(models + "/recovery.glb", &err); return t ? std::optional(t->hooks[0]) : std::nullopt; }},
+        {"recovery hook R", [&]() -> std::optional<Rig> { auto t = load_recovery_rig(models + "/recovery.glb", &err); return t ? std::optional(t->hooks[1]) : std::nullopt; }},
     };
     const uint32_t n_rigs = r.get<uint32_t>();
     int fails = 0;
