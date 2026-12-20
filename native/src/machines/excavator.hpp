@@ -8,10 +8,10 @@
 // as the browser's JavaScript and the same f32 values into Rapier, so a machine worked the same way on the
 // same map moves and digs to the same bits (tests/excavator_tests.cpp).
 //
-// Not here (as in the browser, they come from other systems, none of which the native world has yet):
-// props and boulders pushing back on the bucket (propReaction: the bucket's collider meets only props,
-// particles and debris), loads pressed into props and moving decks under the tracks, stones unearthed by
-// the bucket (stones.ts, through GranularSim.on_native_cut), track prints (drawing). The walking excavator is the
+// Boulders push back on the bucket through its contact pairs (propReaction: the bucket's collider meets only
+// props, particles and debris); stones unearthed by the bucket come through GranularSim.on_native_cut and
+// Stones::from_bucket where the world wires them. Not here yet (as in the browser, they come from other
+// systems): loads pressed into props and moving decks under the tracks, track prints (drawing). The walking excavator is the
 // same machine on legs (legs.hpp) in place of tracks, with its arm kept off its own legs. The tracks' random throw of spun-out soil (Math.random in the browser) comes from
 // `random`, which tests seed as the reference seeds Math.random.
 #pragma once
@@ -236,8 +236,9 @@ public:
         if (legs) legs->step(dt, in.throttle, travel_steer(in), machine_com());
         else tracks(dt, in);
         arm_forces(dt);
+        const bool prop_stall = prop_reaction(dt);
         const bool machine_stall = machine_reaction(dt);
-        if (dig(dt, saved) || machine_stall) {
+        if (dig(dt, saved) || prop_stall || machine_stall) {
             // Hydraulic stall: the arm stops rather than driving through what it cannot cut.
             restore(saved, 0.3);
             relief = 0.15;
@@ -480,6 +481,7 @@ private:
     void arm_forces(double dt);
     bool arm_reaction(Vec3 force, const Vec3& at, double dt);
     double liftable();
+    bool prop_reaction(double dt);
     bool machine_reaction(double dt);
     bool dig(double dt, const std::array<double, 4>& saved);
 
@@ -763,6 +765,39 @@ inline double Excavator::liftable() {
     n.normalize();
     const double tilt = js::acos(three::clamp(up.dot(n), -1, 1));
     return three::clamp(1 - tilt / 0.35, 0, 1);
+}
+
+/// propReaction: boulders and other loose props the bucket touched last step push back on the machine with the
+/// force it took to move them (a light stone riding in the bucket only with about its weight); beyond what the
+/// rams give, the arm stalls.
+inline bool Excavator::prop_reaction(double dt) {
+    Vec3 imp, at, one;
+    const auto& cs = tool_contacts(phys_, bucket_collider);
+    for (size_t k = 0; k < cs.size();) {
+        const DirtCollider other = cs[k].other;
+        one = Vec3{0, 0, 0};
+        for (; k < cs.size() && cs[k].other == other; ++k) {
+            const auto& c = cs[k];
+            const double sgn = c.flipped ? -1 : 1, j = c.impulse;
+            if (j <= 0) continue;
+            one.x += -double(c.normal[0]) * j * sgn;
+            one.y += -double(c.normal[1]) * j * sgn;
+            one.z += -double(c.normal[2]) * j * sgn;
+            at = Vec3{c.point[0], c.point[1], c.point[2]};
+        }
+        DirtColliderInfo info{};
+        must(phys_.collider_info(std::span(&other, 1), std::span(&info, 1)));
+        if (info.body != DIRT_NONE && info.dynamic) {
+            const double m = must(phys_.read_mass_props(info.body))[0];
+            if (m < total_mass * 0.05) {
+                const double cap = m * 9.81 * 3 * dt, l = one.length();
+                if (l > cap) one.multiply_scalar(cap / l);
+            }
+        }
+        imp.add(one);
+    }
+    if (imp.length_sq() < 1e-6) return false;
+    return arm_reaction(imp.divide_scalar(three::jmax(dt, 1e-4)), at, dt);
 }
 
 inline bool Excavator::machine_reaction(double dt) {

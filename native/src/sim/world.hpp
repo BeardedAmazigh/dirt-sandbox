@@ -57,6 +57,8 @@ public:
 
     /// Called at the start of every fixed step, where the browser steps the machines.
     std::function<void(World&)> before_step;
+    /// Called right after the physics step, before the slumping (where the browser lets boulders surface).
+    std::function<void(World&)> after_physics;
     /// Called at the end of every fixed step (after the slumping).
     std::function<void(World&)> after_step;
 

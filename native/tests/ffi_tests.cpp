@@ -641,11 +641,66 @@ void test_joint_calls() {
     CHECK(!w.apply_torque_impulses(std::span(&gone, 1), tq, true));
 }
 
+void test_prop_calls() {
+    // ABI 8: what the boulders need (scenery.ts Boulders, the machines' propReaction): bodies put to sleep and
+    // read asleep, moved without turning, and the solver contacts of a collider's contact pairs.
+    auto w = MUST(dirt::Physics::create({0, -9.81f, 0}, 1 / 60.f));
+    DirtBodyDesc fixed{DIRT_BODY_FIXED, {0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 1};
+    const auto ground = MUST(w.add_body(fixed));
+    DirtColliderDesc slab{DIRT_SHAPE_CUBOID, {10, 0.5f, 10}, {0, -0.5f, 0}, {0, 0, 0, 1}, 1, 0.6f, 0, DIRT_MASS_FROM_DENSITY, 0, 0, 0, nullptr, 0, 0};
+    const auto gc = MUST(w.add_collider(ground, slab));
+    DirtBodyDesc dyn{DIRT_BODY_DYNAMIC, {0, 2, 0}, {0, 0.38268343f, 0, 0.92387953f}, {0, 0, 0}, {0, 0, 0}, 0.1f, 0.25f, 0, 1};
+    const auto rock = MUST(w.add_body(dyn));
+    DirtColliderDesc box{DIRT_SHAPE_CUBOID, {0.5f, 0.5f, 0.5f}, {0, 0, 0}, {0, 0, 0, 1}, 2600, 0.6f, 0, DIRT_MASS_FROM_DENSITY, 0, 0, 0, nullptr, 0, 0};
+    const auto rc = MUST(w.add_collider(rock, box));
+    // Asleep in mid-air, it stays put however long the world runs.
+    MUST(w.sleep(std::span(&rock, 1)));
+    uint8_t asleep = 0;
+    MUST(w.read_sleeping(std::span(&rock, 1), std::span(&asleep, 1)));
+    CHECK(asleep == 1);
+    for (int i = 0; i < 30; ++i) MUST(w.step());
+    float p[7];
+    MUST(w.read_poses(std::span(&rock, 1), p));
+    CHECK(p[1] == 2.0f && asleep == 1, "slept at y {}", p[1]);
+    // Moved (and woken): the translation changes, the rotation does not.
+    const float t[3] = {1, 1.2f, 0};
+    MUST(w.set_translations(std::span(&rock, 1), t, true));
+    float q[7];
+    MUST(w.read_poses(std::span(&rock, 1), q));
+    MUST(w.read_sleeping(std::span(&rock, 1), std::span(&asleep, 1)));
+    CHECK(q[0] == 1 && q[1] == 1.2f && std::memcmp(p + 3, q + 3, 4 * sizeof(float)) == 0 && asleep == 0);
+    const float nan_t[3] = {0, NAN, 0};
+    CHECK(!w.set_translations(std::span(&rock, 1), nan_t, true));
+    // Resting on the ground: the contacts hold its weight, along normals from the box down into the ground.
+    for (int i = 0; i < 90; ++i) MUST(w.step());
+    std::vector<DirtContactPoint> cs;
+    MUST(w.contacts_with(rc, cs));
+    double jy = 0;
+    bool down = true, on_top = true;
+    for (const auto& c : cs) {
+        CHECK(c.other == gc);
+        const float sgn = c.flipped ? -1.f : 1.f;
+        down = down && c.normal[1] * sgn < -0.99f;
+        on_top = on_top && std::fabs(c.point[1]) < 0.05f;
+        jy += c.impulse;
+    }
+    const double weight = 2600.0 * 9.81 / 60;  // 1 m³ of rock, one step
+    CHECK(!cs.empty() && down && on_top && std::fabs(jy - weight) < weight * 0.05, "{} contacts, impulse {} (weight {})", cs.size(), jy, weight);
+    // The ground's side of the same pairs: the same contacts, the normal the other way round.
+    std::vector<DirtContactPoint> gs;
+    MUST(w.contacts_with(gc, gs));
+    CHECK(gs.size() == cs.size() && !gs.empty() && gs[0].other == rc && gs[0].flipped != cs[0].flipped);
+    CHECK(!w.contacts_with(0xdeadbeefull, cs));
+    const DirtBody gone = 0xdeadbeefull;
+    CHECK(!w.sleep(std::span(&gone, 1)));
+    CHECK(!w.read_sleeping(std::span(&gone, 1), std::span(&asleep, 1)));
+}
+
 int main(int argc, char** argv) {
     data_dir = argc > 1 ? argv[1] : "tests/data";
     std::printf("dirt_ffi tests: %s\n", std::string(dirt::versions()).c_str());
     const std::pair<const char*, void (*)()> tests[] = {
-        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"vehicle calls", test_vehicle_calls}, {"tool calls", test_tool_calls}, {"joint calls", test_joint_calls}, {"views", test_views},
+        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"vehicle calls", test_vehicle_calls}, {"tool calls", test_tool_calls}, {"joint calls", test_joint_calls}, {"prop calls", test_prop_calls}, {"views", test_views},
         {"rapier matches browser", test_rapier_matches_browser}, {"grain solver matches browser", test_slab_matches_browser},
         {"coordinator", test_coordinator}, {"threads", test_threads},
     };

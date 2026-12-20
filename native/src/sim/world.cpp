@@ -65,6 +65,7 @@ dirt::Result<> World::step() {
         ZoneScopedN("Rapier");
         if (auto r = phys_.step(); !r) return r;
     }
+    if (after_physics) after_physics(*this);
     stats_.rapier_ms = ms_since(t0);
     stats_.total_rapier_ms += stats_.rapier_ms;
     t0 = clock::now();

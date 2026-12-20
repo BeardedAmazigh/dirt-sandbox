@@ -1,8 +1,9 @@
 // Stones in the native ground (src/stones.ts), ported step for step. Every machine that cuts native soil
 // reports the volume it cut here and turns up a few small stones in proportion: more in the thin soil over the
 // rock, few in deep soil. The count, the sizes and the random draws are the browser's; the stones themselves
-// come out as loose boulders through `spawn_boulder` (Boulders.spawn), which the native world does not have
-// yet: until it does, no stone is made (as in the reference, whose boulders are left out the same way).
+// come out as loose boulders through `spawn_boulder` (scenery::Boulders::spawn); where it is not set, no stone is
+// made (as in the machine references, whose boulders are left out the same way). from_bucket is fromBucket, for
+// GranularSim.on_native_cut.
 #pragma once
 
 #include "sim/granular.hpp"
@@ -50,6 +51,19 @@ public:
         if (!spawn_boulder || !spawn_boulder(x, y, z, size, vx, vy, vz)) return false;
         ++count;
         return true;
+    }
+
+    /// fromBucket: native soil `vol` cut by a bucket around (x, y, z) (the middle of the cut): its stones come up
+    /// where the earth went, into the bucket or the spoil it shoves (GranularSim.on_native_cut).
+    void from_bucket(double x, double y, double z, double vol, double spread) {
+        const int n = due(x, z, vol);
+        for (int k = 0; k < n; ++k) {
+            const double s = size();
+            const double px = x + (r_() * 2 - 1) * spread, pz = z + (r_() * 2 - 1) * spread;
+            const double py = three::jmax(y, terrain_.height_at(px, pz)) + s * 0.8;
+            const double vy = 0.4 + r_() * 0.4;
+            spawn(px, py, pz, s, 0, vy, 0);
+        }
     }
 
 private:

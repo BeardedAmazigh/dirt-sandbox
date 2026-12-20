@@ -10,6 +10,8 @@
 
 #include <array>
 #include <cstdint>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -41,6 +43,34 @@ constexpr uint32_t machine_query = g(VEHICLE, VEHICLE);
 /// A crawler dozer's hull and track frames: they crush through dirt clods rather than riding on them.
 constexpr uint32_t crawler = g(VEHICLE, TERRAIN | PROP | VEHICLE | DECK);
 }  // namespace groups
+
+/// The solver contacts of a tool collider's contact pairs (world.contactPairsWith, world.contactPair), as the
+/// machines' propReaction reads them; empty for no collider. The buffer is reused by the next call.
+inline const std::vector<DirtContactPoint>& tool_contacts(dirt::Physics& phys, DirtCollider c) {
+    static thread_local std::vector<DirtContactPoint> buf;
+    buf.clear();
+    if (c == DIRT_NONE) return buf;
+    if (auto r = phys.contacts_with(c, buf); !r) throw std::runtime_error("tool contacts: " + r.error().message);
+    return buf;
+}
+
+/// What props push back on a tool with (propReaction, Tool.react): minus the sum of its contact impulses along
+/// their normals (from the tool to the prop), and the last contact point that took an impulse.
+struct PropPush {
+    three::Vec3 imp, at;
+};
+inline PropPush prop_push(dirt::Physics& phys, DirtCollider c) {
+    PropPush r;
+    for (const auto& k : tool_contacts(phys, c)) {
+        const double sgn = k.flipped ? -1 : 1, j = k.impulse;
+        if (j <= 0) continue;
+        r.imp.x -= double(k.normal[0]) * j * sgn;
+        r.imp.y -= double(k.normal[1]) * j * sgn;
+        r.imp.z -= double(k.normal[2]) * j * sgn;
+        r.at = three::Vec3{k.point[0], k.point[1], k.point[2]};
+    }
+    return r;
+}
 
 /// propLoad.ts onDeck: whether a wheel or track ray's hit is a transporter's deck or ramp (no ruts, prints or
 /// digging there). DIRT_NONE: nothing hit.

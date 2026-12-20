@@ -776,6 +776,21 @@ pub unsafe extern "C" fn dirt_physics_set_poses(w: *mut DirtPhysics, bodies: *co
     })
 }
 
+/// `body.setTranslation(t, wake_up)` on each body (3 floats each; the rotation is left as it is). (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_set_translations(w: *mut DirtPhysics, bodies: *const u64, data: *const f32, n: usize, wake_up: u8) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let d = slice(data, n * 3, "data")?;
+        finite(d, "data")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let b = s.bodies.get_mut(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            b.set_translation(Vector::new(d[k * 3], d[k * 3 + 1], d[k * 3 + 2]), wake_up != 0);
+        }
+        Ok(())
+    })
+}
+
 /// `body.wakeUp()` on each body (a strong wake: its sleep timer starts again); with `only_sleeping`, only on those
 /// asleep, as `if (b.isSleeping()) b.wakeUp()`. (ABI 8)
 #[no_mangle]
@@ -788,6 +803,82 @@ pub unsafe extern "C" fn dirt_physics_wake_up(w: *mut DirtPhysics, bodies: *cons
                 b.wake_up(true);
             }
         }
+        Ok(())
+    })
+}
+
+/// `body.sleep()` on each body (it stops, and sleeps until something wakes it). (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_sleep(w: *mut DirtPhysics, bodies: *const u64, n: usize) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        for &h in hs {
+            let b = s.bodies.get_mut(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            b.sleep();
+        }
+        Ok(())
+    })
+}
+
+/// `body.isSleeping()` of each body: 1 asleep, 0 awake. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_read_sleeping(w: *mut DirtPhysics, bodies: *const u64, n: usize, out: *mut u8) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let o = slice_mut(out, n, "out")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let b = s.bodies.get(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            o[k] = b.is_sleeping() as u8;
+        }
+        Ok(())
+    })
+}
+
+/// One solver contact of a collider's contact pair, as the browser reads it through
+/// `world.contactPairsWith(c, other => world.contactPair(c, other, (m, flipped) => ...))`.
+#[repr(C)]
+pub struct DirtContactPoint {
+    /// The other collider of the pair.
+    pub other: u64,
+    /// `m.normal()`: the manifold's world normal, from the pair's first collider to its second.
+    pub normal: [f32; 3],
+    /// `m.contactImpulse(i)`: the impulse of the manifold's i-th contact point (by the solver
+    /// contact's index, as the bindings read it; 0 past the last point).
+    pub impulse: f32,
+    /// `m.solverContactPoint(i)`: midway between the solver contact's two world points.
+    pub point: [f32; 3],
+    /// 1 when the pair's first collider is not `collider` (the normal points towards it).
+    pub flipped: u8,
+}
+
+/// Every solver contact of every manifold of every contact pair with `collider`, in the browser's order
+/// (pairs, then manifolds, then solver contacts). `n_out` receives how many there are; the first `cap`
+/// are written. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_contacts_with(w: *mut DirtPhysics, collider: u64, out: *mut DirtContactPoint, cap: usize, n_out: *mut usize) -> DirtStatus {
+    with_world!(w, |s| {
+        if n_out.is_null() { return Err(null("n_out")); }
+        let h = ColliderHandle::from_raw_parts(collider as u32, (collider >> 32) as u32);
+        if s.colliders.get(h).is_none() { return Err(Fail(DirtStatus::ErrNotFound, format!("no collider {collider:#x}"))); }
+        let hits = if cap == 0 { &mut [][..] } else { slice_mut(out, cap, "out")? };
+        let mut n = 0usize;
+        for pair in s.narrow_phase.contact_pairs_with(h) {
+            let flipped = pair.collider1 != h;
+            let other = if flipped { pair.collider1 } else { pair.collider2 };
+            for m in pair.manifolds() {
+                let nm = m.data.normal;
+                for (i, c) in m.data.solver_contacts.iter().enumerate() {
+                    if n < hits.len() {
+                        let (p1, p2) = m.data.solver_contact_world_points(c, &s.bodies);
+                        let p = (p1 + p2) / 2.0;
+                        let j = m.points.get(i).map(|q| q.data.impulse).unwrap_or(0.0);
+                        hits[n] = DirtContactPoint { other: coll_u64(other), normal: [nm.x, nm.y, nm.z], impulse: j, point: [p.x, p.y, p.z], flipped: flipped as u8 };
+                    }
+                    n += 1;
+                }
+            }
+        }
+        *n_out = n;
         Ok(())
     })
 }

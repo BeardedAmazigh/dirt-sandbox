@@ -103,6 +103,14 @@ public:
     /// body.wakeUp() on each body; with `only_sleeping`, only on those asleep.
     Result<> wake_up(std::span<const DirtBody> bodies, bool only_sleeping = false);
     /// What each collider is part of: body, whether it is dynamic, collision groups.
+    /// body.setTranslation(t, wake) on each body (3 floats each).
+    Result<> set_translations(std::span<const DirtBody> bodies, std::span<const float> data, bool wake);
+    /// body.sleep() on each body.
+    Result<> sleep(std::span<const DirtBody> bodies);
+    /// body.isSleeping() of each body.
+    Result<> read_sleeping(std::span<const DirtBody> bodies, std::span<uint8_t> out);
+    /// The solver contacts of a collider's contact pairs (contactPairsWith, contactPair), into out (grown as needed).
+    Result<> contacts_with(DirtCollider c, std::vector<DirtContactPoint>& out);
     Result<> collider_info(std::span<const DirtCollider> colliders, std::span<DirtColliderInfo> out);
     /// cast_rays_filtered with crawler.ts rayFilter: colliders of dynamic bodies of `min_mass` kg or less are passed through.
     Result<> cast_rays_heavy(std::span<const float> rays, bool solid, uint32_t groups, DirtBody exclude, double min_mass, std::span<float> toi,

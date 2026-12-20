@@ -9,10 +9,9 @@
 // kinematic bucket body that follows the bucket. The same doubles in the same order as the browser's
 // JavaScript and the same f32 values into Rapier (tests/loader_tests.cpp).
 //
-// Not here yet (as in the browser, they come from systems the native world does not have yet): boulders and
-// logs pushing back on the bucket (propReaction: the bucket's collider meets only props, particles and
-// debris), loads pressed into props and moving decks under a tyre (the tyre rays meet only the ground), stones
-// unearthed by the bucket (onNativeCut), tyre prints (drawing).
+// Boulders push back on the bucket through its contact pairs (propReaction: the bucket's collider meets only
+// props, particles and debris). Not here yet (as in the browser, they come from other systems): loads pressed
+// into props and moving decks under a tyre (the tyre rays meet only the ground), tyre prints (drawing).
 //
 // Machine frame: +Z forward, +X to the left, Y up; origin on the articulation hinge at axle height.
 #pragma once
@@ -180,7 +179,7 @@ public:
         update_colliders();
         tyres(dt, in);
         arm_forces(dt);
-        const bool prop_stall = machine_reaction(dt);  // propReaction: no props in the native world yet
+        const bool prop_stall = prop_reaction(dt) || machine_reaction(dt);
         if (dig(dt) || prop_stall) {
             arm = saved_arm; tilt = saved_tilt;
             arm_vel *= 0.3; tilt_vel *= 0.3;
@@ -328,6 +327,12 @@ private:
 
     void tyres(double dt, const Input& in);
     void arm_forces(double dt);
+    /// propReaction: boulders and logs the bucket pushes push back, through the rams (capped: relief valves).
+    bool prop_reaction(double dt) {
+        PropPush p = prop_push(phys_, bucket_collider);
+        if (p.imp.length_sq() < 1e-6) return false;
+        return arm_reaction(p.imp.divide_scalar(three::jmax(dt, 1e-4)), p.at, dt);
+    }
     bool machine_reaction(double dt);
     bool arm_reaction(Vec3 force, const Vec3& at, double dt);
     double liftable() const;

@@ -172,6 +172,30 @@ Result<> Physics::collider_info(std::span<const DirtCollider> colliders, std::sp
     return ok(dirt_physics_collider_info(raw(), colliders.data(), colliders.size(), out.data()));
 }
 
+Result<> Physics::set_translations(std::span<const DirtBody> bodies, std::span<const float> data, bool wake) {
+    if (data.size() < bodies.size() * 3) return std::unexpected(Error{DIRT_ERR_INVALID, "3 floats per body"});
+    return ok(dirt_physics_set_translations(raw(), bodies.data(), data.data(), bodies.size(), wake ? 1 : 0));
+}
+
+Result<> Physics::sleep(std::span<const DirtBody> bodies) {
+    return ok(dirt_physics_sleep(raw(), bodies.data(), bodies.size()));
+}
+
+Result<> Physics::read_sleeping(std::span<const DirtBody> bodies, std::span<uint8_t> out) {
+    if (out.size() < bodies.size()) return std::unexpected(Error{DIRT_ERR_INVALID, "read_sleeping: out too small"});
+    return ok(dirt_physics_read_sleeping(raw(), bodies.data(), bodies.size(), out.data()));
+}
+
+Result<> Physics::contacts_with(DirtCollider c, std::vector<DirtContactPoint>& out) {
+    if (out.size() < 8) out.resize(8);
+    for (;;) {
+        size_t n = 0;
+        if (auto r = ok(dirt_physics_contacts_with(raw(), c, out.data(), out.size(), &n)); !r) return r;
+        if (n <= out.size()) { out.resize(n); return {}; }
+        out.resize(n);
+    }
+}
+
 Result<> Physics::wake_up(std::span<const DirtBody> bodies, bool only_sleeping) {
     return ok(dirt_physics_wake_up(raw(), bodies.data(), bodies.size(), only_sleeping ? 1 : 0));
 }

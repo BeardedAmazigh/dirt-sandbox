@@ -8,9 +8,8 @@
 // blades meeting other machines (tool_push.hpp); kinematic bodies that follow the blades. The same doubles in the
 // same order as the browser's JavaScript and the same f32 values into Rapier (tests/grader_tests.cpp).
 //
-// Not here yet (as in the browser, they come from systems the native world does not have yet): boulders and
-// logs pushing back on the blades (propReaction), loads pressed into props and moving decks under a tyre, tyre
-// prints (drawing).
+// Boulders push back on the blades through their contact pairs (propReaction). Not here yet (as in the browser,
+// they come from other systems): loads pressed into props and moving decks under a tyre, tyre prints (drawing).
 //
 // Machine frame: +Z forward, +X to the left, Y up; origin between the tandem axles at axle height.
 #pragma once
@@ -200,7 +199,7 @@ public:
         sync_visual();
         update_colliders();
         tyres(dt, in);
-        bool stall = false;  // propReaction: no props in the native world yet
+        bool stall = prop_reaction(dt);
         stall = machine_reaction(dt) || stall;
         bool cut = false;
         double rate = 0;
@@ -401,6 +400,16 @@ private:
     }
 
     void tyres(double dt, const Input& in);
+    /// propReaction: boulders and logs a blade pushes push back, through its cylinders (capped: relief valves).
+    bool prop_reaction(double dt) {
+        bool stall = false;
+        for (auto& b : blades) {
+            PropPush p = prop_push(phys_, b.collider);
+            if (p.imp.length_sq() < 1e-6) continue;
+            stall = tool_reaction(p.imp.divide_scalar(three::jmax(dt, 1e-4)), p.at, dt) || stall;
+        }
+        return stall;
+    }
     bool machine_reaction(double dt);
     DigResult dig(Blade& b, double dt);
     bool rip(double dt);

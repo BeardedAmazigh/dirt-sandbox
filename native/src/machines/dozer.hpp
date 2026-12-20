@@ -8,9 +8,9 @@
 // blade meeting another machine pushes it (tool_push.hpp), and a kinematic blade body follows the blade.
 // The same doubles in the same order as the browser and the same f32 values into Rapier (tests/dozer_tests.cpp).
 //
-// Not here yet (as in the browser, they come from systems the native world does not have yet): boulders and
-// logs pushing back on the blade (propReaction: the blade's collider meets only props, particles and debris),
-// the stones themselves as boulders (Stones::spawn_boulder), track prints (drawing).
+// Boulders (and, once the native world has them, logs) push back on the blade through its contact pairs
+// (propReaction: the blade's collider meets only props, particles and debris); the stones come up as boulders
+// through Stones::spawn_boulder where the world has them (scenery/boulders.hpp). Not here yet: track prints (drawing).
 #pragma once
 
 #include "machines/crawler.hpp"
@@ -120,7 +120,7 @@ public:
         relief = three::jmax(0, relief - dt);
         sync_visual();
         tracks(dt, in);
-        bool stall = false;  // propReaction: no props in the native world yet
+        bool stall = prop_reaction(dt);
         stall = machine_reaction(dt) || stall;
         const auto blade = blade_work(dt);
         stall = stall || blade.stall;
@@ -266,6 +266,7 @@ private:
     }
 
     Work blade_work(double dt);
+    bool prop_reaction(double dt);
     bool machine_reaction(double dt);
     bool tool_reaction(Vec3 force, const Vec3& at, double dt);
     void stone(double x, double z, double size, const Vec3& f, double v);
@@ -380,6 +381,25 @@ inline void Dozer::stone(double x, double z, double size, const Vec3& f, double 
     const double kick = v + 0.3 + r_() * 0.5;
     const double up = 0.6 + r_() * 0.6;
     if (stone_src_.spawn(x, y, z, size, f.x * kick, up, f.z * kick)) stones++;
+}
+
+/// propReaction: boulders and logs the blade pushes push back, through its cylinders (capped: relief valves).
+inline bool Dozer::prop_reaction(double dt) {
+    Vec3 imp, at;
+    int n = 0;
+    for (const auto& c : tool_contacts(phys_, blade_collider)) {
+        const double sgn = c.flipped ? -1 : 1, j = c.impulse;
+        if (j <= 0) continue;
+        imp.x -= double(c.normal[0]) * j * sgn;
+        imp.y -= double(c.normal[1]) * j * sgn;
+        imp.z -= double(c.normal[2]) * j * sgn;
+        at.x += c.point[0];
+        at.y += c.point[1];
+        at.z += c.point[2];
+        ++n;
+    }
+    if (imp.length_sq() < 1e-6 || !n) return false;
+    return tool_reaction(imp.divide_scalar(three::jmax(dt, 1e-4)), at.divide_scalar(n), dt);
 }
 
 inline bool Dozer::machine_reaction(double dt) {

@@ -171,6 +171,24 @@ DirtStatus dirt_physics_set_joint_anchors(DirtPhysics *w, DirtJoint joint, const
 DirtStatus dirt_physics_set_poses(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n, uint8_t wake_up);
 /* body.wakeUp() on each body; with only_sleeping, only on those asleep. (ABI 8) */
 DirtStatus dirt_physics_wake_up(DirtPhysics *w, const DirtBody *bodies, size_t n, uint8_t only_sleeping);
+/* body.setTranslation(t, wake_up) on each body (3 floats each). (ABI 8) */
+DirtStatus dirt_physics_set_translations(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n, uint8_t wake_up);
+/* body.sleep() on each body. (ABI 8) */
+DirtStatus dirt_physics_sleep(DirtPhysics *w, const DirtBody *bodies, size_t n);
+/* body.isSleeping() of each body (1 asleep). (ABI 8) */
+DirtStatus dirt_physics_read_sleeping(DirtPhysics *w, const DirtBody *bodies, size_t n, uint8_t *out);
+/* One solver contact of a contact pair with a collider, as world.contactPair(c, other, (m, flipped) => ...)
+   reads it: m.normal(), m.contactImpulse(i), m.solverContactPoint(i). */
+typedef struct DirtContactPoint {
+    DirtCollider other;
+    float normal[3];   /* from the pair's first collider to its second */
+    float impulse;
+    float point[3];
+    uint8_t flipped;   /* 1: the pair's first collider is the other one */
+} DirtContactPoint;
+/* Every solver contact of every manifold of every contact pair with collider (contactPairsWith order). n_out
+   receives how many; the first cap are written. (ABI 8) */
+DirtStatus dirt_physics_contacts_with(DirtPhysics *w, DirtCollider collider, DirtContactPoint *out, size_t cap, size_t *n_out);
 /* What a collider is part of: its body (DIRT_NONE: none), whether that is dynamic, its collision groups. (ABI 8) */
 typedef struct DirtColliderInfo {
     uint64_t body;

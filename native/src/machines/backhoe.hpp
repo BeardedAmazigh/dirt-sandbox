@@ -8,10 +8,9 @@
 // pads bear and the rear tyres lift, each pad a stiff damped spring that holds its spot sideways. The same doubles
 // in the same order as the browser's JavaScript and the same f32 values into Rapier (tests/backhoe_tests.cpp).
 //
-// Not here yet (as in the browser, they come from systems the native world does not have yet): boulders and
-// logs pushing back on the buckets (Tool.react's contact pairs: the buckets' colliders meet only props,
-// particles and debris), loads pressed into props and moving decks under a tyre, stones unearthed by the
-// buckets (onNativeCut), tyre prints (drawing).
+// Boulders push back on the buckets through their contact pairs (Tool.react: the buckets' colliders meet only
+// props, particles and debris). Not here yet (as in the browser, they come from other systems): loads pressed
+// into props and moving decks under a tyre, tyre prints (drawing).
 //
 // Machine frame: +Z forward, +X to the left, Y up; origin at the front axle's height above the ground.
 #pragma once
@@ -776,7 +775,9 @@ inline void BackhoeLoader::weights(double dt) {
 
 /// Loose things and other machines the bucket meets push back on the machine; true when the rams stall.
 inline bool BackhoeLoader::tool_react(BackhoeTool& t, double dt) {
-    bool stall = false;  // contact pairs with props: no props in the native world yet
+    bool stall = false;
+    PropPush p = prop_push(phys_, t.collider);
+    if (p.imp.length_sq() > 1e-6) stall = ram_reaction(p.imp.divide_scalar(three::jmax(dt, 1e-4)), p.at, dt, t.force) || stall;
     const Mat4& m = rig.rig.at(t.group).world;
     t.shape[0].pos = world_pos(m);
     t.shape[0].rot = world_quat(m);
