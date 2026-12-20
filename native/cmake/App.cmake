@@ -60,7 +60,7 @@ function(dirt_shader file entry profile name)
 endfunction()
 dirt_shader(diagnostic.hlsl main cs_6_0 g_diagnostic_cs)
 dirt_shader(diagnostic.hlsl grains_main cs_6_0 g_diagnostic_grains_cs)
-foreach(e sky ground water grains trees rocks)
+foreach(e sky ground water grains trees rocks machines)
   dirt_shader(scene.hlsl ${e}_vs vs_6_0 g_scene_${e}_vs)
   dirt_shader(scene.hlsl ${e}_ps ps_6_0 g_scene_${e}_ps)
 endforeach()
@@ -100,12 +100,13 @@ target_compile_definitions(dirt_world PUBLIC DIRT_HAS_TRACY)
 target_link_libraries(dirt_world PUBLIC Tracy::TracyClient)
 add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp)
 target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models dirt_imgui SDL3::SDL3-static Tracy::TracyClient pdh)
-# The model packs the 3D view draws (and their credits), beside the program: models/.
+# The model packs and machine models the 3D view draws (and their credits), beside the program: models/.
+set(DIRT_MODEL_FILES vegetation.glb rocks.glb excavator.glb loader.glb grader.glb truck.glb truck2.glb car.glb wagon.glb crane.glb
+    crane2.glb backhoe.glb dozer.glb crawler.glb recovery.glb transporter.glb walker.glb CREDITS.txt)
+list(TRANSFORM DIRT_MODEL_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/../public/models/)
 add_custom_command(TARGET dirt_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:dirt_native>/models
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/../public/models/vegetation.glb
-          ${CMAKE_CURRENT_SOURCE_DIR}/../public/models/rocks.glb ${CMAKE_CURRENT_SOURCE_DIR}/../public/models/CREDITS.txt
-          $<TARGET_FILE_DIR:dirt_native>/models)
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DIRT_MODEL_FILES} $<TARGET_FILE_DIR:dirt_native>/models)
 set_target_properties(dirt_native PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 # ---- GPU tests (WARP in CI; a hardware adapter with --hardware)
@@ -143,4 +144,6 @@ add_test(NAME slump_bench COMMAND dirt_slump_bench --warp --repeat 1 --json ${CM
 # default; the Phase 2 scene with --diag).
 add_test(NAME app_smoke COMMAND dirt_native --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report.json
   --trace ${CMAKE_CURRENT_BINARY_DIR}/smoke_trace.csv)
+# The machines' yard, from farther away: the machines drawn, cast shadows, show up in the picture.
+add_test(NAME app_smoke_machines COMMAND dirt_native --smoke 120 --warp --look 10 4 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_machines.json)
 add_test(NAME app_smoke_diag COMMAND dirt_native --diag --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report_diag.json)

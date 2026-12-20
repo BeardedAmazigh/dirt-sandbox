@@ -5,6 +5,7 @@
 #include "machines/crane_rig.hpp"
 #include "machines/dozer_rig.hpp"
 #include "machines/excavator_rig.hpp"
+#include "machines/fleet.hpp"
 #include "machines/grader_rig.hpp"
 #include "machines/loader_rig.hpp"
 #include "machines/recovery_rig.hpp"
@@ -12,6 +13,7 @@
 #include "machines/walker_rig.hpp"
 #include "machines/wheeled_rigs.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -170,6 +172,23 @@ int main(int argc, char** argv) {
         }
         std::printf("%s: %u meshes; %d differ in material, %d in place, %d in geometry\n", name.c_str(), nm, bad_mat, bad_matrix, bad_geo);
         fails += bad_mat + bad_matrix + bad_geo + (order.size() != nm);
+    }
+    // The fleet at its spawn spots on a plain 2 m high: all 15 machines and their 4 hooks and trailer placed, each
+    // standing above the ground, every draw's matrix finite.
+    {
+        struct Flat {
+            double height_at(double, double) const { return 2; }
+        };
+        auto fl = machines::build_fleet(Flat{}, models);
+        for (const auto& e : fl->errors) std::printf("  fleet: %s\n", e.c_str());
+        const auto draws = fl->draws();
+        size_t bad = 0, low = 0;
+        for (const auto& d : draws)
+            for (double v : d.world.e) bad += !std::isfinite(v);
+        for (const auto& p : fl->placed) low += p.root.e[13] < 2;
+        std::printf("fleet: %u machines, %zu rigs placed, %zu draws (%zu not finite, %zu rigs under the ground)\n", fl->machines, fl->placed.size(),
+                    draws.size(), bad, low);
+        fails += int(!fl->errors.empty()) + (fl->machines != 15) + (fl->placed.size() != 20) + int(bad) + int(low) + draws.empty();
     }
     std::printf(fails ? "machines: %d FAILED\n" : "machines: all passed\n", fails);
     return fails ? 1 : 0;

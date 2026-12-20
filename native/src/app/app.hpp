@@ -52,6 +52,10 @@ private:
     std::string run_json() const;
 
     Options opt_;
+    /// Where the camera looks: --look's point, else the demo's trench, 5 m on towards the water.
+    std::pair<double, double> look_at_xz() const {
+        return opt_.look ? *opt_.look : std::pair{demo_.x, demo_.z + demo_.dir * 5};
+    }
     SDL_Window* window_ = nullptr;
     bool imgui_ = false;
 
@@ -111,7 +115,7 @@ private:
     std::vector<std::string> failures_;  // smoke checks that failed
     struct Capture {
         bool done = false;
-        uint32_t grain_pixels = 0, terrain_pixels = 0, background_pixels = 0, water_pixels = 0, sky_pixels = 0, tree_pixels = 0, rock_pixels = 0;
+        uint32_t grain_pixels = 0, terrain_pixels = 0, background_pixels = 0, water_pixels = 0, sky_pixels = 0, tree_pixels = 0, rock_pixels = 0, machine_pixels = 0;
     } capture_;
 };
 

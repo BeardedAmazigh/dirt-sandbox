@@ -612,3 +612,77 @@ Targets rocks_ps(TreeOut i) {
     o.normal = outline_normal(n, 1);
     return o;
 }
+
+// ---------------------------------------------------------------- machines
+// The machines' rigs (src/*Model.ts as ported in machines/): each shown mesh once per placement, its own
+// matrix; MeshStandardMaterial with the material's colour times the vertex colour, roughness and metalness,
+// flat shading or the mesh's normals, from both sides where the material is double sided (the car shells'
+// back faces at 45 %), the glass blended over the rest. Casting and receiving shadows, outlined.
+// An instance is eight float4: the three rows of its matrix (translation in w), the three rows of its normal
+// matrix, colour and opacity, then roughness, metalness, flags (1 flat, 2 dark backs, 4 receives shadows).
+struct MachineOut {
+    float4 pos : SV_Position;
+    float3 world : WORLD;
+    float3 normal : NORMAL;
+    float3 colour : COLOR;
+    nointerpolation uint inst : INSTANCE;
+};
+
+[RootSignature(RS)]
+MachineOut machines_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
+    ModelVertex v = model_vertices[lod_step + id];  // the mesh's first vertex in lod_step, as for the trees
+    uint i = first + instance, k = i * 8;
+    float4 r0 = instances[k], r1 = instances[k + 1], r2 = instances[k + 2];
+    float4 p = float4(v.p, 1);
+    MachineOut o;
+    o.world = float3(dot(r0, p), dot(r1, p), dot(r2, p));
+    o.normal = float3(dot(instances[k + 3].xyz, v.n), dot(instances[k + 4].xyz, v.n), dot(instances[k + 5].xyz, v.n));
+    o.colour = v.c * instances[k + 6].rgb;
+    o.inst = i;
+    o.pos = mul(float4(o.world, 1), view_proj);
+    return o;
+}
+
+// lit_standard with metalness: the diffuse colour times (1 - metalness), the specular colour from 0.04 towards
+// the albedo (three.js: diffuseColor * (1 - metalness), mix(vec3(0.04), diffuseColor, metalness)).
+float3 lit_metal(float3 albedo, float3 n, float roughness, float metalness, float3 world, float shadow) {
+    float3 v = normalize(eye - world);
+    float3 l = sun_dir, h = normalize(l + v);
+    float nl = saturate(dot(n, l)), nv = saturate(abs(dot(n, v)) + 1e-5), nh = saturate(dot(n, h)), vh = saturate(dot(v, h));
+    float a = max(roughness, 0.0525);
+    a *= a;
+    float a2 = a * a;
+    float dd = nh * nh * (a2 - 1) + 1;
+    float D = a2 / (PI * dd * dd);
+    float gv = nl * sqrt(a2 + (1 - a2) * nv * nv), gl = nv * sqrt(a2 + (1 - a2) * nl * nl);
+    float Vis = 0.5 / max(gv + gl, 1e-6);
+    float fres = exp2((-5.55473 * vh - 6.98316) * vh);
+    float3 f0 = lerp(float3(0.04, 0.04, 0.04), albedo, metalness);
+    float3 F = f0 * (1 - fres) + fres;
+    float3 hemi = lerp(hemi_ground, hemi_sky, 0.5 * n.y + 0.5) * hemi_intensity;
+    float3 sun = sun_colour * sun_intensity * nl * shadow;
+    return albedo * (1 - metalness) / PI * (hemi + sun) + F * (Vis * D) * sun;
+}
+
+[RootSignature(RS)]
+Targets machines_ps(MachineOut i, bool front : SV_IsFrontFace) {
+    uint k = i.inst * 8;
+    float4 tint = instances[k + 6], prm = instances[k + 7];
+    uint flags = asuint(prm.z);
+    float3 face = normalize(cross(ddy(i.world), ddx(i.world)));  // outside the branch: derivatives in uniform flow
+    float3 n;
+    if (flags & 1) {
+        n = dot(face, eye - i.world) < 0 ? -face : face;  // flatShading: the face's normal, towards the eye
+    } else {
+        n = normalize(i.normal);
+        if (!front) n = -n;
+    }
+    float3 albedo = i.colour;
+    if (!front && (flags & 2)) albedo *= 0.45;
+    float shadow = (flags & 4) ? sun_shadow(i.world, n) : 1;
+    Targets o;
+    o.colour = float4(fogged(lit_metal(albedo, n, prm.x, prm.y, i.world, shadow), i.world), tint.a);
+    o.what = 6;
+    o.normal = outline_normal(n, 1);
+    return o;
+}

@@ -3,9 +3,11 @@
 #include "profile.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 
 namespace app {
 namespace {
@@ -249,6 +251,64 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
             if (!rb) return std::unexpected(rb.error());
             r->rock_inst_ = std::move(*rb);
         }
+        // Machines: the fleet at its spawn spots; consecutive placements of one mesh (an instanced mesh's
+        // copies) in one draw.
+        {
+            ZoneScopedN("Machines");
+            r->fleet_ = machines::build_fleet(world.terrain(), models);
+            for (const auto& e : r->fleet_->errors) r->stats_.models_error += (r->stats_.models_error.empty() ? "" : "; ") + e;
+            r->stats_.machines = r->fleet_->machines;
+            const auto draws = r->fleet_->draws();
+            std::unordered_map<const machines::Mesh*, Mesh> ranges;
+            std::vector<float> inst;  // 32 floats a placement
+            for (size_t i = 0; i < draws.size();) {
+                size_t j = i;
+                while (j < draws.size() && draws[j].mesh == draws[i].mesh) ++j;
+                const machines::Mesh& mm = *draws[i].mesh;
+                const auto& g = mm.geo;
+                const bool has_c = mm.material.vertex_colours && g.colour.size() == g.position.size();
+                const bool has_n = g.normal.size() == g.position.size();
+                auto it = ranges.find(&mm);
+                if (it == ranges.end()) {
+                    const Mesh range{uint32_t(verts.size() / 9), g.vertices()};
+                    for (uint32_t k = 0; k < g.vertices(); ++k) {
+                        for (int c = 0; c < 3; ++c) verts.push_back(g.position[k * 3 + c]);
+                        for (int c = 0; c < 3; ++c) verts.push_back(has_c ? g.colour[k * 3 + c] : 1.f);
+                        for (int c = 0; c < 3; ++c) verts.push_back(has_n ? g.normal[k * 3 + c] : 0.f);
+                    }
+                    it = ranges.emplace(&mm, range).first;
+                }
+                const auto& mat = mm.material;
+                const uint32_t flags = (mat.flat || !has_n ? 1u : 0u) | (mat.dark_back ? 2u : 0u) | (mm.receive_shadow ? 4u : 0u);
+                MachineDraw md{it->second, uint32_t(inst.size() / 32), uint32_t(j - i), (mat.transparent ? 2u : 0u) + (mat.double_sided ? 1u : 0u),
+                               mm.cast_shadow};
+                for (size_t k = i; k < j; ++k) {
+                    const auto& e = draws[k].world.e;  // column-major
+                    for (int row = 0; row < 3; ++row)
+                        for (int col = 0; col < 4; ++col) inst.push_back(float(e[size_t(col * 4 + row)]));
+                    three::Mat3 nm;
+                    nm.get_normal_matrix(draws[k].world);
+                    for (int row = 0; row < 3; ++row) {
+                        for (int col = 0; col < 3; ++col) inst.push_back(float(nm.e[size_t(col * 3 + row)]));
+                        inst.push_back(0);
+                    }
+                    for (double c : {mat.colour.r, mat.colour.g, mat.colour.b, mat.opacity}) inst.push_back(float(c));
+                    inst.push_back(float(mat.roughness));
+                    inst.push_back(float(mat.metalness));
+                    inst.push_back(std::bit_cast<float>(flags));
+                    inst.push_back(0);
+                }
+                r->machine_draws_.push_back(md);
+                i = j;
+            }
+            r->stats_.machine_meshes = uint32_t(ranges.size());
+            r->stats_.machine_instances = uint32_t(inst.size() / 32);
+            if (!inst.empty()) {
+                auto mb = upload(inst.data(), inst.size() * 4, L"machine instances");
+                if (!mb) return std::unexpected(mb.error());
+                r->machine_inst_ = std::move(*mb);
+            }
+        }
         if (!verts.empty()) {
             auto vb = upload(verts.data(), verts.size() * 4, L"model vertices");
             if (!vb) return std::unexpected(vb.error());
@@ -316,6 +376,34 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         auto rocks = gpu::graphics_pipeline(dv, g, L"rocks");
         if (!rocks) return std::unexpected(rocks.error());
         r->rocks_ = std::move(*rocks);
+        // Machines: single-sided materials with their back faces culled (three.js FrontSide; counter-clockwise
+        // in three.js is clockwise on the render target, Direct3D's front), double-sided ones from both sides.
+        g.vs = gpu::shaders::scene_machines_vs();
+        g.ps = gpu::shaders::scene_machines_ps();
+        g.cull = D3D12_CULL_MODE_BACK;
+        auto mach = gpu::graphics_pipeline(dv, g, L"machines");
+        if (!mach) return std::unexpected(mach.error());
+        r->machines_ = std::move(*mach);
+        g.cull = D3D12_CULL_MODE_NONE;
+        auto mach2 = gpu::graphics_pipeline(dv, g, L"machines, double sided");
+        if (!mach2) return std::unexpected(mach2.error());
+        r->machines_double_ = std::move(*mach2);
+        {
+            // The glass: blended over what is behind, not in the depth buffer, nor in the outline pass or
+            // what-is-where target.
+            gpu::GraphicsDesc gl = g;
+            gl.depth_write = false;
+            gl.alpha_blend = true;
+            gl.write_mask[1] = gl.write_mask[2] = 0;
+            gl.cull = D3D12_CULL_MODE_BACK;
+            auto glass = gpu::graphics_pipeline(dv, gl, L"machine glass");
+            if (!glass) return std::unexpected(glass.error());
+            r->glass_ = std::move(*glass);
+            gl.cull = D3D12_CULL_MODE_NONE;
+            auto glass2 = gpu::graphics_pipeline(dv, gl, L"machine glass, double sided");
+            if (!glass2) return std::unexpected(glass2.error());
+            r->glass_double_ = std::move(*glass2);
+        }
         g.vs = gpu::shaders::scene_far_vs();
         g.ps = gpu::shaders::scene_ground_ps();
         auto land = gpu::graphics_pipeline(dv, g, L"far terrain");
@@ -352,6 +440,10 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         auto rs = gpu::graphics_pipeline(dv, s, L"rocks shadow");
         if (!rs) return std::unexpected(rs.error());
         r->rocks_shadow_ = std::move(*rs);
+        s.vs = gpu::shaders::scene_machines_vs();
+        auto ms = gpu::graphics_pipeline(dv, s, L"machines shadow");
+        if (!ms) return std::unexpected(ms.error());
+        r->machines_shadow_ = std::move(*ms);
         auto comp = gpu::compute_pipeline(dv, gpu::shaders::composite_cs(), L"composite");
         if (!comp) return std::unexpected(comp.error());
         r->composite_ = std::move(*comp);
@@ -699,6 +791,24 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         }
     };
 
+    // Machines: every placement drawn (a few hundred); the casters into the shadow map. Opaque first, the
+    // glass after the grains.
+    stats_.machine_draws = stats_.machine_shadow_draws = 0;
+    auto draw_machines = [&](bool shadow, bool glass) {
+        if (machine_draws_.empty()) return;
+        cl->SetGraphicsRootShaderResourceView(kTrees, machine_inst_.res->GetGPUVirtualAddress());
+        const gpu::Pipeline* set = nullptr;
+        for (const auto& md : machine_draws_) {
+            if (shadow ? !md.cast : (md.pass >= 2) != glass) continue;
+            const gpu::Pipeline* p = shadow ? &machines_shadow_ : md.pass == 0 ? &machines_ : md.pass == 1 ? &machines_double_ : md.pass == 2 ? &glass_ : &glass_double_;
+            if (p != set) cl->SetPipelineState((set = p)->pso.Get());
+            const DrawConstants dc{md.first, md.mesh.first, 1, 0};
+            cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
+            cl->DrawInstanced(md.mesh.count, md.count, 0, 0);
+            ++(shadow ? stats_.machine_shadow_draws : stats_.machine_draws);
+        }
+    };
+
     // ---- The scene.
     gpu::Marker mk(cl, L"Scene");
     timer.begin(cl, slot, "scene");
@@ -755,6 +865,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             chunks(ground_shadow_, 1, shadow_first, shadow_count);
             draw_models(trees_shadow_, shadow_draws, kTreeShadowListAt, tree_inst_);
             draw_models(rocks_shadow_, rock_shadow_draws, kTreeShadowListAt, rock_inst_);
+            draw_machines(true, false);
             if (v.n_grains) {
                 cl->SetPipelineState(grains_shadow_.pso.Get());
                 cl->DrawInstanced(24, v.n_grains, 0, 0);
@@ -798,10 +909,12 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     }
     draw_models(trees_, tree_draws, kTreeListAt, tree_inst_);
     draw_models(rocks_, rock_draws, kTreeListAt, rock_inst_);
+    draw_machines(false, false);
     if (v.n_grains) {
         cl->SetPipelineState(grains_.pso.Get());
         cl->DrawInstanced(24, v.n_grains, 0, 0);
     }
+    draw_machines(false, true);
     chunks(water_, 2, first, stats_.chunks);
     for (int k = 0; k < 6; ++k) reads[k]->transition(cl, was[k]);
     timer.end(cl, slot);
@@ -840,7 +953,7 @@ uint64_t Renderer::bytes() const {
         const auto desc = r.res->GetDesc();
         return dev_->raw()->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
     };
-    uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(shadow_) + alloc(normals_) + alloc(frame_buf_) + alloc(model_vb_) + alloc(tree_inst_) +
+    uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(shadow_) + alloc(normals_) + alloc(frame_buf_) + alloc(model_vb_) + alloc(tree_inst_) + alloc(machine_inst_) +
                  alloc(rock_inst_) + alloc(far_vb_) + alloc(far_ib_);
     for (const auto& i : index_) b += alloc(i);
     for (auto s : up_size_) b += s;

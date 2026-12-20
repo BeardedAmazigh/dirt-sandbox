@@ -52,6 +52,8 @@ Bytecode scene_trees_vs();
 Bytecode scene_trees_ps();
 Bytecode scene_rocks_vs();
 Bytecode scene_rocks_ps();
+Bytecode scene_machines_vs();
+Bytecode scene_machines_ps();
 Bytecode scene_far_vs();
 Bytecode composite_cs();
 Bytecode blit_vs();

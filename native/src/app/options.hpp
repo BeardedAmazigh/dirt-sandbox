@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace app {
 
@@ -19,6 +20,7 @@ struct Options {
     std::string report;         // --report FILE (JSON)
     uint32_t warmup = 60;       // --warmup N: frames left out of the run's measurements (loading, first uploads)
     std::string trace;          // --trace FILE: one CSV row per measured frame
+    std::optional<std::pair<double, double>> look;  // --look X Z: the camera's target there (default: the trench)
 };
 
 /// Parses argv; on a bad argument returns nullopt and sets `error`.

@@ -14,12 +14,15 @@
 // Phase 6.4: the boulders and the big rocks (scenery.ts Boulders and Rocks, placed bit for bit; the boulders
 // where they were seated, until the physics moves them), the land beyond the map (createFarTerrain) and the
 // trees on it.
+// Phase 6.5a: the machines (machines/fleet.hpp: the browser's rigs, bit for bit, at their spawn spots, at
+// rest), each shown mesh once per placement with its material; the glass blended after the rest.
 #pragma once
 
 #include "core/jobs.hpp"
 #include "gpu/d3d12.hpp"
 #include "gpu/pipelines.hpp"
 #include "gpu/world_gpu.hpp"
+#include "machines/fleet.hpp"
 #include "render/model_pack.hpp"
 #include "render/view.hpp"
 #include "scenery/forest.hpp"
@@ -77,6 +80,8 @@ public:
         uint32_t boulders = 0, rocks = 0;      // loose and fixed
         uint32_t rocks_drawn = 0, rocks_shadow = 0;  // this frame (both kinds)
         uint32_t far_triangles = 0;            // the land beyond the map
+        uint32_t machines = 0, machine_meshes = 0, machine_instances = 0;  // on the site; meshes; placed meshes
+        uint32_t machine_draws = 0, machine_shadow_draws = 0;  // draw calls this frame
         std::string models_error;              // why the trees or rocks are missing, if they are
         uint64_t triangles = 0;                // ground, this frame (water draws as many again)
         uint64_t recoloured = 0, uploaded_bytes = 0;  // vertices and bytes, all frames
@@ -109,7 +114,7 @@ private:
     std::array<gpu::Resource, 4> index_;
     std::array<uint32_t, 4> index_count_{};
     gpu::Pipeline sky_, ground_, water_, grains_, composite_, ground_shadow_, grains_shadow_, trees_, trees_shadow_, rocks_,
-        rocks_shadow_, far_;
+        rocks_shadow_, far_, machines_, machines_double_, glass_, glass_double_, machines_shadow_;
     gpu::Resource hdr_, what_, depth_, shadow_, normals_;
     std::optional<gpu::DescriptorHeap> rtv_, dsv_;
     gpu::DescriptorHeap::Slot hdr_srv_, what_srv_, shadow_srv_, normals_srv_, depth_srv_;
@@ -133,6 +138,17 @@ private:
     std::vector<Mesh> rock_meshes_;
     std::vector<RockBound> rocks_cpu_;
     gpu::Resource rock_inst_;
+    // Machines: the fleet's rigs, each mesh's vertices (in the models' vertex buffer), and per draw its
+    // placements' instances (scene.hlsl machines_vs) in a buffer of their own. Pass: 0 opaque, 1 opaque from
+    // both sides, 2 glass, 3 glass from both sides.
+    struct MachineDraw {
+        Mesh mesh;
+        uint32_t first = 0, count = 0, pass = 0;
+        bool cast = true;
+    };
+    std::unique_ptr<machines::Fleet> fleet_;
+    std::vector<MachineDraw> machine_draws_;
+    gpu::Resource machine_inst_;
     // The land beyond the map: vertices (position, colour, normal, rockiness) and 32-bit indices.
     gpu::Resource far_vb_, far_ib_;
     uint32_t far_indices_ = 0;

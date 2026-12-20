@@ -208,8 +208,13 @@ std::expected<void, std::string> App::init_world() {
     auto rd = Renderer::create(d, *ring_, *srv_, *sim_, jobs_.get(), swap_->width(), swap_->height(), models);
     if (!rd) return std::unexpected("3D view: " + err(rd.error()));
     renderer_ = std::move(*rd);
-    // The camera starts on the demo's trench, as the browser's starts on the excavator.
-    cam_.target = {demo_.x, sim_->terrain().height_at(demo_.x, demo_.z + demo_.dir * 5) + 2.2, demo_.z + demo_.dir * 5};
+    // The camera starts on the demo's trench, as the browser's starts on the excavator (--look: elsewhere, from
+    // farther away).
+    if (opt_.look) cam_.dist = 28;
+    {
+        const auto [ax, az] = look_at_xz();
+        cam_.target = {ax, sim_->terrain().height_at(ax, az) + 2.2, az};
+    }
     auto gb = d.buffer(uint64_t(kFrames) * kMaxViewGrains * 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
                        D3D12_RESOURCE_FLAG_NONE, L"view grains");
     if (!gb) return std::unexpected(err(gb.error()));
@@ -467,7 +472,8 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     auto ground = [&](double gx, double gz) {
         return std::abs(gx) < T::HALF - T::CELL && std::abs(gz) < T::HALF - T::CELL ? t.height_at(gx, gz) : -1e9;
     };
-    const render::Vec3 aim{demo_.x, ground(demo_.x, demo_.z + demo_.dir * 5) + 2.2, demo_.z + demo_.dir * 5};
+    const auto [ax, az] = look_at_xz();
+    const render::Vec3 aim{ax, ground(ax, az) + 2.2, az};
     cam_.target = cam_.target + (aim - cam_.target) * (1 - std::exp(-dt * 6));
     view_time_ += dt;
     Renderer::View v;
@@ -560,6 +566,8 @@ void App::world_overlay() {
                     r.trees_hidden, r.tree_draws);
         ImGui::Text("  rocks: %u boulders, %u bedded; %u drawn, %u casting shadows; far terrain %u triangles", r.boulders, r.rocks,
                     r.rocks_drawn, r.rocks_shadow, r.far_triangles);
+        ImGui::Text("  machines: %u (%u meshes, %u placed); %u draws, %u into the shadow map", r.machines, r.machine_meshes, r.machine_instances,
+                    r.machine_draws, r.machine_shadow_draws);
         ImGui::Text("  ground colours: whole map in %.0f ms at start; %.2f ms this frame; %.1f M vertices recoloured, %.1f MB up",
                     r.startup_colour_ms, r.colour_ms, r.recoloured / 1e6, r.uploaded_bytes / 1048576.0);
     }
@@ -610,10 +618,12 @@ void App::smoke_checks() {
     // The 3D view: mostly ground, some water in and by the trench, grains, and every pixel drawn by something.
     const uint64_t px = uint64_t(swap_->width()) * swap_->height();
     expect(capture_.terrain_pixels > px / 10, std::format("{} ground pixels of {}", capture_.terrain_pixels, px));
-    expect(capture_.water_pixels > 1000, std::format("{} water pixels in the frame", capture_.water_pixels));
-    // A grain is about 0.1 m across: a pixel or two at the camera's distance, so ask for a quarter of a pixel each.
-    expect(view_count_ == 0 || (capture_.grain_pixels > 0 && capture_.grain_pixels * 4 >= view_count_),
-           std::format("{} grain pixels for {} grains", capture_.grain_pixels, view_count_));
+    if (!opt_.look) {  // the trench: water and grains in the picture
+        expect(capture_.water_pixels > 1000, std::format("{} water pixels in the frame", capture_.water_pixels));
+        // A grain is about 0.1 m across: a pixel or two at the camera's distance, so ask for a quarter of a pixel each.
+        expect(view_count_ == 0 || (capture_.grain_pixels > 0 && capture_.grain_pixels * 4 >= view_count_),
+               std::format("{} grain pixels for {} grains", capture_.grain_pixels, view_count_));
+    }
     expect(capture_.background_pixels == 0, std::format("{} pixels drawn by nothing", capture_.background_pixels));
     const auto& rs = renderer_->stats();
     expect(rs.chunks[0] > 0 && rs.culled > 0, std::format("chunks {} {} {} {}, {} culled", rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled));
@@ -625,6 +635,11 @@ void App::smoke_checks() {
     expect(rs.boulders == 190 && rs.rocks == 85 && rs.rocks_drawn > 0 && capture_.rock_pixels > 50,
            std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));
     expect(rs.far_triangles == 180000, std::format("far terrain: {} triangles", rs.far_triangles));
+    expect(rs.machines == 15 && rs.machine_instances > 300 && rs.machine_meshes > 200,
+           std::format("{} machines, {} meshes, {} placed", rs.machines, rs.machine_meshes, rs.machine_instances));
+    expect(!opt_.look || (rs.machine_draws > 0 && rs.machine_shadow_draws > 0 && capture_.machine_pixels > 2000),
+           std::format("looking at the machines: {} draws, {} into the shadow map, {} machine pixels", rs.machine_draws,
+                       rs.machine_shadow_draws, capture_.machine_pixels));
 }
 
 gpu::Result<> App::capture_check() {
@@ -676,6 +691,7 @@ gpu::Result<> App::capture_check() {
                     case 3: ++capture_.grain_pixels; break;
                     case 4: ++capture_.tree_pixels; break;
                     case 5: ++capture_.rock_pixels; break;
+                    case 6: ++capture_.machine_pixels; break;
                     default: ++capture_.background_pixels; break;
                 }
             } else if (std::abs(r - bg[0]) <= 1 && std::abs(g - bg[1]) <= 1 && std::abs(b - bg[2]) <= 1) ++capture_.background_pixels;
@@ -823,7 +839,7 @@ void App::write_report(int exit_code) {
         const auto& rs = renderer_->stats();
         scene = std::format(
             R"J("scene": "phase 6 view of the world (scripted river-bank trench)",
-  "view": {{"chunks_by_detail": [{}, {}, {}, {}], "chunks_culled": {}, "shadow_chunks": {}, "trees": {}, "trees_far": {}, "boulders": {}, "rocks": {}, "rocks_drawn": {}, "rocks_shadow": {}, "far_triangles": {}, "trees_by_tier": [{}, {}, {}, {}], "trees_shadow": {}, "trees_hidden": {}, "tree_draws": {}, "ground_triangles": {}, "startup_colour_ms": {:.1f},
+  "view": {{"chunks_by_detail": [{}, {}, {}, {}], "chunks_culled": {}, "shadow_chunks": {}, "trees": {}, "trees_far": {}, "boulders": {}, "rocks": {}, "rocks_drawn": {}, "rocks_shadow": {}, "far_triangles": {}, "machines": {}, "machine_meshes": {}, "machine_instances": {}, "machine_draws": {}, "machine_shadow_draws": {}, "trees_by_tier": [{}, {}, {}, {}], "trees_shadow": {}, "trees_hidden": {}, "tree_draws": {}, "ground_triangles": {}, "startup_colour_ms": {:.1f},
             "recoloured_vertices": {}, "colour_uploaded_mb": {:.3f}, "camera": [{:.2f}, {:.2f}, {:.2f}]}},
   "world": {{"steps": {}, "frames": {}, "collider_tiles_rebuilt": {}, "rapier_bodies": {}, "rapier_colliders": {},
             "last_step_ms": {{"scene": {:.4f}, "grains": {:.4f}, "rapier": {:.4f}, "slumping": {:.4f}}}, "colliders_ms": {:.4f}}},
@@ -831,7 +847,7 @@ void App::write_report(int exit_code) {
   "water": {{"ticks": {}, "bands": {}, "ground_uploads": {}, "ground_uploaded_mb": {:.3f}, "trench_depth_m": {:.3f},
             "gpu_mb": {:.1f}, "tiles_worked": {}, "tiles_total": {}}},
   "gpu_memory_mb": {{"water": {:.1f}, "ground_mirror": {:.1f}, "grains": {:.1f}, "view": {:.1f}, "tracked_total": {:.1f}}},)J",
-            rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled, rs.shadow_chunks, rs.trees, rs.trees_far, rs.boulders, rs.rocks, rs.rocks_drawn, rs.rocks_shadow, rs.far_triangles, rs.trees_drawn[0], rs.trees_drawn[1], rs.trees_drawn[2], rs.trees_drawn[3], rs.trees_shadow, rs.trees_hidden, rs.tree_draws, rs.triangles, rs.startup_colour_ms, rs.recoloured,
+            rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled, rs.shadow_chunks, rs.trees, rs.trees_far, rs.boulders, rs.rocks, rs.rocks_drawn, rs.rocks_shadow, rs.far_triangles, rs.machines, rs.machine_meshes, rs.machine_instances, rs.machine_draws, rs.machine_shadow_draws, rs.trees_drawn[0], rs.trees_drawn[1], rs.trees_drawn[2], rs.trees_drawn[3], rs.trees_shadow, rs.trees_hidden, rs.tree_draws, rs.triangles, rs.startup_colour_ms, rs.recoloured,
             rs.uploaded_bytes / 1048576.0, cam_.target.x, cam_.target.y, cam_.target.z,
             s.steps, s.frames, s.tiles_rebuilt, rc ? rc->bodies : 0, rc ? rc->colliders : 0, s.actors_ms, s.grains_ms,
             s.rapier_ms, s.relax_ms, s.colliders_ms, gpu_grains_ ? "gpu" : "cpu", sim_->grains().count(), demo_.spilled,
@@ -859,7 +875,7 @@ void App::write_report(int exit_code) {
   "gpu_spans_last_frame": [{}],
   {}
   {}
-  "capture": {{"done": {}, "grain_pixels": {}, "terrain_pixels": {}, "water_pixels": {}, "sky_pixels": {}, "tree_pixels": {}, "rock_pixels": {}, "background_pixels": {}}},
+  "capture": {{"done": {}, "grain_pixels": {}, "terrain_pixels": {}, "water_pixels": {}, "sky_pixels": {}, "tree_pixels": {}, "rock_pixels": {}, "machine_pixels": {}, "background_pixels": {}}},
   "note": "WARP and CI runners measure correctness, not performance"
 }}
 )",
@@ -869,7 +885,7 @@ void App::write_report(int exit_code) {
         info.wave_lanes_min, info.wave_lanes_max, info.tearing, mem.local_usage / 1048576.0, mem.local_budget / 1048576.0,
         mem.shared_usage / 1048576.0, frames_, steps_, swap_ ? swap_->width() : 0, swap_ ? swap_->height() : 0,
         cpu_frame_ms_, world_ms_, gpu_ms_, spans, run_json(), scene, capture_.done,
-        capture_.grain_pixels, capture_.terrain_pixels, capture_.water_pixels, capture_.sky_pixels, capture_.tree_pixels, capture_.rock_pixels, capture_.background_pixels);
+        capture_.grain_pixels, capture_.terrain_pixels, capture_.water_pixels, capture_.sky_pixels, capture_.tree_pixels, capture_.rock_pixels, capture_.machine_pixels, capture_.background_pixels);
 }
 
 }  // namespace app

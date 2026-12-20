@@ -1,6 +1,8 @@
 #include "app/options.hpp"
 
 #include <charconv>
+#include <cmath>
+#include <cstdlib>
 #include <string_view>
 
 namespace app {
@@ -11,7 +13,7 @@ static bool to_u32(std::string_view s, uint32_t& out) {
 }
 
 const char* usage() {
-    return "dirt_native [--warp] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv]";
+    return "dirt_native [--warp] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z]";
 }
 
 std::optional<Options> parse(int argc, char** argv, std::string& error) {
@@ -33,6 +35,19 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
         else if (a == "--grains") ok = next(o.grains) && o.grains <= 200000;
         else if (a == "--smoke") ok = next(o.smoke_frames) && o.smoke_frames > 0;
         else if (a == "--warmup") ok = next(o.warmup);
+        else if (a == "--look") {
+            auto num = [&](double& v) {
+                if (i + 1 >= argc) return false;
+                char* end = nullptr;
+                v = std::strtod(argv[i + 1], &end);
+                if (end == argv[i + 1] || *end || !std::isfinite(v) || std::abs(v) > 1000) return false;
+                ++i;
+                return true;
+            };
+            double x = 0, z = 0;
+            ok = num(x) && num(z);
+            if (ok) o.look = std::pair{x, z};
+        }
         else if (a == "--report" || a == "--trace") {
             ok = i + 1 < argc;
             if (ok) (a == "--report" ? o.report : o.trace) = argv[++i];
