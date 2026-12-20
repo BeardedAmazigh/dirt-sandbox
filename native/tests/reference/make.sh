@@ -63,3 +63,9 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_forest_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
+
+# The boulders, big rocks and far terrain (scenery.ts): rocks_ref.bin.
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_rocks_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"
