@@ -86,3 +86,8 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_machines_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
+# The driving reference runs the browser's Car and DumpTruck on the real map (about 10 s): driving_ref.f64.
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_driving_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"

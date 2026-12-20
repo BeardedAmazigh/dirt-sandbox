@@ -196,6 +196,15 @@ endif()
 add_test(NAME grains_mirror COMMAND dirt_grains_mirror_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
 # The game loop (sim::World): terrain, Rapier, grains and slumping in the browser's order, against the browser.
+# The wheeled machines driven in the native loop, against the browser's own classes (driving_ref.f64).
+add_executable(dirt_driving_tests tests/driving_tests.cpp)
+target_link_libraries(dirt_driving_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_driving_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_driving_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME driving COMMAND dirt_driving_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
 add_executable(dirt_sim_world_tests tests/sim_world_tests.cpp)
 target_link_libraries(dirt_sim_world_tests PRIVATE dirt_sim)
 add_test(NAME sim_world COMMAND dirt_sim_world_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)

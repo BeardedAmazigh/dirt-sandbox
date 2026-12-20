@@ -165,6 +165,8 @@ public:
     double floor_at(double z) const;
     double depth_at(double x, double z) const;
     double volume() const;
+    /// Centre of the heap's mass in the bed's frame (massCentre); false when empty.
+    bool mass_centre(Vec3& out) const;
     void deposit(double x, double z, double vol);
     void fill(double vol);
     void relax(int passes = 2);

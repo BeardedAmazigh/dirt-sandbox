@@ -8,6 +8,7 @@
 
 #include "machines/rig.hpp"
 #include "render/model_pack.hpp"
+#include "sim/granular.hpp"
 
 #include <map>
 #include <optional>
@@ -45,6 +46,23 @@ inline Geo raw_geo(const render::RawPart& r) {
 }
 
 // ---------------------------------------------------------------- trucks
+/// What a truck is for the physics (truckModel.ts TruckGeometry['truck']): name, weights, hull outlines.
+struct TruckSpec {
+    std::string name, model;
+    double mass_frame = 0, mass_front = 0, mass_body = 0;
+    std::vector<std::array<double, 3>> frame_hull, cab_hull;  // machine frame
+    double frame_bottom = 0, plough[2] = {0, 0};
+    double tip_max = 0, capacity = 0;  // rad; m³ heaped
+    double scale = 1;                  // running gear against the first truck: tyres, engine, brakes
+};
+/// truckModel.ts sides(h, pts): the outline (y, z) at x = -h, then at x = +h.
+inline std::vector<std::array<double, 3>> hull_sides(double h, std::initializer_list<std::array<double, 2>> pts) {
+    std::vector<std::array<double, 3>> out;
+    for (double x : {-h, h})
+        for (const auto& p : pts) out.push_back({x, p[0], p[1]});
+    return out;
+}
+
 struct TruckGeometry {
     double axleY, z0, groundY;
     struct {
@@ -58,19 +76,57 @@ struct TruckGeometry {
     double paint_hue[2], paint_v;
     std::optional<Rgb> paint_tint;
     double paint_grey = 1;
+    sim::BedSpec bed{};  // the load space, model coordinates (the rig makes it relative to the hinge)
+    TruckSpec truck{};
 };
 /// TRUCK_DT25: the six-wheeler with the long bonnet.
 inline const TruckGeometry& truck_dt25() {
-    static const TruckGeometry g{1.155, -1.915, 0.52, {1.26, 3.925, 0.38, 1.195, {-1.075, -2.755}, 0.79, 0.635, 1.0},
-                                 {0, 1.951, -3.59}, {0, 1.83, -0.81}, {0, 2.05, -2.18}, {"ram2", "ram1"}, {0, 30}, 0.8,
-                                 std::nullopt, 1.5};
+    static const TruckGeometry g = [] {
+        constexpr double DEG = 3.141592653589793 / 180;
+        TruckGeometry t{1.155, -1.915, 0.52, {1.26, 3.925, 0.38, 1.195, {-1.075, -2.755}, 0.79, 0.635, 1.0},
+                        {0, 1.951, -3.59}, {0, 1.83, -0.81}, {0, 2.05, -2.18}, {"ram2", "ram1"}, {0, 30}, 0.8,
+                        std::nullopt, 1.5, {}, {}};
+        t.bed = {1.4, -4.6, -3.98, 0.33, 2.33, 2.52, 2.21, 3.3, 3.5, 0.06};
+        t.truck.name = "DUMP TRUCK";
+        t.truck.model = "DT-25";
+        t.truck.mass_frame = 3800;
+        t.truck.mass_front = 4300;
+        t.truck.mass_body = 3600;
+        t.truck.frame_hull = hull_sides(0.55, {{-0.15, 4.9}, {-0.15, -1.2}, {0.18, -2.3}, {0.45, -2.3}, {0.45, 4.9}});
+        t.truck.cab_hull = hull_sides(1.3, {{-0.05, 3.95}, {-0.05, 6.35}, {0.3, 7.3}, {2.15, 7.25}, {2.15, 3.95}});
+        t.truck.frame_bottom = -0.15;
+        t.truck.plough[0] = -2.0;
+        t.truck.plough[1] = 4.6;
+        t.truck.tip_max = 52 * DEG;
+        t.truck.capacity = 13;
+        t.truck.scale = 1;
+        return t;
+    }();
     return g;
 }
 /// TRUCK_HT30: the forward-control six-wheeler.
 inline const TruckGeometry& truck_ht30() {
-    static const TruckGeometry g{0.72, -2.97, -0.05, {1.505, 3.10, 0.43, 1.315, {-2.05, -3.89}, 0.97, 0.77, 1.25},
-                                 {0, 1.80, -4.56}, {0, 1.60, 0.385}, {0, 3.93, 1.0}, {"ram1", "ram2", "ram3", "ram4"}, {0, 30}, 0.7,
-                                 Rgb{1.0, 0.93, 0.82}, 1};
+    static const TruckGeometry g = [] {
+        constexpr double DEG = 3.141592653589793 / 180;
+        TruckGeometry t{0.72, -2.97, -0.05, {1.505, 3.10, 0.43, 1.315, {-2.05, -3.89}, 0.97, 0.77, 1.25},
+                        {0, 1.80, -4.56}, {0, 1.60, 0.385}, {0, 3.93, 1.0}, {"ram1", "ram2", "ram3", "ram4"}, {0, 30}, 0.7,
+                        Rgb{1.0, 0.93, 0.82}, 1, {}, {}};
+        t.bed = {1.55, -5.85, -3.48, -0.45, 1.80, 2.30, 1.68, 3.48, 3.95, 0.06};
+        t.truck.name = "HAUL TRUCK";
+        t.truck.model = "HT-30";
+        t.truck.mass_frame = 4600;
+        t.truck.mass_front = 5200;
+        t.truck.mass_body = 4800;
+        t.truck.frame_hull = hull_sides(0.6, {{-0.1, 7.0}, {-0.1, -1.2}, {0.3, -2.1}, {0.96, -2.1}, {0.96, 7.0}});
+        t.truck.cab_hull = hull_sides(1.25, {{-0.05, 4.2}, {-0.05, 7.2}, {0.3, 7.85}, {1.9, 7.85}, {2.94, 5.8}, {2.94, 4.2}});
+        t.truck.frame_bottom = -0.1;
+        t.truck.plough[0] = -1.6;
+        t.truck.plough[1] = 4.9;
+        t.truck.tip_max = 50 * DEG;
+        t.truck.capacity = 20;
+        t.truck.scale = 1.25;
+        return t;
+    }();
     return g;
 }
 
@@ -85,6 +141,9 @@ struct WheelNode {
 struct TruckRig {
     Rig rig;
     std::vector<WheelNode> wheels;
+    double kingpin_x = 0;      // each steered wheel's kingpin, machine frame (x is ± per side)
+    sim::BedSpec bed{};        // the body's load space, in the body's frame (relative to the hinge)
+    const TruckSpec* spec = nullptr;
     int body = -1, ram = -1;
     std::vector<int> stages;
     Vec3 hinge, base, end_local;
@@ -193,6 +252,13 @@ inline std::optional<TruckRig> load_truck_rig(const std::string& path, const Tru
             mesh(w.obj, names[k][left ? 0 : 1], c);
             t.wheels.push_back(w);
         }
+    // The load space, relative to the hinge.
+    const double hy = G0.hinge[1], hz = G0.hinge[2];
+    const sim::BedSpec& b = G0.bed;
+    t.bed = {b.half_w, b.z_tail - hz, b.z_ramp - hz, b.z_front - hz, b.floor_y - hy, b.lip_y - hy, b.bottom_y - hy,
+             b.wall_top - hy, b.front_top - hy, b.wall};
+    t.kingpin_x = G0.wheels.kingpin;
+    t.spec = &G0.truck;
     t.pose(0, 0, 0);
     return t;
 }
@@ -222,6 +288,7 @@ inline const CarGeometry& car_cw() {
 struct CarRig {
     Rig rig;
     std::vector<WheelNode> wheels;
+    double kingpin_x = 0;
     void pose(double steer_l, double steer_r) {
         for (const auto& w : wheels)
             if (w.steer >= 0) rig.set_rotation_y(w.steer, w.left ? steer_l : steer_r);
@@ -298,6 +365,7 @@ inline std::optional<CarRig> load_car_rig(const std::string& path, const CarGeom
             mesh(w.obj, std::string("wheel") + (front ? "F" : "R") + (left ? "L" : "R"), ctr);
             c.wheels.push_back(w);
         }
+    c.kingpin_x = geo.kingpin;
     return c;
 }
 

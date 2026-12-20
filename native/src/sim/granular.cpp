@@ -352,6 +352,23 @@ double Bed::volume() const {
     for (const float p : pour) v += p;
     return v;
 }
+bool Bed::mass_centre(Vec3& out) const {
+    const auto& s = spec;
+    double m = 0, x = 0, y = 0, z = 0;
+    for (int iz = 0; iz < nz; ++iz)
+        for (int ix = 0; ix < nx; ++ix) {
+            const double d = h[size_t(iz) * size_t(nx) + size_t(ix)];
+            if (d <= 0) continue;
+            const double c = s.z_tail + (iz + 0.5) * cz;
+            m += d;
+            x += d * (-s.half_w + (ix + 0.5) * cx);
+            y += d * (floor_at(c) + d / 2);
+            z += d * c;
+        }
+    if (m < 1e-6) return false;
+    out.set(x / m, y / m, z / m);
+    return true;
+}
 void Bed::deposit(double x, double z, double vol) {
     const auto& s = spec;
     const int ix = int(clamp(std::floor((x + s.half_w) / cx), 0, nx - 1));
