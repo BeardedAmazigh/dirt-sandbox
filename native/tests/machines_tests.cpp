@@ -1,6 +1,7 @@
 // The machine rigs against the browser's (tests/reference/make_machines_reference.ts): for each machine, every
 // mesh in traversal order: material, shadow flags, world matrix at the rest pose, and its triangles
 // (vertex count and hashes of positions, colours and normals).
+#include "machines/crane_rig.hpp"
 #include "machines/grader_rig.hpp"
 #include "machines/loader_rig.hpp"
 #include "machines/wheeled_rigs.hpp"
@@ -75,6 +76,10 @@ int main(int argc, char** argv) {
         {"car CW", [&]() -> std::optional<Rig> { auto t = load_car_rig(models + "/wagon.glb", car_cw(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"loader", [&]() -> std::optional<Rig> { auto t = load_loader_rig(models + "/loader.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"grader", [&]() -> std::optional<Rig> { auto t = load_grader_rig(models + "/grader.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
+        {"crane TC-16", [&]() -> std::optional<Rig> { auto t = load_crane_rig(models + "/crane.glb", crane_tc16(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
+        {"crane TC-16 hook", [&]() -> std::optional<Rig> { auto t = load_crane_rig(models + "/crane.glb", crane_tc16(), &err); return t ? std::optional(t->hook) : std::nullopt; }},
+        {"crane MC-60", [&]() -> std::optional<Rig> { auto t = load_crane_rig(models + "/crane2.glb", crane_mc25(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
+        {"crane MC-60 hook", [&]() -> std::optional<Rig> { auto t = load_crane_rig(models + "/crane2.glb", crane_mc25(), &err); return t ? std::optional(t->hook) : std::nullopt; }},
     };
     const uint32_t n_rigs = r.get<uint32_t>();
     int fails = 0;
@@ -104,7 +109,7 @@ int main(int argc, char** argv) {
             ref.vertex_colours = r.get<uint8_t>();
             ref.flat = r.get<uint8_t>();
             ref.double_sided = r.get<uint8_t>();
-            const bool cast = r.get<uint8_t>(), receive = r.get<uint8_t>();
+            const bool cast = r.get<uint8_t>(), receive = r.get<uint8_t>(), shown = r.get<uint8_t>();
             double world[16];
             for (double& e : world) e = r.get<double>();
             const uint32_t nv = r.get<uint32_t>();
@@ -117,7 +122,7 @@ int main(int argc, char** argv) {
             const Mesh& m = rig->meshes[size_t(order[k])];
             Material mine = m.material;
             mine.dark_back = false;  // a shader change, not a material field
-            if (!(mine == ref) || cast != m.cast_shadow || receive != m.receive_shadow) {
+            if (!(mine == ref) || cast != m.cast_shadow || receive != m.receive_shadow || shown != rig->shown(m.node)) {
                 if (bad_mat < 3)
                     std::printf("  %s mesh %u: material differs (colour %.17g %.17g %.17g vs %.17g %.17g %.17g, rough %g/%g)\n", name.c_str(), k,
                                 mine.colour.r, mine.colour.g, mine.colour.b, ref.colour.r, ref.colour.g, ref.colour.b, mine.roughness, ref.roughness);

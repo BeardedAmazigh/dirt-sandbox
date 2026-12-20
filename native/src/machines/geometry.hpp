@@ -112,6 +112,69 @@ inline Geo box_geometry(double width, double height, double depth) {
     return g;
 }
 
+/// CylinderGeometry(radiusTop, radiusBottom, height, radialSegments, heightSegments) with both caps, unshared
+/// (toNonIndexed): positions and its own normals, in three.js's order (side, top cap, bottom cap).
+inline Geo cylinder_geometry(double radius_top, double radius_bottom, double height, int radial, int rows = 1) {
+    std::vector<double> v, n;
+    std::vector<uint32_t> idx;
+    uint32_t index = 0;
+    const double half = height / 2, theta_length = 3.141592653589793 * 2;
+    std::vector<std::vector<uint32_t>> rows_ix;
+    const double slope = (radius_bottom - radius_top) / height;
+    for (int y = 0; y <= rows; ++y) {
+        std::vector<uint32_t> row;
+        const double t = double(y) / rows;
+        const double radius = t * (radius_bottom - radius_top) + radius_top;
+        for (int x = 0; x <= radial; ++x) {
+            const double theta = double(x) / radial * theta_length + 0;
+            const double s = js::sin(theta), c = js::cos(theta);
+            v.insert(v.end(), {radius * s, -t * height + half, radius * c});
+            Vec3 nm{s, slope, c};
+            nm.normalize();
+            n.insert(n.end(), {nm.x, nm.y, nm.z});
+            row.push_back(index++);
+        }
+        rows_ix.push_back(row);
+    }
+    for (int x = 0; x < radial; ++x)
+        for (int y = 0; y < rows; ++y) {
+            const uint32_t a = rows_ix[y][x], b = rows_ix[y + 1][x], c = rows_ix[y + 1][x + 1], d = rows_ix[y][x + 1];
+            if (radius_top > 0 || y != 0) idx.insert(idx.end(), {a, b, d});
+            if (radius_bottom > 0 || y != rows - 1) idx.insert(idx.end(), {b, c, d});
+        }
+    auto cap = [&](bool top) {
+        const uint32_t centre_start = index;
+        const double radius = top ? radius_top : radius_bottom, sign = top ? 1 : -1;
+        for (int x = 1; x <= radial; ++x) {
+            v.insert(v.end(), {0, half * sign, 0});
+            n.insert(n.end(), {0, sign, 0});
+            ++index;
+        }
+        const uint32_t centre_end = index;
+        for (int x = 0; x <= radial; ++x) {
+            const double theta = double(x) / radial * theta_length + 0;
+            const double c = js::cos(theta), s = js::sin(theta);
+            v.insert(v.end(), {radius * s, half * sign, radius * c});
+            n.insert(n.end(), {0, sign, 0});
+            ++index;
+        }
+        for (int x = 0; x < radial; ++x) {
+            const uint32_t c = centre_start + uint32_t(x), i = centre_end + uint32_t(x);
+            if (top) idx.insert(idx.end(), {i, i + 1, c});
+            else idx.insert(idx.end(), {i + 1, i, c});
+        }
+    };
+    if (radius_top > 0) cap(true);
+    if (radius_bottom > 0) cap(false);
+    Geo g;
+    for (uint32_t i : idx)
+        for (int k = 0; k < 3; ++k) {
+            g.position.push_back(float(v[i * 3 + k]));
+            g.normal.push_back(float(n[i * 3 + k]));
+        }
+    return g;
+}
+
 /// computeBoundingBox: the least and greatest float position on each axis.
 struct Box3 {
     Vec3 min{INFINITY, INFINITY, INFINITY}, max{-INFINITY, -INFINITY, -INFINITY};

@@ -33,6 +33,7 @@ struct Node {
     int parent = -1;
     std::vector<int> children;
     int mesh = -1;  // index into Rig::meshes
+    bool visible = true;  // Object3D.visible: hidden with everything under it
     Mat4 matrix, world;
 };
 
@@ -86,6 +87,12 @@ struct Rig {
         else n.world = n.matrix;
         const Mat4 w = n.world;
         for (int c : n.children) update_world_from(c, &w);
+    }
+    /// Whether a node is drawn: it and every node above it visible.
+    bool shown(int i) const {
+        for (; i >= 0; i = nodes[size_t(i)].parent)
+            if (!nodes[size_t(i)].visible) return false;
+        return true;
     }
     /// The meshes in the order Object3D.traverse visits them (depth first, children in order).
     std::vector<int> traverse_meshes() const {

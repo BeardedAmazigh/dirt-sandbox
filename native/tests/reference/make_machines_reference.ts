@@ -16,6 +16,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { loadTruckRig, TRUCK_HT30 } from '../../../src/truckModel';
+import { loadCraneRig, CRANE_MC25 } from '../../../src/craneModel';
 import { loadGraderRig } from '../../../src/graderModel';
 import { loadLoaderRig } from '../../../src/loaderModel';
 import { loadCarRig, CAR_CW } from '../../../src/carModel';
@@ -62,6 +63,9 @@ function dump(name: string, model: THREE.Object3D) {
     f64(mat.roughness); f64(mat.metalness); f64(mat.opacity);
     u8(mat.transparent ? 1 : 0); u8(mat.vertexColors ? 1 : 0); u8(mat.flatShading ? 1 : 0); u8(mat.side === THREE.DoubleSide ? 1 : 0);
     u8(m.castShadow ? 1 : 0); u8(m.receiveShadow ? 1 : 0);
+    let shown = true;
+    for (let o: THREE.Object3D | null = m; o; o = o === model ? null : o.parent) shown &&= o.visible;
+    u8(shown ? 1 : 0);
     for (const e of m.matrixWorld.elements) f64(e);
     const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
     const p = vals(g.attributes.position as THREE.BufferAttribute), c = vals(g.attributes.color as THREE.BufferAttribute),
@@ -83,6 +87,10 @@ const rigs: [string, () => Promise<THREE.Object3D>][] = [
   ['car CW', async () => (await loadCarRig('wagon.glb', CAR_CW)).model],
   ['loader', async () => (await loadLoaderRig('loader.glb')).model],
   ['grader', async () => (await loadGraderRig('grader.glb')).model],
+  ['crane TC-16', async () => (await loadCraneRig('crane.glb')).model],
+  ['crane TC-16 hook', async () => (await loadCraneRig('crane.glb')).hook],
+  ['crane MC-60', async () => (await loadCraneRig('crane2.glb', CRANE_MC25)).model],
+  ['crane MC-60 hook', async () => (await loadCraneRig('crane2.glb', CRANE_MC25)).hook],
 ];
 u32(0x3148434d);
 u32(rigs.length);
