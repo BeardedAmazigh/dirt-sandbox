@@ -635,6 +635,15 @@ b.dragged)` adds left to right), and the backhoe's dug total (`moved += dl + dh`
 - `driving`'s app check builds ten machines and checks the nine idle ones stay put; the app's
   `--drive` smoke run expects ten.
 
+### CI results
+
+**Tests:** on commit `4f58a0a`, **36 of 36 tests pass on Windows** (MSVC), including the new `loader`,
+`grader` and `backhoe` and the three app smoke runs (`--drive` with ten machines), and **25 of 25 on Linux**
+(GCC).
+
+**Bit-exact under both compilers:** `loader` (213,652 values), `grader` (237,604) and `backhoe` (202,489)
+give 0 differences on both, as do `excavator` (551,156), `dozer` (737,365) and `driving` (195,840).
+
 ### Not in 6.5c-3
 
 - Boulders and logs pushing back on the buckets and blades, loads pressed into props, moving decks under a
