@@ -751,11 +751,13 @@ the browser's `contactPairsWith` / `contactPair` give them). `ffi` checks each (
 
 ### Bit for bit
 
-`make_boulders_reference.ts` runs the browser's `Boulders`, `Stones` and `Rocks` with a BZ-24 dozer and an
-excavator on the real map, `Math.random` seeded: the dozer drives into a seated boulder and pushes it, the
-excavator digs beside one and swings its bucket into it, the dozer's ripper turns up a stone that becomes a
-boulder. Each step: the inputs, both machines' state, the boulders awake and a hash of all their poses;
-every 30 steps every boulder's pose and velocity; at the end the terrain.
+`make_boulders_reference.ts` runs the browser's `Boulders`, `Stones` and `Rocks` with the BZ-24 dozer and the
+excavator on the real map, in the browser's step order, `Math.random` seeded: the dozer comes down the quarry
+floor with its blade in the ground into the rubble pile at the foot of the face, pushes, lifts, backs up and
+pushes again; the excavator, beside the pile, digs among the boulders and dumps to its side, three times; the
+grains report their cuts to `Stones`, and what they turn up becomes a boulder. Each step: the inputs, both
+machines' state, the boulders' count, those awake and a hash of all their poses; every 30 steps every
+boulder's pose; at the end the terrain.
 
 | Test | Values | Steps | Differences |
 |---|---|---|---|
