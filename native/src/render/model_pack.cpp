@@ -130,6 +130,15 @@ std::optional<ModelPack> load_model_pack(const std::string& path, std::string* e
     return pack;
 }
 
+std::string load_asset_extras(const std::string& path) {
+    cgltf_options opt{};
+    cgltf_data* data = nullptr;
+    if (cgltf_parse_file(&opt, path.c_str(), &data) != cgltf_result_success) return {};
+    std::string out = data->asset.extras.data ? data->asset.extras.data : "";
+    cgltf_free(data);
+    return out;
+}
+
 std::optional<std::vector<RawPart>> load_parts(const std::string& path, std::string* error) {
     auto fail = [&](const std::string& why) -> std::optional<std::vector<RawPart>> {
         if (error) *error = path + ": " + why;
@@ -174,8 +183,15 @@ std::optional<std::vector<RawPart>> load_parts(const std::string& path, std::str
                 if (col)
                     for (int k = 0; k < 3; ++k) part.colour.push_back(C[v * nc + k]);
             };
+            part.vertex_position = P;
+            if (col)
+                for (size_t v = 0; v < col->count; ++v)
+                    for (size_t k = 0; k < 3; ++k) part.vertex_colour.push_back(C[v * nc + k]);
             if (prim.indices)
-                for (size_t i = 0; i < prim.indices->count; ++i) put(cgltf_accessor_read_index(prim.indices, i));
+                for (size_t i = 0; i < prim.indices->count; ++i) {
+                    part.index.push_back(uint32_t(cgltf_accessor_read_index(prim.indices, i)));
+                    put(part.index.back());
+                }
             else
                 for (size_t v = 0; v < pos->count; ++v) put(v);
             // A node with one primitive is the mesh itself (named after the node); with several, a group of

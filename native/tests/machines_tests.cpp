@@ -3,6 +3,7 @@
 // (vertex count and hashes of positions, colours and normals).
 #include "machines/backhoe_rig.hpp"
 #include "machines/crane_rig.hpp"
+#include "machines/dozer_rig.hpp"
 #include "machines/grader_rig.hpp"
 #include "machines/loader_rig.hpp"
 #include "machines/wheeled_rigs.hpp"
@@ -82,6 +83,8 @@ int main(int argc, char** argv) {
         {"crane MC-60", [&]() -> std::optional<Rig> { auto t = load_crane_rig(models + "/crane2.glb", crane_mc25(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"crane MC-60 hook", [&]() -> std::optional<Rig> { auto t = load_crane_rig(models + "/crane2.glb", crane_mc25(), &err); return t ? std::optional(t->hook) : std::nullopt; }},
         {"backhoe", [&]() -> std::optional<Rig> { auto t = load_backhoe_rig(models + "/backhoe.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
+        {"dozer BZ-24", [&]() -> std::optional<Rig> { auto t = load_dozer_rig(models + "/dozer.glb", dozer_bz24(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
+        {"dozer CZ-7", [&]() -> std::optional<Rig> { auto t = load_dozer_rig(models + "/crawler.glb", dozer_cz7(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
     };
     const uint32_t n_rigs = r.get<uint32_t>();
     int fails = 0;
