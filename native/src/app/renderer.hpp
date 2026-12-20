@@ -7,7 +7,8 @@
 //   - into a linear HDR target with reversed depth, then the browser's composite (ACES, grade, vignette,
 //     sRGB) into the app's frame texture, which the app blits and draws its overlay over.
 // Phase 6.2: the ground's detail shader (groundMaterial) and the sun's shadows (a 2048 x 2048 depth map from
-// the sun, as scenery.ts sets it up). Not yet: ink outlines, watershade, models.
+// the sun, as scenery.ts sets it up), the free water's look (waterGpu.ts and watershade.ts). Not yet: ink
+// outlines, models.
 #pragma once
 
 #include "core/jobs.hpp"

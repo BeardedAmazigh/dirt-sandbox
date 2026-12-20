@@ -11,7 +11,7 @@
 // (sky 0, ground 1, water 2, grain 3) for the smoke checks.
 #include "common.hlsli"
 
-#define RS "CBV(b0), RootConstants(num32BitConstants=4, b1), SRV(t0), SRV(t1), SRV(t2), SRV(t3), SRV(t4), SRV(t5), SRV(t6), " \
+#define RS "CBV(b0), RootConstants(num32BitConstants=4, b1), SRV(t0), SRV(t1), SRV(t2), SRV(t3), SRV(t4), SRV(t5), SRV(t6), SRV(t8), SRV(t9), " \
            "DescriptorTable(SRV(t7), visibility=SHADER_VISIBILITY_PIXEL), " \
            "StaticSampler(s0, filter=FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, addressU=TEXTURE_ADDRESS_BORDER, " \
            "addressV=TEXTURE_ADDRESS_BORDER, borderColor=STATIC_BORDER_COLOR_OPAQUE_WHITE, comparisonFunc=COMPARISON_LESS_EQUAL, " \
@@ -48,6 +48,8 @@ StructuredBuffer<float2> water : register(t4);   // per fine water cell: wet, de
 StructuredBuffer<uint> chunk_list : register(t5);
 StructuredBuffer<float4> grains : register(t6);   // x, y, z, unused
 Texture2D<float> shadow_map : register(t7);
+StructuredBuffer<float4> water_flux : register(t8);  // per fine water cell: outflow +x, -x, +z, -z (m3/s)
+StructuredBuffer<float> water_bed : register(t9);    // per fine water cell: the bed under the water (m)
 SamplerComparisonState shadow_cmp : register(s0);
 
 static const float PI = 3.14159265358979;
@@ -349,54 +351,130 @@ Targets ground_ps(GroundOut i) {
 }
 
 // ---------------------------------------------------------------- water
+// The free water (waterGpu.ts GpuWaterSurface, with watershade.ts): a vertex at each fine cell's centre, at
+// the water's level (a dry corner takes the level beside it, so the surface runs flat into the bank); the
+// flow through the cell and its foam, for the pixel shader's small waves, sheen, sky and sun glint.
+static const float W_MIN_DEPTH = 0.004;
+static const float3 W_COLOUR = float3(0.02843, 0.21223, 0.23074);    // #2f7f84, linear
+static const float3 W_SKY_TOP = float3(0.04971, 0.17465, 0.52712);   // watershade.ts uSkyTop #3f74c0
+static const float3 W_SKY_HOR = float3(0.45641, 0.62396, 0.73791);   // uSkyHorizon #b4cfdf
+
 struct WaterOut {
     float4 pos : SV_Position;
     float3 world : WORLD;
-    float depth : DEPTH;
+    float4 wa : WATER;    // wet here (0 / 1), depth, flow x, flow z (m/s)
+    float foam : FOAM;
     float skirt : SKIRT;  // 1 on skirt vertices: water needs no skirts, and on a see-through surface they show
 };
+
+float w_dep(int2 c) { return water[uint(c.y) * (verts - 1) + uint(c.x)].y; }
+float w_bed(int2 c) { return water_bed[uint(c.y) * (verts - 1) + uint(c.x)]; }
+float w_lvl(int2 c) { return w_bed(c) + w_dep(c); }
+float4 w_flux(int2 c) { return water_flux[uint(c.y) * (verts - 1) + uint(c.x)]; }
 
 [RootSignature(RS)]
 WaterOut water_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     uint ix, iz;
     bool skirt;
     chunk_vertex(id, instance, ix, iz, skirt);
-    uint n = verts - 1;  // water cells a side
-    float h = height(ix, iz);
-    // The surface over the wet cells round the vertex; dry vertices sink below the ground.
-    float sum = 0, deepest = 0;
-    uint wet = 0;
-    for (int dz = -1; dz <= 0; ++dz)
-        for (int dx = -1; dx <= 0; ++dx) {
-            int cx = int(ix) + dx, cz = int(iz) + dz;
-            if (cx < 0 || cz < 0 || cx >= int(n) || cz >= int(n)) continue;
-            float d = water[uint(cz) * n + uint(cx)].y;
-            if (d <= 0.004) continue;
-            float ground = 0.25 * (height(cx, cz) + height(cx + 1, cz) + height(cx, cz + 1) + height(cx + 1, cz + 1));
-            sum += ground + d;
-            deepest = max(deepest, d);
-            ++wet;
-        }
+    const int FS = int(verts - 1);
+    int2 c = min(int2(ix, iz), int2(FS - 1, FS - 1));
+    float d = w_dep(c), bd = w_bed(c);
+    bool wetHere = d > W_MIN_DEPTH;
+    float y;
+    if (wetHere) y = bd + d;
+    else {
+        y = -1e9;
+        if (c.x > 0 && w_dep(c - int2(1, 0)) > W_MIN_DEPTH) y = max(y, w_lvl(c - int2(1, 0)));
+        if (c.x < FS - 1 && w_dep(c + int2(1, 0)) > W_MIN_DEPTH) y = max(y, w_lvl(c + int2(1, 0)));
+        if (c.y > 0 && w_dep(c - int2(0, 1)) > W_MIN_DEPTH) y = max(y, w_lvl(c - int2(0, 1)));
+        if (c.y < FS - 1 && w_dep(c + int2(0, 1)) > W_MIN_DEPTH) y = max(y, w_lvl(c + int2(0, 1)));
+        y = y < -1e8 ? bd - 0.05 : min(y, bd + 0.3) - 0.01;
+    }
     WaterOut o;
-    float y = wet ? sum / wet : h - 0.05;
-    o.world = float3(ix * cell - half_extent, y, iz * cell - half_extent);
-    o.depth = deepest;
+    o.world = float3((float(c.x) + 0.5) * cell - half_extent, y - 0.015, (float(c.y) + 0.5) * cell - half_extent);
+    // Flow: what comes in through each side and goes out through the other.
+    float dd = max(d, 0.02) * cell;
+    float4 f = w_flux(c);
+    float inL = c.x > 0 ? w_flux(c - int2(1, 0)).x - f.y : 0.0;
+    float inR = c.x < FS - 1 ? f.x - w_flux(c + int2(1, 0)).y : 0.0;
+    float inD = c.y > 0 ? w_flux(c - int2(0, 1)).z - f.w : 0.0;
+    float inU = c.y < FS - 1 ? f.z - w_flux(c + int2(0, 1)).w : 0.0;
+    float2 v = float2(inL + inR, inD + inU) * 0.5 / dd;
+    float sp = length(v);
+    if (sp > 3.0) { v *= 3.0 / sp; sp = 3.0; }
+    // Foam: fast water, and water tumbling down from a higher cell.
+    float fall = 0.0;
+    if (wetHere) {
+        float hs = bd + d;
+        if (c.x > 0) fall = max(fall, (w_bed(c - int2(1, 0)) - hs) * w_flux(c - int2(1, 0)).x);
+        if (c.x < FS - 1) fall = max(fall, (w_bed(c + int2(1, 0)) - hs) * w_flux(c + int2(1, 0)).y);
+        if (c.y > 0) fall = max(fall, (w_bed(c - int2(0, 1)) - hs) * w_flux(c - int2(0, 1)).z);
+        if (c.y < FS - 1) fall = max(fall, (w_bed(c + int2(0, 1)) - hs) * w_flux(c + int2(0, 1)).w);
+        float lip = 0.0;
+        if (c.x < FS - 1) lip = max(lip, (hs - w_lvl(c + int2(1, 0)) - 0.2) * f.x);
+        if (c.x > 0) lip = max(lip, (hs - w_lvl(c - int2(1, 0)) - 0.2) * f.y);
+        if (c.y < FS - 1) lip = max(lip, (hs - w_lvl(c + int2(0, 1)) - 0.2) * f.z);
+        if (c.y > 0) lip = max(lip, (hs - w_lvl(c - int2(0, 1)) - 0.2) * f.w);
+        fall = max(fall, lip * 0.6) * 2.0;
+    }
+    o.wa = float4(wetHere ? 1.0 : 0.0, d, v);
+    o.foam = min(1.0, max(0.0, (sp - 2.5) * 0.8) + fall * 25.0);
     o.skirt = skirt ? 1 : 0;
     o.pos = mul(float4(o.world, 1), view_proj);
     return o;
 }
 
+// watershade.ts
+float w_flowing(float2 v) { return smoothstep(0.05, 0.45, length(v)); }
+float w_height(float2 p, float2 v) {
+    float t = time;
+    float calm = (vn(p * float2(1.6, 2.2) + t * float2(0.21, 0.1)) + 0.7 * vn(p * float2(2.8, 2.0) - t * float2(0.12, -0.25))) * 0.6;
+    float k = w_flowing(v);
+    if (k <= 0.0) return calm;
+    float sp = length(v);
+    float2 dir = v / sp, perp = float2(-dir.y, dir.x);
+    float2 q = float2(dot(p, dir), dot(p, perp));
+    float ph = t * 0.5, f0 = frac(ph), f1 = frac(ph + 0.5), adv = min(sp, 3.0) * 2.0;
+    float2 q0 = float2(q.x - adv * f0, q.y), q1 = float2(q.x - adv * f1 + 4.7, q.y + 2.3);
+    float a0 = vn(q0 * float2(1.0, 2.6)) + 0.6 * vn(q0 * float2(2.3, 3.4) + 3.1);
+    float a1 = vn(q1 * float2(1.0, 2.6)) + 0.6 * vn(q1 * float2(2.3, 3.4) + 3.1);
+    return lerp(calm, lerp(a0, a1, 1.0 - abs(1.0 - 2.0 * f0)), k);
+}
+
 [RootSignature(RS)]
 Targets water_ps(WaterOut i) {
-    if (i.depth < 0.01 || i.skirt > 0) discard;
-    // Shallow water shows the bed; deep water is a dark teal; the sky shows in it at grazing angles.
-    float3 n = float3(0, 1, 0);
-    float3 v = normalize(eye - i.world);
-    float fresnel = 0.02 + 0.98 * pow(1 - saturate(dot(n, v)), 5);
-    float3 body = lerp(float3(0.06, 0.18, 0.17), float3(0.015, 0.06, 0.07), saturate(i.depth * 0.8));
-    float3 col = lerp(lit(body, n, 1), lerp(sky_horizon, sky_top, 0.35), fresnel);
+    if (i.wa.x < 0.5 || i.skirt > 0) discard;
+    float3 wp = i.world;
+    float depth = i.wa.y;
+    float2 vel = i.wa.zw;
+    // The colour (waterGpu.ts): shallow water greener, deep water darker, foam at the edges and where it runs fast.
+    float3 albedo = lerp(float3(0.2, 0.42, 0.36), W_COLOUR, smoothstep(0.05, 0.9, depth));
+    albedo *= lerp(1.0, 0.75, smoothstep(0.9, 3.0, depth));
+    float br = vn(wp.xz * 2.4 + float2(time * 0.7, -time * 0.4));
+    float edge = smoothstep(0.06, 0.0, depth - (br - 0.5) * 0.05);
+    float foam = smoothstep(0.42, 0.68, saturate(i.foam + edge * 0.6) + (br - 0.5) * 0.35);
+    albedo = lerp(albedo, float3(0.9, 0.96, 0.96), foam * 0.85);
+    float alpha = lerp(lerp(0.42, 0.86, smoothstep(0.0, 1.0, depth)), 0.95, foam);
+    // The small waves bend the normal; calm water is glassy, running water duller, foam matt.
+    float e = 0.05, amp = lerp(0.025, 0.05, w_flowing(vel)) * (1.0 - foam * 0.7);
+    float h0 = w_height(wp.xz, vel), hx = w_height(wp.xz + float2(e, 0.0), vel), hz = w_height(wp.xz + float2(0.0, e), vel);
+    float3 n = normalize(float3(-(hx - h0) / e * amp, 1.0, -(hz - h0) / e * amp));
+    float roughness = lerp(lerp(0.07, 0.3, w_flowing(vel)), 0.9, foam);
+    float3 col = lit_standard(albedo, n, roughness, wp, sun_shadow(wp, float3(0, 1, 0)));
+    // The sky in the water at grazing angles, and the sun's glitter on the ripples.
+    float3 V = normalize(eye - wp);
+    float ndv = saturate(dot(n, V));
+    float fr = 0.03 + 0.97 * pow(1.0 - ndv, 4.0);
+    float3 r = reflect(-V, n);
+    float3 sky = lerp(W_SKY_HOR, W_SKY_TOP, smoothstep(0.05, 0.55, r.y));
+    float amt = fr * (1.0 - foam) * 0.45;
+    col = lerp(col, sky, amt);
+    float glint = pow(max(dot(normalize(r), sun_dir), 0.0), 600.0) * step(0.45, vn(wp.xz * 7.0 + time * 0.8));
+    col += float3(1.0, 0.93, 0.8) * glint * 2.5 * (1.0 - foam);
+    alpha = lerp(alpha, 1.0, amt * 0.7 + glint);
     Targets o;
-    o.colour = float4(fogged(col, i.world), lerp(0.55, 0.9, saturate(i.depth * 1.2)));
+    o.colour = float4(fogged(col, wp), saturate(alpha));
     o.what = 2;
     return o;
 }

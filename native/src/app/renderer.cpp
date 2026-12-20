@@ -52,8 +52,8 @@ struct DrawConstants {
     uint32_t first, step, cells, kind;
 };
 
-// Root parameters of scene.hlsl: CBV b0, 4 constants b1, SRVs t0..t6.
-enum : uint32_t { kCbv = 0, kDraw = 1, kRock = 2, kSoil, kLoose, kColours, kWater, kList, kGrains, kShadowMap };
+// Root parameters of scene.hlsl: CBV b0, 4 constants b1, SRVs t0..t6, t8, t9, a table for t7.
+enum : uint32_t { kCbv = 0, kDraw = 1, kRock = 2, kSoil, kLoose, kColours, kWater, kList, kGrains, kFlux, kBed, kShadowMap };
 }  // namespace
 
 gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
@@ -406,9 +406,9 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     gpu::Marker mk(cl, L"Scene");
     timer.begin(cl, slot, "scene");
     auto gr = wg.ground();
-    gpu::Resource* reads[4] = {gr.rock, gr.soil, gr.loose, &wg.water().state()};
-    D3D12_RESOURCE_STATES was[4];
-    for (int k = 0; k < 4; ++k) {
+    gpu::Resource* reads[6] = {gr.rock, gr.soil, gr.loose, &wg.water().state(), &wg.water().flux(), &wg.water().bed()};
+    D3D12_RESOURCE_STATES was[6];
+    for (int k = 0; k < 6; ++k) {
         was[k] = reads[k]->state;
         reads[k]->transition(cl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
@@ -420,6 +420,8 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     cl->SetGraphicsRootShaderResourceView(kLoose, gr.loose->res->GetGPUVirtualAddress());
     cl->SetGraphicsRootShaderResourceView(kColours, colours_.res->GetGPUVirtualAddress());
     cl->SetGraphicsRootShaderResourceView(kWater, wg.water().state().res->GetGPUVirtualAddress());
+    cl->SetGraphicsRootShaderResourceView(kFlux, wg.water().flux().res->GetGPUVirtualAddress());
+    cl->SetGraphicsRootShaderResourceView(kBed, wg.water().bed().res->GetGPUVirtualAddress());
     // With no grains, any valid address will do: the grain pass draws nothing.
     cl->SetGraphicsRootShaderResourceView(kGrains, v.grains ? v.grains : base);
     auto chunks = [&](const gpu::Pipeline& p, uint32_t kind, const std::array<uint32_t, 4>& at, const std::array<uint32_t, 4>& n) {
@@ -483,7 +485,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         cl->DrawInstanced(24, v.n_grains, 0, 0);
     }
     chunks(water_, 2, first, stats_.chunks);
-    for (int k = 0; k < 4; ++k) reads[k]->transition(cl, was[k]);
+    for (int k = 0; k < 6; ++k) reads[k]->transition(cl, was[k]);
     timer.end(cl, slot);
 
     // ---- The composite, into the app's frame texture.
