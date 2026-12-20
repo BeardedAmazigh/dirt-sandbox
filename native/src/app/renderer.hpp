@@ -39,6 +39,10 @@
 #include <string>
 #include <vector>
 
+namespace scenery {
+class Forest;
+}
+
 namespace app {
 
 class Renderer {
@@ -64,6 +68,12 @@ public:
     /// The boulders as their bodies hold them now (`poses`: 7 floats each, in `items`' order): the next record()
     /// draws them there (in place of where they were placed).
     void set_boulders(const std::vector<scenery::Boulders::Item>& items, const std::vector<float>& poses);
+    /// The trees as placed (the forest's bodies are made on them) and the vegetation pack (null without it).
+    const std::vector<scenery::Tree>& trees() const { return trees_cpu_; }
+    const render::ModelPack* vegetation() const { return veg_pack_ ? &*veg_pack_ : nullptr; }
+    /// The forest as it stands: fallen trees left out, their pieces where their bodies are (the stumps where
+    /// they were cut), the torn end grain at the breaks and the chips in the air, from the next record().
+    void set_forest(scenery::Forest& forest);
 
     struct View {
         render::Camera camera;
@@ -150,15 +160,22 @@ private:
     std::vector<Mesh> rock_meshes_;
     std::vector<float> rock_reach_;       // per shape: its farthest vertex from its origin
     std::optional<render::ModelPack> rock_pack_;
-    // The boulders first, then the bedded rocks: bounds (for culling) and instances (16 floats each).
-    std::vector<RockBound> rocks_cpu_, bedded_cpu_;
-    std::vector<float> rock_inst_cpu_, bedded_inst_cpu_;
-    static constexpr uint32_t kRockMax = 1024;  // instances a frame's region holds
+    // The boulders, the bedded rocks and the forest's pieces, end grain and chips: bounds (for culling) and
+    // instances (20 floats each), each set on its own, and all of them as drawn (combine_rocks).
+    std::vector<RockBound> rocks_cpu_, boulders_cpu_, bedded_cpu_, forest_cpu_;
+    std::vector<float> rock_inst_cpu_, boulders_inst_cpu_, bedded_inst_cpu_, forest_inst_cpu_;
+    void combine_rocks();
+    // After the rock pack's shapes in rock_meshes_: the trees' near models ([species][variant]), the end grain
+    // (unit breakFace, 8 seeds) and a chip (Chips' box); UINT32_MAX without them.
+    uint32_t tree_mesh_at_ = UINT32_MAX, cap_mesh_at_ = UINT32_MAX, chip_mesh_at_ = UINT32_MAX;
+    std::vector<uint8_t> tree_gone_;      // per tree: fallen (its pieces drawn in its place)
+    std::optional<render::ModelPack> veg_pack_;
+    static constexpr uint32_t kRockMax = 2048;  // instances a frame's region holds
     gpu::Resource rock_inst_;             // upload heap: a region per frame in flight, persistently mapped
     float* rock_map_ = nullptr;
     uint32_t rocks_moved_ = 0;            // regions still to rewrite
     void add_rock(std::vector<RockBound>& bounds, std::vector<float>& inst, uint32_t variant, double size, double x, double y, double z,
-                  const scenery::Quat& q, const std::array<float, 3>& colour);
+                  const scenery::Quat& q, const std::array<float, 3>& colour, float kind = 0, float y0 = -1e30f, float y1 = 1e30f);
     // Machines: the fleet's rigs, each mesh's vertices (in the models' vertex buffer), and per draw its
     // placements' instances (scene.hlsl machines_vs) in a buffer of their own. Pass: 0 opaque, 1 opaque from
     // both sides, 2 glass, 3 glass from both sides.

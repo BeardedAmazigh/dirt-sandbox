@@ -208,6 +208,16 @@ std::expected<void, std::string> App::init_world() {
     auto rd = Renderer::create(d, *ring_, *srv_, *sim_, jobs_.get(), swap_->width(), swap_->height(), models);
     if (!rd) return std::unexpected("3D view: " + err(rd.error()));
     renderer_ = std::move(*rd);
+    // As main.ts: the forest first (its trunks on one fixed body), on the trees the renderer placed.
+    if (const auto* veg = renderer_->vegetation(); veg && !renderer_->trees().empty()) {
+        try {
+            forest_ = std::make_unique<scenery::Forest>(sim_->physics(), sim_->terrain(), renderer_->trees(), *veg, [this] {
+                return std::uniform_real_distribution<double>(0, 1)(random_);
+            });
+        } catch (const std::exception& e) {
+            return std::unexpected(std::string("forest: ") + e.what());
+        }
+    }
     // As main.ts: the boulders (bodies, asleep where they are seated) and the bedded rocks before the machines;
     // the boulders surface after each physics step.
     if (const auto shapes = renderer_->rock_shapes(); !shapes.empty()) {
@@ -217,8 +227,13 @@ std::expected<void, std::string> App::init_world() {
         } catch (const std::exception& e) {
             return std::unexpected(std::string("boulders: ") + e.what());
         }
-        sim_->after_physics = [this](sim::World& world) { boulders_->surface(world.terrain(), sim::World::STEP); };
     }
+    // After each physics step, as main.ts: the boulders surface, then the forest (trees smashed, struck, dug
+    // out; logs bent and broken).
+    sim_->after_physics = [this](sim::World& world) {
+        if (boulders_) boulders_->surface(world.terrain(), sim::World::STEP);
+        if (forest_) forest_->step(sim::World::STEP, tree_hitters_);
+    };
     // The driving machines on the fleet's rigs, stepped where the browser steps its machines.
     if (auto* fleet = renderer_->fleet()) {
         try {
@@ -237,6 +252,25 @@ std::expected<void, std::string> App::init_world() {
             driven_->stones().from_bucket(x, y, z, vol, spread);
         };
     }
+    // What fells trees (main.ts treeHitters): every machine's tools, then the machines that have none.
+    if (forest_ && driven_) {
+        sim::World& W = *sim_;
+        for (const auto& e : driven_->entries())
+            for (sim::Bucket* bk : e.machine->tools())
+                tree_hitters_.push_back({e.machine->body,
+                                         [&W, bk](double x, double z, double r, double y0, double y1) { return W.grains().bucket_touches(*bk, x, z, r, y0, y1); },
+                                         [bk] { return machines::world_pos(bk->world); }, [m = e.machine.get()] { return m->swing_speed(); }});
+        for (const auto& e : driven_->entries())
+            if (e.machine->tools().empty())
+                tree_hitters_.push_back({e.machine->body, [](double, double, double, double, double) { return false; },
+                                         [m = e.machine.get(), &W] {
+                                             float p[7];
+                                             (void)W.physics().read_poses(std::span(&m->body, 1), p);
+                                             return three::Vec3{p[0], p[1], p[2]};
+                                         },
+                                         [m = e.machine.get()] { return m->swing_speed(); }});
+    }
+    if (forest_) sim_->before_physics = [this](sim::World&) { forest_->before_step(tree_hitters_); };
     sim_->before_step = [this](sim::World& world) {
         demo_(world, world.stats().steps);
         if (driven_) driven_->step(sim::World::STEP, controls_);
@@ -435,6 +469,20 @@ gpu::Result<> App::frame(double dt) {
                 return std::unexpected(gpu::Error{E_FAIL, std::string("machines: ") + e.what()});
             }
             renderer_->machines_moved();
+        }
+        if (forest_) {
+            try {
+                // Per frame, as main.ts: where the ground changed (Terrain.update, the rect widened by 3), the chips.
+                if (fr->surface) {
+                    const auto& sr = *fr->surface;
+                    forest_->on_surface_changed(sim_->terrain(), sr[0], sr[1], sr[2], sr[3]);
+                }
+                const auto& T = sim_->terrain();
+                forest_->update(dt, [&T](double x, double z) { return T.height_at(x, z); });
+                if (fr->steps > 0 || !forest_->chips.parts.empty()) renderer_->set_forest(*forest_);
+            } catch (const std::exception& e) {
+                return std::unexpected(gpu::Error{E_FAIL, std::string("forest: ") + e.what()});
+            }
         }
         if (boulders_ && fr->steps > 0) {
             try {

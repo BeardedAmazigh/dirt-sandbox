@@ -52,8 +52,8 @@ StructuredBuffer<float4> water_flux : register(t8);  // per fine water cell: out
 StructuredBuffer<float> water_bed : register(t9);    // per fine water cell: the bed under the water (m)
 struct ModelVertex { float3 p; float3 c; float3 n; };
 StructuredBuffer<ModelVertex> model_vertices : register(t10);  // the model packs' unshared triangles
-// The instances of this draw's models: a tree is two (position, yaw; tint, scale), a rock four (the three
-// rows of its matrix, translation in w; tint).
+// The instances of this draw's models: a tree is two (position, yaw; tint, scale), a rock five (the three
+// rows of its matrix, translation in w; tint and kind; a height range).
 StructuredBuffer<float4> instances : register(t11);
 StructuredBuffer<uint> tree_list : register(t12);              // this draw's instances, from `first`
 struct FarVertex { float3 p; float3 c; float3 n; float rocky; };
@@ -554,6 +554,7 @@ struct TreeOut {
     float3 world : WORLD;
     float3 normal : NORMAL;
     float3 colour : COLOR;
+    nointerpolation float kind : KIND;  // rocks_vs: 0 rock, 1 a fallen tree's piece, 2 end grain, 3 a chip
 };
 
 [RootSignature(RS)]
@@ -569,6 +570,7 @@ TreeOut trees_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     o.world = a.xyz + float3(p.x * c + p.z * sn, p.y, -p.x * sn + p.z * c);
     o.normal = float3(v.n.x * c + v.n.z * sn, v.n.y, -v.n.x * sn + v.n.z * c);
     o.colour = v.c * b.rgb;
+    o.kind = 0;
     o.pos = mul(float4(o.world, 1), view_proj);
     return o;
 }
@@ -588,27 +590,78 @@ Targets trees_ps(TreeOut i) {
 // ---------------------------------------------------------------- rocks
 // scenery.ts Boulders and Rocks: the rock pack's shapes, instanced with a full matrix (position, rotation,
 // size); vertex colour times the instance's colour, MeshStandardMaterial (roughness 0.9, flat shading),
-// casting and receiving shadows, outlined.
+// casting and receiving shadows, outlined. An instance is five float4: the three rows of its matrix
+// (translation in w), colour and kind, then a height range of the model (clipModel) for kind 1.
+// The same draws carry the forest's pieces (trees.ts addPiece: the faces of a tree's near model whose centre
+// lies in [y0, y1), roughness 0.85), the torn end grain at their breaks (woodcut.ts breakFace: the vertex colour
+// holds the end-grain texture's coordinates; roughness 0.92) and the wood chips (Chips: roughness 0.9).
 [RootSignature(RS)]
 TreeOut rocks_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     ModelVertex v = model_vertices[lod_step + id];  // the mesh's first vertex in lod_step, as for the trees
-    uint k = tree_list[first + instance] * 4;
-    float4 r0 = instances[k], r1 = instances[k + 1], r2 = instances[k + 2];
-    float4 p = float4(v.p, 1);
+    uint k = tree_list[first + instance] * 5;
+    float4 r0 = instances[k], r1 = instances[k + 1], r2 = instances[k + 2], ck = instances[k + 3], clip = instances[k + 4];
     TreeOut o;
+    if (ck.w == 1) {
+        uint t = lod_step + id / 3 * 3;
+        float cy = (model_vertices[t].p.y + model_vertices[t + 1].p.y + model_vertices[t + 2].p.y) / 3;
+        if (cy < clip.x || cy >= clip.y) {  // not this piece's face: all three corners outside the picture
+            o = (TreeOut)0;
+            o.pos = float4(2, 2, 2, 1);
+            return o;
+        }
+    }
+    float4 p = float4(v.p, 1);
     o.world = float3(dot(r0, p), dot(r1, p), dot(r2, p));
     o.normal = float3(dot(r0.xyz, v.n), dot(r1.xyz, v.n), dot(r2.xyz, v.n));  // uniform scale: normalised later
-    o.colour = v.c * instances[k + 3].rgb;
+    o.colour = ck.w == 2 ? v.c : v.c * ck.rgb;
+    o.kind = ck.w;
     o.pos = mul(float4(o.world, 1), view_proj);
     return o;
+}
+
+float3 srgb_linear(float3 c) { return select(c < 0.04045, c * 0.0773993808, pow(c * 0.9478672986 + 0.0521327014, 2.4)); }
+float3 hex3(uint h) { return srgb_linear(float3((h >> 16) & 255, (h >> 8) & 255, h & 255) / 255.0); }
+
+// woodcut.ts ringTexture, worked out where it is read: bark, sapwood (a radial gradient) with 16 growth rings,
+// the pale cambium line, the pith; in the canvas's 256 px, its y down (three.js flips the texture).
+float3 end_grain(float2 uv) {
+    const float S = 256, R = 128;
+    float2 q = float2(uv.x, 1 - uv.y) * S, c = float2(S / 2, S / 2);
+    float3 col = hex3(0x3a2a1e);  // bark
+    float d = length(q - c);
+    if (d < R * 0.88) {
+        float t = saturate(length(q - (c + float2(4, -3))) / (R * 0.88));
+        float3 a = hex3(0xa4703f), b = hex3(0xb98a55), m = hex3(0xd6b583), e = hex3(0xe2c796);
+        col = t < 0.42 ? lerp(a, b, t / 0.42) : t < 0.5 ? lerp(b, m, (t - 0.42) / 0.08) : lerp(m, e, (t - 0.5) / 0.5);
+    }
+    // A ring of radius r round the pith, a little off centre: (cx + 6 - 6 r / R, cy - 4 + 4 r / R).
+    for (int k = 1; k <= 17; ++k) {
+        float r = k == 17 ? R * 0.885 : R * 0.86 * pow(float(k) / 16, 0.9), kk = k == 17 ? 0 : k * 1.7;
+        float2 o = c + float2(6 - 6 * r / R, -4 + 4 * r / R), w = q - o;
+        float an = atan2(w.y, w.x);
+        float rr = r * (1 + 0.025 * sin(an * 3 + kk) + 0.015 * sin(an * 7 + kk * 2.3));
+        float width = k == 17 ? 2.5 : (k % 4 == 0 ? 2.2 : 1.2);
+        float cover = saturate(width * 0.5 + 0.5 - abs(length(w) - rr));
+        float4 ink = k == 17 ? float4(240, 226, 190, 0.9 * 255) : k < 7 ? float4(92, 58, 30, 0.45 * 255) : float4(132, 92, 52, 0.4 * 255);
+        col = lerp(col, srgb_linear(ink.rgb / 255), cover * ink.a / 255);
+    }
+    if (length(q - (c + float2(5, -4))) < 3) col = hex3(0x5a3a22);  // pith
+    return col;
 }
 
 [RootSignature(RS)]
 Targets rocks_ps(TreeOut i) {
     float3 n = normalize(i.normal);
+    float3 albedo = i.colour;
+    float rough = 0.9;
+    if (i.kind == 2) {
+        albedo = end_grain(i.colour.xy);
+        rough = 0.92;
+        if (dot(n, eye - i.world) < 0) n = -n;  // DoubleSide
+    } else if (i.kind == 1) rough = 0.85;
     Targets o;
-    o.colour = float4(fogged(lit_standard(i.colour, n, 0.9, i.world, sun_shadow(i.world, n)), i.world), 1);
-    o.what = 5;
+    o.colour = float4(fogged(lit_standard(albedo, n, rough, i.world, sun_shadow(i.world, n)), i.world), 1);
+    o.what = i.kind == 0 ? 5 : 4;
     o.normal = outline_normal(n, 1);
     return o;
 }

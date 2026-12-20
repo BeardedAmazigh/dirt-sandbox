@@ -12,6 +12,7 @@
 #include "gpu/grains_gpu.hpp"
 #include "gpu/world_gpu.hpp"
 #include "machines/driven.hpp"
+#include "scenery/trees.hpp"
 #include "sim/riverbank_demo.hpp"
 #include "gpu/d3d12.hpp"
 #include "gpu/pipelines.hpp"
@@ -21,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -83,6 +85,9 @@ private:
     gpu::GpuGrains* gpu_grains_ = nullptr;  // owned by the world's grains, when on the GPU
     sim::RiverbankDemo demo_;
     std::unique_ptr<Renderer> renderer_;  // the 3D view (Phase 6)
+    std::unique_ptr<scenery::Forest> forest_;      // the trees as bodies (Phase 6.6b), on the vegetation pack
+    std::vector<scenery::TreeHitter> tree_hitters_;  // what fells them: the machines' tools, then the rest
+    std::mt19937 random_{std::random_device{}()};   // Math.random: the chips
     std::unique_ptr<scenery::Boulders> boulders_;  // the loose boulders as bodies (Phase 6.6a), on the rock pack
     std::unique_ptr<scenery::Rocks> rocks_;        // the bedded rocks' colliders
     std::unique_ptr<machines::Driven> driven_;  // the machines that drive (Phase 6.5b), on the renderer's fleet

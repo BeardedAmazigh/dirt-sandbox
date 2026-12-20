@@ -1,12 +1,14 @@
 #include "app/renderer.hpp"
 
 #include "profile.hpp"
+#include "scenery/trees.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <numbers>
 #include <unordered_map>
 
 namespace app {
@@ -67,12 +69,86 @@ struct TreeInstance {
     float x, y, z, yaw, r, g, b, s;
 };
 static_assert(sizeof(TreeInstance) == 32);
-// A rock's instance: the three rows of its matrix (translation in w), then its colour.
+// A rock's instance: the three rows of its matrix (translation in w), its colour and kind (0 rock, 1 a tree's
+// piece, 2 end grain, 3 a chip), then the model's height range drawn (a piece's).
 struct RockInstance {
     float row[3][4];
-    float r, g, b, pad;
+    float r, g, b, kind;
+    float y0, y1, pad[2];
 };
-static_assert(sizeof(RockInstance) == 64);
+static_assert(sizeof(RockInstance) == 80);
+constexpr size_t kRockFloats = sizeof(RockInstance) / 4;
+
+// woodcut.ts breakFace at radius 1 (it scales with r): end grain facing +y with a raised rim and splinters;
+// the vertex colour carries the end-grain texture's coordinates. Unshared triangles, their face normals.
+static void break_face(int seed, std::vector<float>& pos, std::vector<float>& col) {
+    double sd = double(seed) * 9301 + 49297;
+    auto rnd = [&] { sd = std::fmod(sd * 9301 + 49297, 233280); return sd / 233280; };
+    const double r = 1;
+    double uvk = 1;
+    auto v = [&](const std::array<double, 3>& a) {
+        pos.insert(pos.end(), {float(a[0]), float(a[1]), float(a[2])});
+        col.insert(col.end(), {float(0.5 + uvk * a[0] / (2 * r * 1.02)), float(0.5 - uvk * a[2] / (2 * r * 1.02)), 0.f});
+    };
+    auto tri = [&](const std::array<double, 3>& a, const std::array<double, 3>& b, const std::array<double, 3>& c) { v(a); v(b); v(c); };
+    constexpr int N = 16;
+    std::array<std::array<double, 3>, N> inner{}, outer{};
+    for (int i = 0; i < N; ++i) {
+        const double a = double(i) / N * std::numbers::pi * 2;
+        inner[size_t(i)] = {std::cos(a) * r * 0.55, (rnd() - 0.3) * r * 0.25, std::sin(a) * r * 0.55};
+        outer[size_t(i)] = {std::cos(a) * r, (rnd() - 0.2) * r * 0.6, std::sin(a) * r};
+    }
+    const std::array<double, 3> centre{0, r * 0.05, 0};
+    for (int i = 0; i < N; ++i) {
+        const size_t a = size_t(i), b = size_t((i + 1) % N);
+        tri(centre, inner[b], inner[a]);
+        tri(inner[a], inner[b], outer[a]);
+        tri(inner[b], outer[b], outer[a]);
+    }
+    uvk = 0.75;
+    const int n = 4 + int(std::floor(rnd() * 3));
+    for (int k = 0; k < n; ++k) {
+        const double a = rnd() * std::numbers::pi * 2, w = 0.18 + rnd() * 0.2, rr = r * (0.7 + rnd() * 0.25);
+        const double h = r * (0.8 + rnd() * 1.6);
+        const std::array<double, 3> p0{std::cos(a - w / 2) * rr, 0, std::sin(a - w / 2) * rr}, p1{std::cos(a + w / 2) * rr, 0, std::sin(a + w / 2) * rr},
+            pi{std::cos(a) * rr * 0.8, 0, std::sin(a) * rr * 0.8};
+        const double ta = a + (rnd() - 0.5) * 0.2, k1 = 0.9 + rnd() * 0.15, k2 = 0.9 + rnd() * 0.15;
+        const std::array<double, 3> tip{std::cos(ta) * rr * k1, h, std::sin(a) * rr * k2};
+        tri(p0, p1, tip);
+        tri(p1, pi, tip);
+        tri(pi, p0, tip);
+    }
+}
+
+// Woodcut Chips' BoxGeometry(1, 0.25, 0.5): 12 triangles, white, outward faces.
+static void chip_box(std::vector<float>& pos, std::vector<float>& col) {
+    const float hx = 0.5f, hy = 0.125f, hz = 0.25f;
+    const float c[8][3] = {{-hx, -hy, -hz}, {hx, -hy, -hz}, {hx, hy, -hz}, {-hx, hy, -hz}, {-hx, -hy, hz}, {hx, -hy, hz}, {hx, hy, hz}, {-hx, hy, hz}};
+    const int quads[6][4] = {{1, 2, 6, 5}, {0, 4, 7, 3}, {3, 7, 6, 2}, {0, 1, 5, 4}, {4, 5, 6, 7}, {0, 3, 2, 1}};
+    for (const auto& q : quads)
+        for (const int k : {q[0], q[1], q[2], q[0], q[2], q[3]}) {
+            pos.insert(pos.end(), c[k], c[k] + 3);
+            col.insert(col.end(), {1.f, 1.f, 1.f});
+        }
+}
+
+// Face normals of unshared triangles (computeVertexNormals on a non-indexed geometry).
+static std::vector<float> face_normals(const std::vector<float>& p) {
+    std::vector<float> n(p.size());
+    for (size_t t = 0; t + 9 <= p.size(); t += 9) {
+        const float ax = p[t + 3] - p[t], ay = p[t + 4] - p[t + 1], az = p[t + 5] - p[t + 2];
+        const float bx = p[t + 6] - p[t], by = p[t + 7] - p[t + 1], bz = p[t + 8] - p[t + 2];
+        float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+        const float l = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (l > 0) { nx /= l; ny /= l; nz /= l; }
+        for (int k = 0; k < 3; ++k) {
+            n[t + size_t(k) * 3] = nx;
+            n[t + size_t(k) * 3 + 1] = ny;
+            n[t + size_t(k) * 3 + 2] = nz;
+        }
+    }
+    return n;
+}
 // scene.hlsl's FarVertex.
 struct FarVertex {
     float p[3], c[3], n[3], rocky;
@@ -238,6 +314,8 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
             auto ib = upload(inst.data(), inst.size() * sizeof(TreeInstance), L"tree instances");
             if (!ib) return std::unexpected(ib.error());
             r->tree_inst_ = std::move(*ib);
+            r->tree_gone_.assign(r->trees_cpu_.size(), 0);
+            r->veg_pack_ = std::move(pack);  // the forest's dims and trunk profiles
         }
 
         // Rocks: rock0, rock1, ... of the rock pack (rockShapes).
@@ -253,6 +331,40 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
                 m = std::max(m, std::hypot(g.position[k * 3], g.position[k * 3 + 1], g.position[k * 3 + 2]));
             r->rock_reach_.push_back(m);
         }
+        // The forest's pieces (the trees' near models), end grain and chips, drawn as rocks are.
+        if (!shapes.empty() && r->veg_pack_) {
+            auto reach = [](const std::vector<float>& p) {
+                float m = 0;
+                for (size_t k = 0; k + 2 < p.size(); k += 3) m = std::max(m, std::hypot(p[k], p[k + 1], p[k + 2]));
+                return m;
+            };
+            r->tree_mesh_at_ = uint32_t(r->rock_meshes_.size());
+            for (int sp = 0; sp < 3; ++sp)
+                for (int v = 0; v < 3; ++v) {
+                    const auto& g = r->veg_pack_->geo.at(std::string(scenery::kSpeciesName[sp]) + std::to_string(v));
+                    r->rock_meshes_.push_back(r->meshes_[size_t(sp)][size_t(v)][0]);
+                    r->rock_reach_.push_back(reach(g.position));
+                }
+            auto add_raw = [&](const std::vector<float>& p, const std::vector<float>& c) {
+                const auto nrm = face_normals(p);
+                const Mesh m{uint32_t(verts.size() / 9), uint32_t(p.size() / 3)};
+                for (size_t k = 0; k < p.size() / 3; ++k)
+                    for (const auto* a : {&p, &c, &nrm})
+                        for (size_t j = 0; j < 3; ++j) verts.push_back((*a)[k * 3 + j]);
+                r->rock_meshes_.push_back(m);
+                r->rock_reach_.push_back(reach(p));
+            };
+            r->cap_mesh_at_ = uint32_t(r->rock_meshes_.size());
+            for (int sd = 0; sd < 8; ++sd) {
+                std::vector<float> p, c;
+                break_face(sd, p, c);
+                add_raw(p, c);
+            }
+            r->chip_mesh_at_ = uint32_t(r->rock_meshes_.size());
+            std::vector<float> p, c;
+            chip_box(p, c);
+            add_raw(p, c);
+        }
         if (shapes.empty()) {
             const std::string e = rpack ? models + "/rocks.glb: no rocks in the pack" : err;
             r->stats_.models_error += (r->stats_.models_error.empty() ? "" : "; ") + e;
@@ -263,14 +375,13 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
             // until set_boulders gives where the physics has them.
             for (const auto& b : scenery::place_boulders(world.terrain(), shapes)) {
                 const scenery::Quat q{double(float(b.q.x)), double(float(b.q.y)), double(float(b.q.z)), double(float(b.q.w))};
-                r->add_rock(r->rocks_cpu_, r->rock_inst_cpu_, b.variant, b.size, double(float(b.x)), double(float(b.y)), double(float(b.z)), q, plain);
+                r->add_rock(r->boulders_cpu_, r->boulders_inst_cpu_, b.variant, b.size, double(float(b.x)), double(float(b.y)), double(float(b.z)), q, plain);
             }
-            r->stats_.boulders = uint32_t(r->rocks_cpu_.size());
+            r->stats_.boulders = uint32_t(r->boulders_cpu_.size());
             for (const auto& k : scenery::place_rocks(world.terrain(), int(shapes.size())))
                 r->add_rock(r->bedded_cpu_, r->bedded_inst_cpu_, k.variant, k.size, k.x, k.y, k.z, k.q, plain);
             r->stats_.rocks = uint32_t(r->bedded_cpu_.size());
-            r->rocks_cpu_.insert(r->rocks_cpu_.end(), r->bedded_cpu_.begin(), r->bedded_cpu_.end());
-            r->rock_inst_cpu_.insert(r->rock_inst_cpu_.end(), r->bedded_inst_cpu_.begin(), r->bedded_inst_cpu_.end());
+            r->combine_rocks();
             // A region per frame in flight, persistently mapped: the boulders move.
             const uint64_t region = uint64_t(kRockMax) * sizeof(RockInstance);
             auto rb = d.buffer(region * kFrames, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, L"rock instances");
@@ -511,7 +622,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
 }
 
 void Renderer::add_rock(std::vector<RockBound>& bounds, std::vector<float>& inst, uint32_t variant, double size, double x, double y, double z,
-                        const scenery::Quat& q, const std::array<float, 3>& colour) {
+                        const scenery::Quat& q, const std::array<float, 3>& colour, float kind, float y0, float y1) {
     const auto m = scenery::compose(x, y, z, q, size);  // column-major
     RockInstance ri{};
     for (int row = 0; row < 3; ++row)
@@ -519,8 +630,11 @@ void Renderer::add_rock(std::vector<RockBound>& bounds, std::vector<float>& inst
     ri.r = colour[0];
     ri.g = colour[1];
     ri.b = colour[2];
+    ri.kind = kind;
+    ri.y0 = y0;
+    ri.y1 = y1;
     const float* f = reinterpret_cast<const float*>(&ri);
-    inst.insert(inst.end(), f, f + 16);
+    inst.insert(inst.end(), f, f + kRockFloats);
     bounds.push_back({ri.row[0][3], ri.row[1][3], ri.row[2][3], float(rock_reach_[variant] * size), variant});
 }
 
@@ -536,18 +650,68 @@ std::vector<scenery::RockShape> Renderer::rock_shapes() const {
 
 void Renderer::set_boulders(const std::vector<scenery::Boulders::Item>& items, const std::vector<float>& poses) {
     if (!rock_map_ || poses.size() < items.size() * 7) return;
-    rocks_cpu_.clear();
-    rock_inst_cpu_.clear();
+    boulders_cpu_.clear();
+    boulders_inst_cpu_.clear();
     for (size_t i = 0; i < items.size(); ++i) {
         const float* p = &poses[i * 7];
         const auto& b = items[i];
         if (b.variant >= rock_reach_.size()) continue;
-        add_rock(rocks_cpu_, rock_inst_cpu_, b.variant, b.size, p[0], p[1], p[2], scenery::Quat{p[3], p[4], p[5], p[6]}, b.colour);
+        add_rock(boulders_cpu_, boulders_inst_cpu_, b.variant, b.size, p[0], p[1], p[2], scenery::Quat{p[3], p[4], p[5], p[6]}, b.colour);
     }
-    stats_.boulders = uint32_t(rocks_cpu_.size());
+    stats_.boulders = uint32_t(boulders_cpu_.size());
+    combine_rocks();
+}
+
+void Renderer::combine_rocks() {
+    rocks_cpu_ = boulders_cpu_;
     rocks_cpu_.insert(rocks_cpu_.end(), bedded_cpu_.begin(), bedded_cpu_.end());
+    rocks_cpu_.insert(rocks_cpu_.end(), forest_cpu_.begin(), forest_cpu_.end());
+    rock_inst_cpu_ = boulders_inst_cpu_;
     rock_inst_cpu_.insert(rock_inst_cpu_.end(), bedded_inst_cpu_.begin(), bedded_inst_cpu_.end());
+    rock_inst_cpu_.insert(rock_inst_cpu_.end(), forest_inst_cpu_.begin(), forest_inst_cpu_.end());
     rocks_moved_ = kFrames;
+}
+
+void Renderer::set_forest(scenery::Forest& forest) {
+    if (!rock_map_ || tree_mesh_at_ == UINT32_MAX || forest.trees.size() != trees_cpu_.size()) return;
+    for (size_t i = 0; i < trees_cpu_.size(); ++i) tree_gone_[i] = forest.state[i].fallen ? 1 : 0;
+    forest_cpu_.clear();
+    forest_inst_cpu_.clear();
+    const auto poses = forest.read_piece_poses();
+    for (size_t i = 0; i < forest.pieces.size(); ++i) {
+        const auto& pc = forest.pieces[i];
+        const auto& t = trees_cpu_[size_t(pc.tree)];
+        const float* p = &poses[i * 7];
+        const scenery::Quat q{p[3], p[4], p[5], p[6]};
+        const auto tint = hex(scenery::kTintHex[t.tint]);
+        // trees.ts addPiece: the near model between y0 and y1, at the tree's scale.
+        add_rock(forest_cpu_, forest_inst_cpu_, tree_mesh_at_ + uint32_t(t.species * 3 + t.variant), t.s, p[0], p[1], p[2], q,
+                 {float(tint.r), float(tint.g), float(tint.b)}, 1.f, float(pc.y0), float(pc.y1));
+        // Its torn end grain: a face at either broken end, radius 0.97 of the trunk there, the foot's upside down.
+        const int seed = int(t.x * 13.1 + t.z * 7.7 + pc.y0 * 31 + pc.y1 * 17);
+        const auto& prof = forest.profile(t);
+        for (const bool up : {false, true}) {
+            if (up ? !pc.cap_high : !pc.cap_low) continue;
+            const double y = up ? pc.y1 : pc.y0, rad = prof(y) * 0.97;
+            three::Quat qr{q.x, q.y, q.z, q.w};
+            three::Vec3 at{0, y * t.s, 0};
+            at.apply_quaternion(qr);
+            if (!up) qr.multiply(three::Quat{1, 0, 0, 0});  // rotation.x = PI
+            add_rock(forest_cpu_, forest_inst_cpu_, cap_mesh_at_ + uint32_t(((seed + (up ? 1 : 0)) % 8 + 8) % 8), t.s * rad, p[0] + at.x,
+                     p[1] + at.y, p[2] + at.z, scenery::Quat{qr.x, qr.y, qr.z, qr.w}, {1.f, 1.f, 1.f}, 2.f);
+        }
+    }
+    // Chips: in Chips.update's order (the newest first), every fourth bark, the rest pale wood; shrinking away.
+    const auto pale = hex(0xe0c48f), bark = hex(0x4a3524);
+    uint32_t n = 0;
+    const auto& parts = forest.chips.parts;
+    for (size_t k = parts.size(); k-- > 0; ++n) {
+        const auto& c = parts[k];
+        const auto& col = n % 4 == 0 ? bark : pale;
+        add_rock(forest_cpu_, forest_inst_cpu_, chip_mesh_at_, c.s * std::min(1.0, c.life / 0.6), c.p.x, c.p.y, c.p.z,
+                 scenery::quat_from_euler(c.r.x, c.r.y, c.r.z), {float(col.r), float(col.g), float(col.b)}, 3.f);
+    }
+    combine_rocks();
 }
 
 Renderer::~Renderer() {
@@ -688,8 +852,8 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
 
     // ---- The rocks (the boulders where they are now), into this frame's region.
     if (rocks_moved_ > 0 && rock_map_) {
-        const size_t n = std::min<size_t>(rock_inst_cpu_.size(), size_t(kRockMax) * 16);
-        std::memcpy(rock_map_ + size_t(slot) * kRockMax * 16, rock_inst_cpu_.data(), n * 4);
+        const size_t n = std::min<size_t>(rock_inst_cpu_.size(), size_t(kRockMax) * kRockFloats);
+        std::memcpy(rock_map_ + size_t(slot) * kRockMax * kRockFloats, rock_inst_cpu_.data(), n * 4);
         --rocks_moved_;
     }
 
@@ -795,6 +959,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         std::array<std::vector<uint32_t>, 36> main_g;  // [species][variant][tier]
         std::array<std::vector<uint32_t>, 9> shadow_g;
         for (uint32_t i = 0; i < trees_cpu_.size(); ++i) {
+            if (!tree_gone_.empty() && tree_gone_[i]) continue;  // fallen: its pieces stand in for it
             const auto& t = trees_cpu_[i];
             const auto& d = dims_[t.species];
             const int tier = scenery::tree_tier(t, view.x, view.z);
