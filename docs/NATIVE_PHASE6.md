@@ -94,3 +94,55 @@ Windows runner, WARP (a software GPU: these numbers show that it works, not how 
 
 The first frame CI captured showed straight seams across the water: the chunks' skirts, drawn on the
 see-through surface. The water pass now discards them (water needs no skirts; the ground keeps them).
+
+## 6.2 The look
+
+Branch `native/phase6-look`. Three ports, each line for line from the browser's shaders. None changes
+the simulation, and no new feature is added.
+
+**The ground's detail shader** (`terrain.ts` `groundMaterial` → `ground_ps` in `shaders/scene.hlsl`):
+- **Disturbed soil:** the clods (Worley cells) with their bump and crevices, and the torn turf rim.
+- **Rock:** stone drawn in world space (beds, joints, gullies, cracks, lichen).
+- **Wet ground:** it darkens and turns glossy under water (bilinear over the water's wet map).
+- **Contour lines:** 1 m apart, on by default, **C** toggles them as in the browser.
+- **Lighting:** three.js's MeshStandardMaterial with the hemisphere light and the sun (Lambert plus
+  direct GGX). Roughness is 0.95, falling to 0.42 when wet.
+
+**The sun's shadows** (`scenery.ts`):
+- **The map:** a 2048 × 2048 depth map from the sun, 45 m either side of the camera's target, depth
+  from 1 to 220 m.
+- **Casters:** the ground's chunks at the main view's levels of detail (culled by the light's box)
+  and the grains.
+- **Receivers:** the ground, the grains and the water.
+- **Sampling:** a comparison sampler with bias −0.0004 and normal bias 0.04, over 3 × 3 filtered taps
+  (the browser's PCF soft shadows).
+- **The light's matrix:** in `render/view.hpp` (`light_view_proj`). Its test checks that the target
+  lands at the centre, the depth at distance, the box edges at ±1, and the light frustum.
+
+**The free water** (`waterGpu.ts` `GpuWaterSurface` with `watershade.ts` → `water_vs`/`water_ps`):
+- **The surface:** a vertex at each fine cell's centre, at the water's level. A dry corner takes the
+  level beside it, so the surface runs flat into the bank.
+- **Flow and foam:** read from the flux and bed buffers. The water is foamy where it runs fast or
+  falls from a higher cell, and at its thin edges.
+- **The waves:** small waves carried downstream by the flow (two flow-mapped copies), or slow wind
+  ripples on still water.
+- **The surface finish:** glassy when calm and duller when running. The sky shows at grazing angles,
+  and the sun glints on the ripples.
+
+### CI results
+
+![The smoke run's last frame with the 6.2 look, on the CI runner (software GPU)](images/native_phase62_frame.png)
+
+The numbers come from a Windows runner with WARP, a software GPU: they show that the code works, not
+how fast it is. On commit `c85cebb`, **23 of 23 tests pass** (Linux 14 of 14).
+
+**Pixels:** ground 745,089, water 176,493, grains 18, drawn by nothing 0.
+
+**Shadow map:** 86 chunks drawn into it.
+
+**GPU memory:** the view now holds 66.5 MB. The extra 16 MB is the shadow map plus the larger
+constants.
+
+**WARP timing, last frame:** scene 664 ms (100 ms before 6.2), composite 14 ms. The ground's detail
+shader and the 9 shadow taps on every pixel are costly when rasterised in software. Performance
+conclusions wait for real hardware.
