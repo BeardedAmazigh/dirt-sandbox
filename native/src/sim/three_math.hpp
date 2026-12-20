@@ -70,6 +70,7 @@ struct Vec3 {
     Vec3& multiply_scalar(double s) { x *= s; y *= s; z *= s; return *this; }
     Vec3& add_scaled(const Vec3& v, double s) { x += v.x * s; y += v.y * s; z += v.z * s; return *this; }
     Vec3& divide_scalar(double s) { return multiply_scalar(1 / s); }
+    double length_sq() const { return x * x + y * y + z * z; }
     double length() const { return std::sqrt(x * x + y * y + z * z); }
     Vec3& normalize() { const double l = length(); return divide_scalar(l != 0 && !std::isnan(l) ? l : 1); }
     Vec3& lerp_vectors(const Vec3& a, const Vec3& b, double t) {
@@ -183,6 +184,26 @@ struct Mat4 {
     }
     inline Mat4& make_rotation_from_quaternion(const Quat& q);
     Mat4& multiply(const Mat4& m) { const Mat4 a = *this; return multiply_matrices(a, m); }
+    /// Matrix4.lookAt: the rotation part set to face from `target` towards `eye`.
+    Mat4& look_at(const Vec3& eye, const Vec3& target, const Vec3& up) {
+        Vec3 zv, xv, yv;
+        zv.sub_vectors(eye, target);
+        if (zv.length_sq() == 0) zv.z = 1;
+        zv.normalize();
+        xv.cross_vectors(up, zv);
+        if (xv.length_sq() == 0) {
+            if (std::fabs(up.z) == 1) zv.x += 0.0001;
+            else zv.z += 0.0001;
+            zv.normalize();
+            xv.cross_vectors(up, zv);
+        }
+        xv.normalize();
+        yv.cross_vectors(zv, xv);
+        e[0] = xv.x; e[4] = yv.x; e[8] = zv.x;
+        e[1] = xv.y; e[5] = yv.y; e[9] = zv.y;
+        e[2] = xv.z; e[6] = yv.z; e[10] = zv.z;
+        return *this;
+    }
     Mat4& premultiply(const Mat4& m) { const Mat4 b = *this; return multiply_matrices(m, b); }
     Mat4& compose(const Vec3& p, const Quat& q, const Vec3& s) {
         const double x = q.x, y = q.y, z = q.z, w = q.w;

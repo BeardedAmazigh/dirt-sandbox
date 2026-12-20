@@ -176,6 +176,31 @@ inline Geo cylinder_geometry(double radius_top, double radius_bottom, double hei
     return g;
 }
 
+/// TorusGeometry(radius, tube, radialSegments, tubularSegments) positions, unshared (toNonIndexed); no normals.
+inline Geo torus_positions(double radius, double tube, int radial, int tubular) {
+    const double arc = 3.141592653589793 * 2, theta_length = 3.141592653589793 * 2;
+    std::vector<double> v;
+    for (int j = 0; j <= radial; ++j) {
+        const double vv = 0 + (double(j) / radial) * theta_length;
+        for (int i = 0; i <= tubular; ++i) {
+            const double u = double(i) / tubular * arc;
+            v.push_back((radius + tube * js::cos(vv)) * js::cos(u));
+            v.push_back((radius + tube * js::cos(vv)) * js::sin(u));
+            v.push_back(tube * js::sin(vv));
+        }
+    }
+    Geo g;
+    auto put = [&](int k) {
+        for (int c = 0; c < 3; ++c) g.position.push_back(float(v[size_t(k) * 3 + size_t(c)]));
+    };
+    for (int j = 1; j <= radial; ++j)
+        for (int i = 1; i <= tubular; ++i) {
+            const int a = (tubular + 1) * j + i - 1, b = (tubular + 1) * (j - 1) + i - 1, c = (tubular + 1) * (j - 1) + i, d = (tubular + 1) * j + i;
+            for (int k : {a, b, d, b, c, d}) put(k);
+        }
+    return g;
+}
+
 /// BufferGeometryUtils.toCreasedNormals (three r187) on an unshared geometry: each corner's normal is the mean
 /// of the face normals around its (quantised) position within `crease` of its own face's.
 inline Geo& creased_normals(Geo& g, double crease) {

@@ -7,6 +7,7 @@
 #include "machines/grader_rig.hpp"
 #include "machines/loader_rig.hpp"
 #include "machines/recovery_rig.hpp"
+#include "machines/transporter_rig.hpp"
 #include "machines/wheeled_rigs.hpp"
 
 #include <cstdio>
@@ -89,6 +90,8 @@ int main(int argc, char** argv) {
         {"recovery", [&]() -> std::optional<Rig> { auto t = load_recovery_rig(models + "/recovery.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"recovery hook L", [&]() -> std::optional<Rig> { auto t = load_recovery_rig(models + "/recovery.glb", &err); return t ? std::optional(t->hooks[0]) : std::nullopt; }},
         {"recovery hook R", [&]() -> std::optional<Rig> { auto t = load_recovery_rig(models + "/recovery.glb", &err); return t ? std::optional(t->hooks[1]) : std::nullopt; }},
+        {"transporter", [&]() -> std::optional<Rig> { auto t = load_transporter_rig(models + "/transporter.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
+        {"transporter trailer", [&]() -> std::optional<Rig> { auto t = load_transporter_rig(models + "/transporter.glb", &err); return t ? std::optional(t->trailer) : std::nullopt; }},
     };
     const uint32_t n_rigs = r.get<uint32_t>();
     int fails = 0;
