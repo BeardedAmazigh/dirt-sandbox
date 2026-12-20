@@ -101,6 +101,34 @@ gpu::Result<gpu::Resource> static_buffer(gpu::Device& d, gpu::FrameRing& ring, c
 }
 }  // namespace
 
+namespace {
+/// A machine placement's instance (scene.hlsl machines_vs): the world matrix's rows, the normal matrix's,
+/// the colour and opacity, roughness, metalness, flags. 32 floats each, in the order of `draws`.
+void write_machine_instances(const std::vector<machines::FleetDraw>& draws, float* out) {
+    for (const auto& dr : draws) {
+        const auto& mm = *dr.mesh;
+        const auto& g = mm.geo;
+        const auto& mat = mm.material;
+        const bool has_n = g.normal.size() == g.position.size();
+        const uint32_t flags = (mat.flat || !has_n ? 1u : 0u) | (mat.dark_back ? 2u : 0u) | (mm.receive_shadow ? 4u : 0u);
+        const auto& e = dr.world.e;  // column-major
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 4; ++col) *out++ = float(e[size_t(col * 4 + row)]);
+        three::Mat3 nm;
+        nm.get_normal_matrix(dr.world);
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 3; ++col) *out++ = float(nm.e[size_t(col * 3 + row)]);
+            *out++ = 0;
+        }
+        for (double c : {mat.colour.r, mat.colour.g, mat.colour.b, mat.opacity}) *out++ = float(c);
+        *out++ = float(mat.roughness);
+        *out++ = float(mat.metalness);
+        *out++ = std::bit_cast<float>(flags);
+        *out++ = 0;
+    }
+}
+}  // namespace
+
 gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
                                                         sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h,
                                                         const std::string& models) {
@@ -260,7 +288,6 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
             r->stats_.machines = r->fleet_->machines;
             const auto draws = r->fleet_->draws();
             std::unordered_map<const machines::Mesh*, Mesh> ranges;
-            std::vector<float> inst;  // 32 floats a placement
             for (size_t i = 0; i < draws.size();) {
                 size_t j = i;
                 while (j < draws.size() && draws[j].mesh == draws[i].mesh) ++j;
@@ -279,34 +306,24 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
                     it = ranges.emplace(&mm, range).first;
                 }
                 const auto& mat = mm.material;
-                const uint32_t flags = (mat.flat || !has_n ? 1u : 0u) | (mat.dark_back ? 2u : 0u) | (mm.receive_shadow ? 4u : 0u);
-                MachineDraw md{it->second, uint32_t(inst.size() / 32), uint32_t(j - i), (mat.transparent ? 2u : 0u) + (mat.double_sided ? 1u : 0u),
-                               mm.cast_shadow};
-                for (size_t k = i; k < j; ++k) {
-                    const auto& e = draws[k].world.e;  // column-major
-                    for (int row = 0; row < 3; ++row)
-                        for (int col = 0; col < 4; ++col) inst.push_back(float(e[size_t(col * 4 + row)]));
-                    three::Mat3 nm;
-                    nm.get_normal_matrix(draws[k].world);
-                    for (int row = 0; row < 3; ++row) {
-                        for (int col = 0; col < 3; ++col) inst.push_back(float(nm.e[size_t(col * 3 + row)]));
-                        inst.push_back(0);
-                    }
-                    for (double c : {mat.colour.r, mat.colour.g, mat.colour.b, mat.opacity}) inst.push_back(float(c));
-                    inst.push_back(float(mat.roughness));
-                    inst.push_back(float(mat.metalness));
-                    inst.push_back(std::bit_cast<float>(flags));
-                    inst.push_back(0);
-                }
-                r->machine_draws_.push_back(md);
+                r->machine_draws_.push_back({it->second, uint32_t(i), uint32_t(j - i), (mat.transparent ? 2u : 0u) + (mat.double_sided ? 1u : 0u),
+                                             mm.cast_shadow});
                 i = j;
             }
             r->stats_.machine_meshes = uint32_t(ranges.size());
-            r->stats_.machine_instances = uint32_t(inst.size() / 32);
-            if (!inst.empty()) {
-                auto mb = upload(inst.data(), inst.size() * 4, L"machine instances");
+            r->stats_.machine_instances = uint32_t(draws.size());
+            if (!draws.empty()) {
+                // A region per frame in flight, persistently mapped: the driven machines move every frame.
+                const uint64_t region = uint64_t(draws.size()) * kMachineFloats * 4;
+                auto mb = d.buffer(region * gpu::FrameRing::kFrames, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                   D3D12_RESOURCE_FLAG_NONE, L"machine instances");
                 if (!mb) return std::unexpected(mb.error());
                 r->machine_inst_ = std::move(*mb);
+                void* p = nullptr;
+                D3D12_RANGE none{0, 0};
+                if (auto c = gpu::check(r->machine_inst_.res->Map(0, &none, &p), "Map machine instances"); !c) return std::unexpected(c.error());
+                r->machine_map_ = static_cast<float*>(p);
+                for (uint32_t k = 0; k < gpu::FrameRing::kFrames; ++k) write_machine_instances(draws, r->machine_map_ + size_t(k) * draws.size() * kMachineFloats);
             }
         }
         if (!verts.empty()) {
@@ -494,6 +511,7 @@ Renderer::~Renderer() {
     for (uint32_t s = 0; s < kFrames; ++s)
         if (up_map_[s]) up_[s].res->Unmap(0, nullptr);
     if (frame_map_) frame_buf_.res->Unmap(0, nullptr);
+    if (machine_map_) machine_inst_.res->Unmap(0, nullptr);
     if (srv_ && hdr_srv_.index != UINT32_MAX) srv_->free(hdr_srv_.index);
     if (srv_ && what_srv_.index != UINT32_MAX) srv_->free(what_srv_.index);
     if (srv_ && shadow_srv_.index != UINT32_MAX) srv_->free(shadow_srv_.index);
@@ -613,6 +631,15 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             chunk_bounds(x0, z0, x1, z1);
         }
         stats_.colour_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+
+    // ---- The machines where they are now, into this frame's region (its previous frame is done).
+    if (machines_moved_ > 0 && machine_map_) {
+        ZoneScopedN("Machine instances");
+        const auto draws = fleet_->draws();
+        if (draws.size() == stats_.machine_instances)
+            write_machine_instances(draws, machine_map_ + size_t(slot) * draws.size() * kMachineFloats);
+        --machines_moved_;
     }
 
     // ---- This frame's constants and chunk list.
@@ -799,7 +826,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     stats_.machine_draws = stats_.machine_shadow_draws = 0;
     auto draw_machines = [&](bool shadow, bool glass) {
         if (machine_draws_.empty()) return;
-        cl->SetGraphicsRootShaderResourceView(kTrees, machine_inst_.res->GetGPUVirtualAddress());
+        cl->SetGraphicsRootShaderResourceView(kTrees, machine_inst_.res->GetGPUVirtualAddress() + machine_region(slot));
         const gpu::Pipeline* set = nullptr;
         for (const auto& md : machine_draws_) {
             if (shadow ? !md.cast : (md.pass >= 2) != glass) continue;

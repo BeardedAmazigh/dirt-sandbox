@@ -198,7 +198,6 @@ std::expected<void, std::string> App::init_world() {
     auto w = sim::World::create(mapgen::build_map(jobs_.get()), std::move(wo));
     if (!w) return std::unexpected("world: " + err(w.error()));
     sim_ = std::move(*w);
-    sim_->before_step = [this](sim::World& world) { demo_(world, world.stats().steps); };
     auto wg = gpu::WorldGpu::create(d, *ring_, *sim_);
     if (!wg) return std::unexpected("world (GPU): " + err(wg.error()));
     wgpu_ = std::move(*wg);
@@ -208,6 +207,20 @@ std::expected<void, std::string> App::init_world() {
     auto rd = Renderer::create(d, *ring_, *srv_, *sim_, jobs_.get(), swap_->width(), swap_->height(), models);
     if (!rd) return std::unexpected("3D view: " + err(rd.error()));
     renderer_ = std::move(*rd);
+    // The driving machines on the fleet's rigs, stepped where the browser steps its machines.
+    if (auto* fleet = renderer_->fleet()) {
+        try {
+            driven_ = std::make_unique<machines::Driven>(*sim_, *fleet);
+        } catch (const std::exception& e) {
+            return std::unexpected(std::string("machines: ") + e.what());
+        }
+        if (driven_->empty()) driven_.reset();
+    }
+    sim_->before_step = [this](sim::World& world) {
+        demo_(world, world.stats().steps);
+        if (driven_) driven_->step(sim::World::STEP, controls_);
+    };
+    follow_ = opt_.drive && driven_;
     // The camera starts on the demo's trench, as the browser's starts on the excavator (--look: elsewhere, from
     // farther away).
     if (opt_.look) cam_.dist = 28;
@@ -303,7 +316,10 @@ int App::run() {
                     if (e.key.key == SDLK_ESCAPE) quit_ = true;
                     else if (e.key.key == SDLK_F1) show_overlay_ = !show_overlay_;
                     else if (e.key.key == SDLK_R && world_) (void)world_->reset();
-                    else if (e.key.key == SDLK_V) opt_.vsync = !opt_.vsync;
+                    else if ((e.key.scancode == SDL_SCANCODE_V || e.key.scancode == SDL_SCANCODE_TAB) && driven_) {
+                        driven_->next();  // the browser's machine switch (input.ts: KeyV, Tab)
+                        follow_ = true;
+                    } else if (e.key.key == SDLK_F2 || (e.key.key == SDLK_V && !driven_)) opt_.vsync = !opt_.vsync;
                     else if (e.key.key == SDLK_C) contours_ = !contours_;
                     break;
                 default: break;
@@ -341,6 +357,27 @@ int App::run() {
     return code;
 }
 
+void App::read_controls() {
+    // input.ts: W/S throttle, A/D steer, I/K the boom (a dump truck's body), by key position (event.code),
+    // so the same keys on AZERTY. With --drive, the first machine drives itself.
+    controls_ = {};
+    if (!driven_) return;
+    if (opt_.drive) {
+        controls_.throttle = 1;
+        controls_.steer = 0.25;  // D a quarter: a gentle turn, clear of the HT-30
+        return;
+    }
+    if (ImGui::GetIO().WantCaptureKeyboard) return;
+    const bool* k = SDL_GetKeyboardState(nullptr);
+    auto axis = [&](SDL_Scancode neg, SDL_Scancode pos) { return (k[pos] ? 1.0 : 0.0) - (k[neg] ? 1.0 : 0.0); };
+    controls_.throttle = axis(SDL_SCANCODE_S, SDL_SCANCODE_W);
+    controls_.steer = axis(SDL_SCANCODE_A, SDL_SCANCODE_D);
+    controls_.swing = axis(SDL_SCANCODE_E, SDL_SCANCODE_Q);
+    controls_.boom = axis(SDL_SCANCODE_K, SDL_SCANCODE_I);
+    controls_.stick = axis(SDL_SCANCODE_J, SDL_SCANCODE_L);
+    if (controls_.throttle != 0 || controls_.steer != 0 || controls_.boom != 0) follow_ = true;
+}
+
 gpu::Result<> App::frame(double dt) {
     ZoneScopedN("Frame");
     const uint64_t t0 = SDL_GetPerformanceCounter();
@@ -355,8 +392,22 @@ gpu::Result<> App::frame(double dt) {
         }
     } else {
         // The game's loop: its fixed steps (at most two a frame, as the browser), then the terrain's frame half.
-        auto fr = sim_->frame(dt);
+        read_controls();
+        dirt::Result<sim::World::Frame> fr;
+        try {
+            fr = sim_->frame(dt);
+        } catch (const std::exception& e) {  // a machine's physics call failed (chassis.hpp must)
+            return std::unexpected(gpu::Error{E_FAIL, std::string("machines: ") + e.what()});
+        }
         if (!fr) return std::unexpected(gpu::Error{E_FAIL, "world: " + err(fr.error())});
+        if (driven_) {
+            try {
+                driven_->sync();
+            } catch (const std::exception& e) {
+                return std::unexpected(gpu::Error{E_FAIL, std::string("machines: ") + e.what()});
+            }
+            renderer_->machines_moved();
+        }
         steps_ += uint64_t(fr->steps);
         surface = fr->surface;
         if (sim_->grains().backend().lost())
@@ -473,7 +524,11 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
         return std::abs(gx) < T::HALF - T::CELL && std::abs(gz) < T::HALF - T::CELL ? t.height_at(gx, gz) : -1e9;
     };
     const auto [ax, az] = look_at_xz();
-    const render::Vec3 aim{ax, ground(ax, az) + 2.2, az};
+    render::Vec3 aim{ax, ground(ax, az) + 2.2, az};
+    if (follow_ && driven_) {
+        const auto p = driven_->active().chassis->translation();
+        aim = {p[0], p[1] + 2.2, p[2]};
+    }
     cam_.target = cam_.target + (aim - cam_.target) * (1 - std::exp(-dt * 6));
     view_time_ += dt;
     Renderer::View v;
@@ -571,9 +626,20 @@ void App::world_overlay() {
         ImGui::Text("  ground colours: whole map in %.0f ms at start; %.2f ms this frame; %.1f M vertices recoloured, %.1f MB up",
                     r.startup_colour_ms, r.colour_ms, r.recoloured / 1e6, r.uploaded_bytes / 1048576.0);
     }
+    if (driven_) {
+        const auto& a = driven_->active();
+        const auto& c = *a.chassis;
+        ImGui::Separator();
+        ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  gear %s  %s%s", a.name.c_str(), [&] {
+            size_t i = 0;
+            while (&driven_->entries()[i] != &a) ++i;
+            return i + 1;
+        }(), driven_->size(), c.speed() * 3.6, c.gear() >= 0 ? "D" : "R", c.brake_pedal() > 0 ? "braking" : "",
+                    follow_ ? "" : "  (W/S A/D to drive)");
+    }
     ImGui::Separator();
-    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured (machines come later in Phase 6)");
-    ImGui::TextDisabled("Mouse drag orbit  wheel zoom  C contours  F1 overlay  V vsync  Esc quit");
+    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; the cars and dump trucks drive");
+    ImGui::TextDisabled("W/S throttle  A/D steer  I/K tip  V/Tab next machine  Mouse drag orbit  wheel zoom  C contours  F1 overlay  F2 vsync  Esc quit");
     ImGui::End();
 }
 
@@ -583,6 +649,17 @@ void App::smoke_checks() {
     expect(frames_ == opt_.smoke_frames, std::format("ran {} of {} frames", frames_, opt_.smoke_frames));
     expect(gpu_ms_ > 0, "no GPU timestamps");
     expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
+    // --drive: the first machine drove off under its own power, and the camera went with it.
+    if (opt_.drive) {
+        expect(driven_ && driven_->size() == 4, std::format("{} driving machines", driven_ ? driven_->size() : 0));
+        if (driven_) {
+            const double d = machines::Driven::travelled(driven_->active());
+            expect(d > 5, std::format("the {} drove {:.1f} m", driven_->active().name, d));
+            for (const auto& e : driven_->entries())
+                if (&e != &driven_->active())
+                    expect(machines::Driven::travelled(e) < 1, std::format("the idle {} moved {:.1f} m", e.name, machines::Driven::travelled(e)));
+        }
+    }
     // The run's measurements were taken (their values are only meaningful on real hardware).
     if (opt_.smoke_frames > opt_.warmup) {
         const auto f = run_.wall_ms.summary();

@@ -146,4 +146,6 @@ add_test(NAME app_smoke COMMAND dirt_native --smoke 300 --warp --report ${CMAKE_
   --trace ${CMAKE_CURRENT_BINARY_DIR}/smoke_trace.csv)
 # The machines' yard, from farther away: the machines drawn, cast shadows, show up in the picture.
 add_test(NAME app_smoke_machines COMMAND dirt_native --smoke 120 --warp --look 10 4 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_machines.json)
+# Phase 6.5b: the DT-25 drives itself (--drive), the camera on it; it must get somewhere, the others stay put.
+add_test(NAME app_smoke_drive COMMAND dirt_native --smoke 300 --warp --drive --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_drive.json)
 add_test(NAME app_smoke_diag COMMAND dirt_native --diag --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report_diag.json)

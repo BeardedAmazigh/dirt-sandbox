@@ -6,6 +6,7 @@
 // Portable (Windows, Linux). Usage: dirt_driving_tests <data dir> <models dir>
 #include "core/jobs.hpp"
 #include "machines/car.hpp"
+#include "machines/driven.hpp"
 #include "machines/truck.hpp"
 #include "terrain/mapgen.hpp"
 #include "sim/world.hpp"
@@ -58,6 +59,49 @@ machines::Input drive(int kind, int s) {
     return i;
 }
 }  // namespace
+
+/// The app's set-up (machines::Driven on the Fleet's rigs, as app.cpp makes it): the active machine (the
+/// DT-25) driven for 5 s at full throttle with a gentle turn (clear of the HT-30), the three others idle; their placements follow.
+int app_fleet(core::Jobs& jobs, const std::string& models) {
+    auto made = sim::World::create(mapgen::build_map(&jobs), {&jobs, 4, {}});
+    if (!made) { std::printf("FATAL world: %s\n", made.error().message.c_str()); return 2; }
+    sim::World& W = **made;
+    auto fleet = machines::build_fleet(W.terrain(), models);
+    if (!fleet->errors.empty()) { std::printf("FATAL fleet: %s\n", fleet->errors[0].c_str()); return 2; }
+    std::unique_ptr<machines::Driven> driven;
+    try {
+        driven = std::make_unique<machines::Driven>(W, *fleet);
+    } catch (const std::exception& e) {
+        std::printf("FATAL %s\n", e.what());
+        return 2;
+    }
+    int bad = 0;
+    auto expect = [&](bool ok, const std::string& what) {
+        if (!ok) { std::printf("  FAIL %s\n", what.c_str()); ++bad; }
+    };
+    expect(driven->size() == 4, "four driven machines");
+    machines::Input go;
+    go.throttle = 1;
+    go.steer = 0.25;
+    W.before_step = [&](sim::World&) { driven->step(sim::World::STEP, go); };
+    const size_t before = fleet->draws().size();
+    for (int f = 0; f < 300; ++f) {
+        if (auto r = W.frame(sim::World::STEP); !r) { std::printf("FATAL frame: %s\n", r.error().message.c_str()); return 2; }
+        driven->sync();
+    }
+    for (const auto& e : driven->entries()) {
+        const double d = machines::Driven::travelled(e);
+        const auto t = e.chassis->translation();
+        const auto& root = fleet->placed[e.placed].root.e;
+        std::printf("app fleet: %s went %.1f m, at %.1f km/h\n", e.name.c_str(), d, e.chassis->speed() * 3.6);
+        if (&e == &driven->active()) expect(d > 5, e.name + " drove off");
+        else expect(d < 1, e.name + " stayed put");
+        expect(root[12] == t[0] && root[14] == t[2], e.name + "'s placement follows its body");
+    }
+    expect(fleet->draws().size() == before, "the same placements to draw");
+    std::printf("app fleet: %s\n", bad ? "FAILED" : "ok");
+    return bad ? 1 : 0;
+}
 
 int main(int argc, char** argv) {
     const std::string data = argc > 1 ? argv[1] : "tests/data", models = argc > 2 ? argv[2] : "../public/models";
@@ -204,5 +248,6 @@ int main(int argc, char** argv) {
         std::printf("%s: at (%.2f, %.2f, %.2f), %.2f m/s\n", names[kinds[k]], t[0], t[1], t[2], ms[k]->speed());
     }
     std::printf("driving: %d steps, %ld values compared, %d differ from the browser's\n", step, compared, bad);
-    return bad ? 1 : 0;
+    if (bad) return 1;
+    return app_fleet(jobs, models);
 }

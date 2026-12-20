@@ -11,6 +11,7 @@
 #include "core/metrics.hpp"
 #include "gpu/grains_gpu.hpp"
 #include "gpu/world_gpu.hpp"
+#include "machines/driven.hpp"
 #include "sim/riverbank_demo.hpp"
 #include "gpu/d3d12.hpp"
 #include "gpu/pipelines.hpp"
@@ -56,6 +57,7 @@ private:
     std::pair<double, double> look_at_xz() const {
         return opt_.look ? *opt_.look : std::pair{demo_.x, demo_.z + demo_.dir * 5};
     }
+    /// Where the camera aims: 2.2 m over the active machine when following it (main.ts), else over look_at_xz().
     SDL_Window* window_ = nullptr;
     bool imgui_ = false;
 
@@ -81,6 +83,10 @@ private:
     gpu::GpuGrains* gpu_grains_ = nullptr;  // owned by the world's grains, when on the GPU
     sim::RiverbankDemo demo_;
     std::unique_ptr<Renderer> renderer_;  // the 3D view (Phase 6)
+    std::unique_ptr<machines::Driven> driven_;  // the machines that drive (Phase 6.5b), on the renderer's fleet
+    machines::Input controls_;            // the player's, read each frame (input.ts)
+    bool follow_ = false;                 // the camera on the active machine (once the player drives, or --drive)
+    void read_controls();
     render::OrbitCamera cam_;
     double view_time_ = 0;
     bool contours_ = true;  // the browser's topographic lines (C)

@@ -52,6 +52,10 @@ public:
                                                          sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h,
                                                          const std::string& models);
     gpu::Result<> resize(uint32_t w, uint32_t h);
+    /// The machines drawn (null without models). Their rigs and placements may change between frames:
+    /// call machines_moved() after, and the next record() draws them where they are.
+    machines::Fleet* fleet() { return fleet_.get(); }
+    void machines_moved() { machines_moved_ = gpu::FrameRing::kFrames; }
 
     struct View {
         render::Camera camera;
@@ -148,7 +152,11 @@ private:
     };
     std::unique_ptr<machines::Fleet> fleet_;
     std::vector<MachineDraw> machine_draws_;
-    gpu::Resource machine_inst_;
+    gpu::Resource machine_inst_;          // upload heap: a region per frame in flight, persistently mapped
+    float* machine_map_ = nullptr;
+    uint32_t machines_moved_ = 0;         // regions still to rewrite
+    static constexpr size_t kMachineFloats = 32;
+    uint64_t machine_region(uint32_t slot) const { return uint64_t(slot) * stats_.machine_instances * kMachineFloats * 4; }
     // The land beyond the map: vertices (position, colour, normal, rockiness) and 32-bit indices.
     gpu::Resource far_vb_, far_ib_;
     uint32_t far_indices_ = 0;

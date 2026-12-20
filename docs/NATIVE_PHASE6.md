@@ -15,7 +15,8 @@ Status levels as before: **builds**, **correct** (CI), **faster** (only real-har
 | 6.3 | `native/phase6-models` | Trees (placement and model packs, bit for bit) and ink outlines |
 | 6.4 | `native/phase6-rocks` | Boulders, big rocks, the land beyond the map and its trees |
 | 6.5a | `native/phase6-machines` | The 15 machines' models (rigs bit for bit) drawn at their spawn spots, at rest |
-| next | | 6.5b chassis physics and driving, 6.5c tracks, tools and digging, 6.5d cranes, transporter, walker; then input, interface, audio |
+| 6.5b | `native/phase6-driving` | The two cars and the two dump trucks drive: chassis physics bit for bit with the browser, keyboard, follow camera |
+| next | | 6.5c tracks, tools, digging and loading, 6.5d cranes, transporter, walker; then interface, audio |
 
 ## 6.1a Ground colours, bit for bit
 
@@ -347,3 +348,70 @@ trench view they stand in the distance (13,673 machine pixels).
 **WARP timing, last frame of the trench view:** scene 958 ms (609 ms in 6.4), composite 42 ms. A
 software rasteriser drawing 823,000 more triangles; speed has to be measured on real hardware.
 
+
+## 6.5b Driving: the cars and the dump trucks
+
+The wheeled machines of the browser run on one chassis (`src/chassis.ts`, `TruckChassis`): a Rapier body
+with hull colliders, held up by ray-cast tyres whose springs, soil shear and rolling resistance are worked
+out in the game's own code, eight sub-steps a frame, and handed to Rapier as impulses. 6.5b ports it with
+its two users that only drive:
+
+| Browser | Native | What it holds |
+|---|---|---|
+| `chassis.ts` | `machines/chassis.hpp` (`Chassis`) | the tyres (spring and damper on each ray, tandem and axle load sharing, Janosi–Hanamoto shear with relaxation, anti-lock, traction control, limited-slip lock), the automatic drive (spool, power limit, governor, engine brake, hold brake on slopes), Ackermann steering eased with speed, ground types (compact, loose with sinkage, rock, wet), tyre ruts, the frame ploughing loose fill |
+| `car.ts` | `machines/car.hpp` (`Car`) | the site car (rear drive) and the crew wagon (four-wheel drive): one hull from the side profile |
+| `truck.ts` | `machines/truck.hpp` (`DumpTruck`) | the DT-25 and HT-30: frame, cab and tipping body colliders, the ram (I/K), the load in the body as grains (`Bed`), its mass moved onto the body's collider |
+| `main.ts` (machines, input, camera) | `machines/driven.hpp`, `app/app.cpp` | the four machines at the Fleet's spawn spots, stepped where the browser steps its machines; the active one takes the keys, the others an idle input; the camera eases to 2.2 m over the active machine |
+
+What the chassis needs from Rapier comes through five new calls of the C boundary (ABI 4): convex hulls and
+cylinders with a given mass or density and collision groups; a collider moved on its body (the steered
+wheels); velocities read and impulses applied in batches; and ray casts with a groups filter that skip
+the machine's own body. A machine's tyre rays are cast in one call and its impulses applied in one call,
+in the browser's order. The FFI also reads a body's mass properties, for tests and diagnostics.
+
+The browser's maths has to be met exactly: `Math.exp`, `Math.tanh`, `Math.tan` and `Math.atan` as V8
+computes them (`terrain/js_exp.hpp`, a port of V8's fdlibm, checked against node in `js_math`), and
+three.js r187's vector and quaternion order of operations (`sim/three_math.hpp`).
+
+**One finding in Rapier.** The crew wagon drifted from the browser from its second step, by about one
+part in 10⁸ of angular velocity. The cause was its principal inertia, 1 ulp off: Rapier gets it from
+glamx's 3×3 symmetric eigen solver, which calls `acos` and `cos` on `f32`. In WebAssembly those are Rust's
+port of musl's libm; natively they are the platform's (glibc, MSVC), which round differently now and then.
+glam's own `libm` feature doesn't reach glamx, whose inherent `f32` calls always win under `std`. A copy of
+glamx 0.3.1 in `engine/vendor/glamx` routes those three calls through the `libm` crate (see its `DIRT.md`),
+and the workspace patches crates.io to it. In WebAssembly this is exactly what was computed before.
+
+### Bit for bit
+
+`native/tests/reference/make_driving_reference.ts` runs the browser's own modules in node:
+- the real map, the DT-25, HT-30, site car and crew wagon at their spawn spots;
+- 720 steps (12 s) of scripted driving: accelerating, steering both ways, braking, reversing, the trucks
+  tipping their bodies;
+- grains poured into the DT-25's body while it waits.
+
+`driving` replays it natively and compares every value: each machine's position, rotation and
+velocities, steering, torque, pedals, gear, tip, payload, every wheel's nine states, the grains each
+step, and the ground's hashes at the end. **195,840 values, 0 differences.** A second part builds the app's
+set-up (the Fleet and `Driven`), drives the DT-25 for 5 s (19 m, 24 km/h) and checks that the others
+stay put and the placements follow the bodies.
+
+### In the app
+
+- W/S throttle and brake, A/D steer, I/K tip the dump body (by key position, so the same keys on AZERTY).
+- V or Tab switches to the next machine. Vsync moves to F2.
+- The camera follows the active machine once you drive or switch. Before that it starts on the trench.
+- The machine instances are rewritten each frame into a region per frame in flight (an upload ring of
+  367 placements × 128 bytes).
+- `--drive`: the DT-25 drives itself. The `app_smoke_drive` CI run checks it travels more than 5 m and the
+  others under 1 m. Its last frame is published as `ci_driving_frame.bmp`.
+
+### Not in 6.5b
+
+Left for the next steps, as in the plan:
+- The browser's props (pallets, pipes) and pushing between machines (`machineContact`). The native world
+  has no props yet, and nothing pushes a machine with no one driving it.
+- Tyre prints (`traces.ts`), drawn as decals in the browser.
+- Trees and boulders as bodies a machine can knock over.
+- Putting machines to sleep when they are far and still (`Sleeper`); resetting a machine.
+- Tracked machines, tools, digging and loading a truck from a bucket: 6.5c. Cranes, transporter and
+  walker: 6.5d. A dashboard, machine bar and sounds come with the interface.
