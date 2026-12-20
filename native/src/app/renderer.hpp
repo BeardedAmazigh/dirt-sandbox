@@ -14,6 +14,8 @@
 // Phase 6.4: the boulders and the big rocks (scenery.ts Boulders and Rocks, placed bit for bit; the boulders
 // where they were seated, until the physics moves them), the land beyond the map (createFarTerrain) and the
 // trees on it.
+// Phase 6.6a: the boulders drawn where their bodies are (set_boulders, each frame), dug ones in their earthy
+// colours; the rock pack's shapes handed to the boulders' and rocks' bodies (rock_shapes).
 // Phase 6.5a: the machines (machines/fleet.hpp: the browser's rigs, bit for bit, at their spawn spots, at
 // rest), each shown mesh once per placement with its material; the glass blended after the rest.
 #pragma once
@@ -25,6 +27,7 @@
 #include "machines/fleet.hpp"
 #include "render/model_pack.hpp"
 #include "render/view.hpp"
+#include "scenery/boulders.hpp"
 #include "scenery/forest.hpp"
 #include "scenery/rocks.hpp"
 #include "sim/world.hpp"
@@ -56,6 +59,11 @@ public:
     /// call machines_moved() after, and the next record() draws them where they are.
     machines::Fleet* fleet() { return fleet_.get(); }
     void machines_moved() { machines_moved_ = gpu::FrameRing::kFrames; }
+    /// The rock pack's rocks, for the boulders' and rocks' bodies (empty without the pack).
+    std::vector<scenery::RockShape> rock_shapes() const;
+    /// The boulders as their bodies hold them now (`poses`: 7 floats each, in `items`' order): the next record()
+    /// draws them there (in place of where they were placed).
+    void set_boulders(const std::vector<scenery::Boulders::Item>& items, const std::vector<float>& poses);
 
     struct View {
         render::Camera camera;
@@ -140,8 +148,17 @@ private:
         uint32_t variant;
     };
     std::vector<Mesh> rock_meshes_;
-    std::vector<RockBound> rocks_cpu_;
-    gpu::Resource rock_inst_;
+    std::vector<float> rock_reach_;       // per shape: its farthest vertex from its origin
+    std::optional<render::ModelPack> rock_pack_;
+    // The boulders first, then the bedded rocks: bounds (for culling) and instances (16 floats each).
+    std::vector<RockBound> rocks_cpu_, bedded_cpu_;
+    std::vector<float> rock_inst_cpu_, bedded_inst_cpu_;
+    static constexpr uint32_t kRockMax = 1024;  // instances a frame's region holds
+    gpu::Resource rock_inst_;             // upload heap: a region per frame in flight, persistently mapped
+    float* rock_map_ = nullptr;
+    uint32_t rocks_moved_ = 0;            // regions still to rewrite
+    void add_rock(std::vector<RockBound>& bounds, std::vector<float>& inst, uint32_t variant, double size, double x, double y, double z,
+                  const scenery::Quat& q, const std::array<float, 3>& colour);
     // Machines: the fleet's rigs, each mesh's vertices (in the models' vertex buffer), and per draw its
     // placements' instances (scene.hlsl machines_vs) in a buffer of their own. Pass: 0 opaque, 1 opaque from
     // both sides, 2 glass, 3 glass from both sides.

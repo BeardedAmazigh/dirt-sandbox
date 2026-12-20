@@ -208,6 +208,17 @@ std::expected<void, std::string> App::init_world() {
     auto rd = Renderer::create(d, *ring_, *srv_, *sim_, jobs_.get(), swap_->width(), swap_->height(), models);
     if (!rd) return std::unexpected("3D view: " + err(rd.error()));
     renderer_ = std::move(*rd);
+    // As main.ts: the boulders (bodies, asleep where they are seated) and the bedded rocks before the machines;
+    // the boulders surface after each physics step.
+    if (const auto shapes = renderer_->rock_shapes(); !shapes.empty()) {
+        try {
+            boulders_ = std::make_unique<scenery::Boulders>(sim_->physics(), sim_->terrain(), shapes);
+            rocks_ = std::make_unique<scenery::Rocks>(sim_->physics(), sim_->terrain(), shapes);
+        } catch (const std::exception& e) {
+            return std::unexpected(std::string("boulders: ") + e.what());
+        }
+        sim_->after_physics = [this](sim::World& world) { boulders_->surface(world.terrain(), sim::World::STEP); };
+    }
     // The driving machines on the fleet's rigs, stepped where the browser steps its machines.
     if (auto* fleet = renderer_->fleet()) {
         try {
@@ -216,6 +227,15 @@ std::expected<void, std::string> App::init_world() {
             return std::unexpected(std::string("machines: ") + e.what());
         }
         if (driven_->empty()) driven_.reset();
+    }
+    // The stones the machines turn up come out as boulders; the grains report the native soil buckets cut.
+    if (driven_ && boulders_) {
+        driven_->stones().spawn_boulder = [this](double x, double y, double z, double s, double vx, double vy, double vz) {
+            return boulders_->spawn(x, y, z, s, vx, vy, vz) != nullptr;
+        };
+        sim_->grains().on_native_cut = [this](double x, double y, double z, double vol, double spread) {
+            driven_->stones().from_bucket(x, y, z, vol, spread);
+        };
     }
     sim_->before_step = [this](sim::World& world) {
         demo_(world, world.stats().steps);
@@ -415,6 +435,13 @@ gpu::Result<> App::frame(double dt) {
                 return std::unexpected(gpu::Error{E_FAIL, std::string("machines: ") + e.what()});
             }
             renderer_->machines_moved();
+        }
+        if (boulders_ && fr->steps > 0) {
+            try {
+                renderer_->set_boulders(boulders_->items, boulders_->read_poses());
+            } catch (const std::exception& e) {
+                return std::unexpected(gpu::Error{E_FAIL, std::string("boulders: ") + e.what()});
+            }
         }
         steps_ += uint64_t(fr->steps);
         surface = fr->surface;
@@ -783,7 +810,7 @@ void App::smoke_checks() {
     expect(rs.models_error.empty(), "models: " + rs.models_error);
     expect(rs.trees > 1000 && capture_.tree_pixels > 100, std::format("{} trees on the map, {} tree pixels", rs.trees, capture_.tree_pixels));
     expect(rs.trees_far > 1000, std::format("{} trees beyond the map", rs.trees_far));
-    expect(rs.boulders == 190 && rs.rocks == 85 && rs.rocks_drawn > 0 && capture_.rock_pixels > 50,
+    expect(rs.boulders >= 190 && rs.rocks == 85 && rs.rocks_drawn > 0 && capture_.rock_pixels > 50,
            std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));
     expect(rs.far_triangles == 180000, std::format("far terrain: {} triangles", rs.far_triangles));
     expect(rs.machines == 15 && rs.machine_instances > 300 && rs.machine_meshes > 200,

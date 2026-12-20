@@ -241,9 +241,9 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         }
 
         // Rocks: rock0, rock1, ... of the rock pack (rockShapes).
-        auto rpack = render::load_model_pack(models + "/rocks.glb", &err);
+        r->rock_pack_ = render::load_model_pack(models + "/rocks.glb", &err);
+        const auto& rpack = r->rock_pack_;
         std::vector<const std::vector<float>*> shapes;
-        std::vector<float> reach;  // farthest vertex from the shape's origin
         for (int v = 0; rpack && rpack->geo.count("rock" + std::to_string(v)); ++v) {
             const auto& g = rpack->geo.at("rock" + std::to_string(v));
             shapes.push_back(&g.position);
@@ -251,33 +251,36 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
             float m = 0;
             for (uint32_t k = 0; k < g.vertices(); ++k)
                 m = std::max(m, std::hypot(g.position[k * 3], g.position[k * 3 + 1], g.position[k * 3 + 2]));
-            reach.push_back(m);
+            r->rock_reach_.push_back(m);
         }
         if (shapes.empty()) {
             const std::string e = rpack ? models + "/rocks.glb: no rocks in the pack" : err;
             r->stats_.models_error += (r->stats_.models_error.empty() ? "" : "; ") + e;
+            r->rock_pack_.reset();
         } else {
-            std::vector<RockInstance> inst;
-            auto add_rock = [&](uint32_t variant, double size, double x, double y, double z, const scenery::Quat& q) {
-                const auto m = scenery::compose(x, y, z, q, size);  // column-major
-                RockInstance ri{};
-                for (int row = 0; row < 3; ++row)
-                    for (int col = 0; col < 4; ++col) ri.row[row][col] = m[size_t(col * 4 + row)];
-                ri.r = ri.g = ri.b = 1;  // ROCK_PLAIN (the rocks bedded in the ground have no colour of their own: white)
-                inst.push_back(ri);
-                r->rocks_cpu_.push_back({ri.row[0][3], ri.row[1][3], ri.row[2][3], float(reach[variant] * size), variant});
-            };
-            // The boulders as their bodies hold them (Rapier keeps single-precision poses).
+            constexpr std::array<float, 3> plain{1, 1, 1};  // ROCK_PLAIN
+            // The boulders where they are seated (as their bodies hold them: Rapier keeps single-precision poses),
+            // until set_boulders gives where the physics has them.
             for (const auto& b : scenery::place_boulders(world.terrain(), shapes)) {
                 const scenery::Quat q{double(float(b.q.x)), double(float(b.q.y)), double(float(b.q.z)), double(float(b.q.w))};
-                add_rock(b.variant, b.size, double(float(b.x)), double(float(b.y)), double(float(b.z)), q);
+                r->add_rock(r->rocks_cpu_, r->rock_inst_cpu_, b.variant, b.size, double(float(b.x)), double(float(b.y)), double(float(b.z)), q, plain);
             }
-            r->stats_.boulders = uint32_t(inst.size());
-            for (const auto& k : scenery::place_rocks(world.terrain(), int(shapes.size()))) add_rock(k.variant, k.size, k.x, k.y, k.z, k.q);
-            r->stats_.rocks = uint32_t(inst.size()) - r->stats_.boulders;
-            auto rb = upload(inst.data(), inst.size() * sizeof(RockInstance), L"rock instances");
+            r->stats_.boulders = uint32_t(r->rocks_cpu_.size());
+            for (const auto& k : scenery::place_rocks(world.terrain(), int(shapes.size())))
+                r->add_rock(r->bedded_cpu_, r->bedded_inst_cpu_, k.variant, k.size, k.x, k.y, k.z, k.q, plain);
+            r->stats_.rocks = uint32_t(r->bedded_cpu_.size());
+            r->rocks_cpu_.insert(r->rocks_cpu_.end(), r->bedded_cpu_.begin(), r->bedded_cpu_.end());
+            r->rock_inst_cpu_.insert(r->rock_inst_cpu_.end(), r->bedded_inst_cpu_.begin(), r->bedded_inst_cpu_.end());
+            // A region per frame in flight, persistently mapped: the boulders move.
+            const uint64_t region = uint64_t(kRockMax) * sizeof(RockInstance);
+            auto rb = d.buffer(region * kFrames, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, L"rock instances");
             if (!rb) return std::unexpected(rb.error());
             r->rock_inst_ = std::move(*rb);
+            void* p = nullptr;
+            D3D12_RANGE none{0, 0};
+            if (auto c = gpu::check(r->rock_inst_.res->Map(0, &none, &p), "Map rock instances"); !c) return std::unexpected(c.error());
+            r->rock_map_ = static_cast<float*>(p);
+            r->rocks_moved_ = kFrames;
         }
         // Machines: the fleet at its spawn spots; consecutive placements of one mesh (an instanced mesh's
         // copies) in one draw.
@@ -507,11 +510,52 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
     return r;
 }
 
+void Renderer::add_rock(std::vector<RockBound>& bounds, std::vector<float>& inst, uint32_t variant, double size, double x, double y, double z,
+                        const scenery::Quat& q, const std::array<float, 3>& colour) {
+    const auto m = scenery::compose(x, y, z, q, size);  // column-major
+    RockInstance ri{};
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 4; ++col) ri.row[row][col] = m[size_t(col * 4 + row)];
+    ri.r = colour[0];
+    ri.g = colour[1];
+    ri.b = colour[2];
+    const float* f = reinterpret_cast<const float*>(&ri);
+    inst.insert(inst.end(), f, f + 16);
+    bounds.push_back({ri.row[0][3], ri.row[1][3], ri.row[2][3], float(rock_reach_[variant] * size), variant});
+}
+
+std::vector<scenery::RockShape> Renderer::rock_shapes() const {
+    std::vector<scenery::RockShape> out;
+    if (!rock_pack_) return out;
+    for (int v = 0; rock_pack_->geo.count("rock" + std::to_string(v)); ++v) {
+        const auto& g = rock_pack_->geo.at("rock" + std::to_string(v));
+        out.push_back({&g.position, scenery::hull_source(g.position, g.colour)});
+    }
+    return out;
+}
+
+void Renderer::set_boulders(const std::vector<scenery::Boulders::Item>& items, const std::vector<float>& poses) {
+    if (!rock_map_ || poses.size() < items.size() * 7) return;
+    rocks_cpu_.clear();
+    rock_inst_cpu_.clear();
+    for (size_t i = 0; i < items.size(); ++i) {
+        const float* p = &poses[i * 7];
+        const auto& b = items[i];
+        if (b.variant >= rock_reach_.size()) continue;
+        add_rock(rocks_cpu_, rock_inst_cpu_, b.variant, b.size, p[0], p[1], p[2], scenery::Quat{p[3], p[4], p[5], p[6]}, b.colour);
+    }
+    stats_.boulders = uint32_t(rocks_cpu_.size());
+    rocks_cpu_.insert(rocks_cpu_.end(), bedded_cpu_.begin(), bedded_cpu_.end());
+    rock_inst_cpu_.insert(rock_inst_cpu_.end(), bedded_inst_cpu_.begin(), bedded_inst_cpu_.end());
+    rocks_moved_ = kFrames;
+}
+
 Renderer::~Renderer() {
     for (uint32_t s = 0; s < kFrames; ++s)
         if (up_map_[s]) up_[s].res->Unmap(0, nullptr);
     if (frame_map_) frame_buf_.res->Unmap(0, nullptr);
     if (machine_map_) machine_inst_.res->Unmap(0, nullptr);
+    if (rock_map_) rock_inst_.res->Unmap(0, nullptr);
     if (srv_ && hdr_srv_.index != UINT32_MAX) srv_->free(hdr_srv_.index);
     if (srv_ && what_srv_.index != UINT32_MAX) srv_->free(what_srv_.index);
     if (srv_ && shadow_srv_.index != UINT32_MAX) srv_->free(shadow_srv_.index);
@@ -640,6 +684,13 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         if (draws.size() == stats_.machine_instances)
             write_machine_instances(draws, machine_map_ + size_t(slot) * draws.size() * kMachineFloats);
         --machines_moved_;
+    }
+
+    // ---- The rocks (the boulders where they are now), into this frame's region.
+    if (rocks_moved_ > 0 && rock_map_) {
+        const size_t n = std::min<size_t>(rock_inst_cpu_.size(), size_t(kRockMax) * 16);
+        std::memcpy(rock_map_ + size_t(slot) * kRockMax * 16, rock_inst_cpu_.data(), n * 4);
+        --rocks_moved_;
     }
 
     // ---- This frame's constants and chunk list.
@@ -787,7 +838,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     if (!rocks_cpu_.empty()) {
         const render::Frustum fr(m), lfr(lm);
         std::vector<std::vector<uint32_t>> main_g(rock_meshes_.size()), shadow_g(rock_meshes_.size());
-        for (uint32_t i = 0; i < rocks_cpu_.size(); ++i) {
+        for (uint32_t i = 0; i < std::min<uint32_t>(uint32_t(rocks_cpu_.size()), kRockMax); ++i) {
             const auto& k = rocks_cpu_[i];
             const render::Vec3 lo{double(k.x - k.r), double(k.y - k.r), double(k.z - k.r)}, hi{double(k.x + k.r), double(k.y + k.r), double(k.z + k.r)};
             if (v.shadows && lfr.overlaps(lo, hi)) shadow_g[k.variant].push_back(i);
@@ -809,11 +860,13 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         write(kTreeShadowListAt, shadow_g, rock_shadow_draws, shadow_list_at, stats_.rocks_shadow);
     }
     const D3D12_GPU_VIRTUAL_ADDRESS base = frame_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * kSlotBytes;
-    auto draw_models = [&](const gpu::Pipeline& p, const std::vector<TreeDraw>& draws, uint32_t list_bytes, const gpu::Resource& inst) {
+    const uint64_t rock_region = uint64_t(slot) * kRockMax * sizeof(RockInstance);
+    auto draw_models = [&](const gpu::Pipeline& p, const std::vector<TreeDraw>& draws, uint32_t list_bytes, const gpu::Resource& inst,
+                           uint64_t offset = 0) {
         if (draws.empty()) return;
         cl->SetPipelineState(p.pso.Get());
         cl->SetGraphicsRootShaderResourceView(kTreeList, base + list_bytes);
-        cl->SetGraphicsRootShaderResourceView(kTrees, inst.res->GetGPUVirtualAddress());
+        cl->SetGraphicsRootShaderResourceView(kTrees, inst.res->GetGPUVirtualAddress() + offset);
         for (const auto& dr : draws) {
             const DrawConstants dc{dr.first, dr.mesh.first, 1, dr.receive};  // the mesh's first vertex in place of the step
             cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
@@ -894,7 +947,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             cl->SetGraphicsRootShaderResourceView(kList, base + kShadowListAt);
             chunks(ground_shadow_, 1, shadow_first, shadow_count);
             draw_models(trees_shadow_, shadow_draws, kTreeShadowListAt, tree_inst_);
-            draw_models(rocks_shadow_, rock_shadow_draws, kTreeShadowListAt, rock_inst_);
+            draw_models(rocks_shadow_, rock_shadow_draws, kTreeShadowListAt, rock_inst_, rock_region);
             draw_machines(true, false);
             if (v.n_grains) {
                 cl->SetPipelineState(grains_shadow_.pso.Get());
@@ -938,7 +991,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         cl->DrawIndexedInstanced(far_indices_, 1, 0, 0, 0);
     }
     draw_models(trees_, tree_draws, kTreeListAt, tree_inst_);
-    draw_models(rocks_, rock_draws, kTreeListAt, rock_inst_);
+    draw_models(rocks_, rock_draws, kTreeListAt, rock_inst_, rock_region);
     draw_machines(false, false);
     if (v.n_grains) {
         cl->SetPipelineState(grains_.pso.Get());

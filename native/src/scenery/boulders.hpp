@@ -19,11 +19,14 @@
 #include "scenery/rocks.hpp"
 #include "terrain/js_math.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 #include <vector>
 

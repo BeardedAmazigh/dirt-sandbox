@@ -83,6 +83,8 @@ private:
     gpu::GpuGrains* gpu_grains_ = nullptr;  // owned by the world's grains, when on the GPU
     sim::RiverbankDemo demo_;
     std::unique_ptr<Renderer> renderer_;  // the 3D view (Phase 6)
+    std::unique_ptr<scenery::Boulders> boulders_;  // the loose boulders as bodies (Phase 6.6a), on the rock pack
+    std::unique_ptr<scenery::Rocks> rocks_;        // the bedded rocks' colliders
     std::unique_ptr<machines::Driven> driven_;  // the machines that drive (Phase 6.5b), on the renderer's fleet
     machines::Input controls_;            // the player's, read each frame (input.ts)
     bool follow_ = false;                 // the camera on the active machine (once the player drives, or --drive)

@@ -167,6 +167,12 @@ private:
     std::vector<DirtBody> bodies_;
     Transporter* transporter_ = nullptr;
     Stones stones_;
+
+public:
+    /// The stones the machines turn up (stones.ts): the app wires them to the boulders and the grains' native cuts.
+    Stones& stones() { return stones_; }
+
+private:
     std::vector<Entry> list_;
     size_t active_ = 0;
 };
