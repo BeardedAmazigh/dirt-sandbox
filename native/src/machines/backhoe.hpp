@@ -530,6 +530,7 @@ inline void BackhoeLoader::tyres(double dt, double throttle, bool parked) {
         Wheel* w;
         size_t i;
         Vec3 fwd, right, point;
+        DirtCollider prop = DIRT_NONE;
         double normal = 0, vf = 0, vl = 0;
         Ground soil{};
         double fl = 0, ft = 0, cap_l = 0, cap_t = 0;
@@ -561,7 +562,8 @@ inline void BackhoeLoader::tyres(double dt, double throttle, bool parked) {
         std::copy_n(ray, 7, rays.begin() + ptrdiff_t(i * 7));
     }
     std::vector<float> toi(nw);
-    must(phys_.cast_rays_filtered(rays, true, groups::ground_query, body, toi));
+    std::vector<DirtCollider> hit_c(nw, DIRT_NONE);
+    must(phys_.cast_rays_filtered(rays, true, groups::ground_query, body, toi, hit_c));
     std::vector<float> pts(nw * 3), bv(nw * 3);
     std::vector<Vec3> points(nw);
     for (size_t i = 0; i < nw; ++i) {
@@ -577,7 +579,12 @@ inline void BackhoeLoader::tyres(double dt, double throttle, bool parked) {
         Wheel& w = *s.w;
         const bool hit = toi[i] >= 0;
         const double dist = hit ? double(toi[i]) : lens[i];
-        const Vec3 pv{bv[i * 3], bv[i * 3 + 1], bv[i * 3 + 2]};  // surfaceVel: the ground stands still
+        Vec3 pv{bv[i * 3], bv[i * 3 + 1], bv[i * 3 + 2]};
+        // Speed over what it stands on (a moving deck carries it).
+        if (hit) {
+            s.prop = hit_c[i];
+            pv.sub(surface_vel(phys_, s.prop, points[i]));
+        }
         w.prev = points[i];
         w.comp = TYRE.ray_up + w.r - dist;
         const double raw_rate = hit && w.comp_prev ? (w.comp - *w.comp_prev) / dt : 0;
@@ -673,7 +680,7 @@ inline void BackhoeLoader::tyres(double dt, double throttle, bool parked) {
         f.multiply_scalar(dt);
         ib.push_back(body);
         for (double v : {f.x, f.y, f.z, s.point.x, s.point.y, s.point.z}) imp.push_back(float(v));
-        if (std::fabs(s.vf) > 0.05 || std::fabs(w.w) > 0.05) {
+        if ((std::fabs(s.vf) > 0.05 || std::fabs(w.w) > 0.05) && !on_deck(phys_, s.prop)) {
             terrain_.trample(s.point.x, s.point.z);
             tyre_ground(terrain_, s.point, s.fwd, w.r * 0.6, w.r, s.normal, dt);
         }

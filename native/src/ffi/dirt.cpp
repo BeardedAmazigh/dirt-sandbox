@@ -156,6 +156,13 @@ Result<> Physics::remove_joint(DirtJoint joint, bool wake) { return ok(dirt_phys
 Result<> Physics::set_joint_anchors(DirtJoint joint, const float* anchor1, const float* anchor2) {
     return ok(dirt_physics_set_joint_anchors(raw(), joint, anchor1, anchor2));
 }
+Result<> Physics::cast_rays_heavy(std::span<const float> rays, bool solid, uint32_t groups, DirtBody exclude, double min_mass, std::span<float> toi,
+                                  std::span<DirtCollider> hit) {
+    const size_t n = rays.size() / 7;
+    if (toi.size() < n || (!hit.empty() && hit.size() < n)) return std::unexpected(Error{DIRT_ERR_INVALID, "cast_rays_heavy: outputs too small"});
+    return ok(dirt_physics_cast_rays_heavy(raw(), rays.data(), n, solid ? 1 : 0, groups, exclude, min_mass, toi.data(), hit.empty() ? nullptr : hit.data()));
+}
+
 Result<> Physics::collider_info(std::span<const DirtCollider> colliders, std::span<DirtColliderInfo> out) {
     if (out.size() < colliders.size()) return std::unexpected(Error{DIRT_ERR_INVALID, "collider_info: out too small"});
     return ok(dirt_physics_collider_info(raw(), colliders.data(), colliders.size(), out.data()));

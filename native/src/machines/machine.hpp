@@ -32,11 +32,35 @@ constexpr uint32_t vehicle = g(VEHICLE, TERRAIN | PARTICLE | PROP | VEHICLE | DE
 constexpr uint32_t vehicle_no_ground = g(VEHICLE, PROP | VEHICLE | DECK);
 constexpr uint32_t tyre = g(VEHICLE, PROP | VEHICLE);
 constexpr uint32_t ground_query = g(VEHICLE, TERRAIN | PROP | DECK);
+/// Ray queries for what stands on the ground (boulders, logs, decks), the ground itself read from the height grid.
+constexpr uint32_t prop_query = g(VEHICLE, PROP | DECK);
+/// A transporter's deck and ramps (GROUPS_EXTRA.deck): machines stand on it through their wheel and track rays.
+constexpr uint32_t deck = g(DECK, VEHICLE | PROP | PARTICLE);
 constexpr uint32_t tool = g(TOOL, PARTICLE | PROP | DEBRIS);
 constexpr uint32_t machine_query = g(VEHICLE, VEHICLE);
 /// A crawler dozer's hull and track frames: they crush through dirt clods rather than riding on them.
 constexpr uint32_t crawler = g(VEHICLE, TERRAIN | PROP | VEHICLE | DECK);
 }  // namespace groups
+
+/// propLoad.ts onDeck: whether a wheel or track ray's hit is a transporter's deck or ramp (no ruts, prints or
+/// digging there). DIRT_NONE: nothing hit.
+inline bool on_deck(dirt::Physics& phys, DirtCollider c) {
+    if (c == DIRT_NONE) return false;
+    DirtColliderInfo info{};
+    if (!phys.collider_info(std::span(&c, 1), std::span(&info, 1))) return false;
+    return ((info.groups >> 16) & groups::DECK) != 0;
+}
+/// propLoad.ts surfaceVel: the velocity of what a wheel or track stands on at point p: zero on the ground, a
+/// moving body's own there (a transporter's deck), so a machine parked on a moving deck rides along with it.
+inline three::Vec3 surface_vel(dirt::Physics& phys, DirtCollider c, const three::Vec3& p) {
+    if (c == DIRT_NONE) return {0, 0, 0};
+    DirtColliderInfo info{};
+    if (!phys.collider_info(std::span(&c, 1), std::span(&info, 1)) || !info.dynamic) return {0, 0, 0};
+    const float in[3] = {float(p.x), float(p.y), float(p.z)};
+    float out[3] = {0, 0, 0};
+    if (!phys.velocity_at_points(info.body, in, out)) return {0, 0, 0};
+    return {out[0], out[1], out[2]};
+}
 
 /// Machines being pushed by another's tool just now (body -> steps left): a parked truck lets its brakes
 /// off while it is pushed (machineContact.ts `pushed`, shared by every machine in the world).

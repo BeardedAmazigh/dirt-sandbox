@@ -1,11 +1,14 @@
 // The native transporter (src/machines/transporter.hpp) against the browser's own Transporter
 // (tests/reference/make_transporter_reference.ts): the same map, the TL-60 at its spawn spot with its real rig, the
 // driver's recorded inputs replayed in the native game loop (sim::World), the visuals updated after every step as
-// the game does per frame. It drives off round a bend, brakes, lets its ramps down onto the ground and folds them
-// up, backs up and drives on. The rig as the machine reads it, the tractor's and the trailer's state after every
-// step, the grains and, at the end, the ground must have the same bits as the browser's.
+// the game does per frame. It drives off and stops, lets its ramps down onto the ground; a site car drives up them
+// onto the deck (standing on the ramps and the deck through its tyre rays, its grip going by its speed over them);
+// the transporter carries it off far enough to count as hauled, lets the ramps down, and the car backs off. The rig
+// as the machine reads it, the tractor's, the trailer's and the car's state after every step, the grains and, at
+// the end, the ground must have the same bits as the browser's.
 // Portable (Windows, Linux). Usage: dirt_transporter_tests <data dir> <models dir>
 #include "core/jobs.hpp"
+#include "machines/car.hpp"
 #include "machines/transporter.hpp"
 #include "terrain/mapgen.hpp"
 #include "sim/world.hpp"
@@ -61,6 +64,10 @@ int main(int argc, char** argv) {
     std::string err;
     auto trig = machines::load_transporter_rig(models + "/transporter.glb", &err);
     if (!trig) { std::printf("FATAL %s\n", err.c_str()); return 2; }
+    auto car_rig = machines::load_car_rig(models + "/car.glb", machines::car_sc4(), &err);
+    if (!car_rig) { std::printf("FATAL %s\n", err.c_str()); return 2; }
+    std::unique_ptr<machines::Car> car;
+    auto water = [&W](double x, double z) { return double(W.depth_at(x, z)); };
     std::unique_ptr<machines::Transporter> tl;
     try {
         tl = std::make_unique<machines::Transporter>(W, *trig, -24.6, 57, 0.19);
@@ -68,7 +75,7 @@ int main(int argc, char** argv) {
         std::printf("FATAL %s\n", e.what());
         return 2;
     }
-    tl->water_at = [&W](double x, double z) { return double(W.depth_at(x, z)); };
+    tl->water_at = water;
     machines::Transporter& M = *tl;
 
     int bad = 0, step = -1, shown = 0;
@@ -109,17 +116,28 @@ int main(int argc, char** argv) {
 
     W.before_step = [&](sim::World&) {
         if (stop) return;
-        machines::Input in;
-        in.throttle = next();
-        in.steer = next();
-        in.swing = next();
-        in.boom = next();
-        in.stick = next();
-        in.bucket = next();
-        in.aux1 = next();
-        in.aux2 = next();
-        M.update_carried(std::span(&M.body, 1));
-        M.step(sim::World::STEP, in);
+        const double park = next(), cx = next(), cz = next(), cyaw = next();
+        if (park != 0) {
+            car = std::make_unique<machines::Car>(W, *car_rig, machines::site_car(), cx, cz, cyaw);
+            car->water_at = water;
+        }
+        machines::Input in[2];
+        for (auto& i : in) {
+            i.throttle = next();
+            i.steer = next();
+            i.swing = next();
+            i.boom = next();
+            i.stick = next();
+            i.bucket = next();
+            i.aux1 = next();
+            i.aux2 = next();
+        }
+        if (car) {
+            const DirtBody both[2] = {M.body, car->body};
+            M.update_carried(both);
+        } else M.update_carried(std::span(&M.body, 1));
+        M.step(sim::World::STEP, in[0]);
+        if (car) car->step(sim::World::STEP, in[1]);
     };
     const char* pf[] = {"x", "y", "z", "qx", "qy", "qz", "qw", "vx", "vy", "vz", "wx", "wy", "wz"};
     const char* df[] = {"steer", "steer vel", "torque", "brake", "hold", "gear"};
@@ -154,6 +172,16 @@ int main(int argc, char** argv) {
         }
         check(M.load(), "load");
         check(M.moved(), "hauled");
+        if (car) {
+            body_state(w, car->body, "car");
+            const double cv[] = {car->steer, car->steer_vel, car->torque(), car->brake_pedal(), car->hold_pedal(), car->gear()};
+            for (int i = 0; i < 6; ++i) check(cv[i], std::string("car ") + df[i]);
+            for (int i = 0; i < int(car->wheels.size()); ++i) {
+                const auto& wh = car->wheels[size_t(i)];
+                const double wv[] = {wh.w, wh.comp, wh.comp_rate, wh.jl, wh.jt, wh.n, wh.spin, wh.abs, wh.hold};
+                for (int j = 0; j < 9; ++j) check(wv[j], std::string("car wheel ") + wf[j], i);
+            }
+        }
         const uint32_t n = w.grains().count();
         const double rn = next(), rh = next();
         if (double(n) != rn || double(hash_f32(w.grains().positions().data(), size_t(n) * 3)) != rh) {
@@ -170,6 +198,7 @@ int main(int argc, char** argv) {
             return 2;
         }
         M.update_visual();  // per frame, as main.ts
+        if (car) car->update_visual();
     }
     if (!stop) {
         auto& T = W.terrain();

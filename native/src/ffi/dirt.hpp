@@ -102,6 +102,9 @@ public:
     Result<> wake_up(std::span<const DirtBody> bodies, bool only_sleeping = false);
     /// What each collider is part of: body, whether it is dynamic, collision groups.
     Result<> collider_info(std::span<const DirtCollider> colliders, std::span<DirtColliderInfo> out);
+    /// cast_rays_filtered with crawler.ts rayFilter: colliders of dynamic bodies of `min_mass` kg or less are passed through.
+    Result<> cast_rays_heavy(std::span<const float> rays, bool solid, uint32_t groups, DirtBody exclude, double min_mass, std::span<float> toi,
+                             std::span<DirtCollider> hit = {});
     /// The dynamic bodies' colliders a ball meets, less the skipped bodies', with the point on each nearest the centre. (ABI 8)
     Result<std::vector<DirtBallHit>> ball_bodies(const float centre[3], float radius, std::span<const DirtBody> skip);
     Result<std::vector<DirtShapeHit>> shape_contacts(const DirtQueryShape& shape, uint32_t groups, std::span<const DirtBody> own);

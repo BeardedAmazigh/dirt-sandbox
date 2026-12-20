@@ -6,9 +6,8 @@
 // scuff up loose fill when they spin, and shove aside fill that slumps into their way; the belly ploughs aside
 // what it would otherwise sit on; the machine is held from hopping (`steady`).
 //
-// Not here yet (as in the browser, they come from other systems the native world does not have yet): props and
-// decks under the tracks (the browser's ray for them, GROUPS.propQuery, meets only props and decks, so in a world
-// without them the ground is all the tracks stand on), pressing loads into props, track prints (drawing).
+// Not here yet (as in the browser, they come from other systems the native world does not have yet): pressing
+// loads into props, track prints (drawing). Decks under the tracks (a transporter's) are felt through a ray.
 #pragma once
 
 #include "machines/machine.hpp"
@@ -213,6 +212,7 @@ inline void Crawler::tracks(double dt, const Input& in) {
     struct St {
         Contact* ct;
         Vec3 point, dir, tan;
+        DirtCollider prop = DIRT_NONE;
         double normal = 0, vf = 0, vl = 0, fmax = 0, K = 0;
         Ground soil;
         double fl = 0, ft = 0;
@@ -229,11 +229,23 @@ inline void Crawler::tracks(double dt, const Input& in) {
         Vec3 pv;
         if (ct.prev) { pv = origin; pv.sub(*ct.prev).divide_scalar(dt); }
         ct.prev = origin;
-        // The ground straight from the height grid; props and decks (none in the native world yet) through a ray.
-        const double dist = three::jmin(RAY_LEN, ground_ray(origin, dir, fwd, right, ct.bottom));
+        // The ground straight from the height grid (always current: the physics collider only catches up with
+        // digging a few times a second); anything heavy standing on it (a deck) through a ray.
+        const float ray[7] = {float(origin.x), float(origin.y), float(origin.z), float(dir.x), float(dir.y), float(dir.z), float(RAY_LEN)};
+        float prop_toi = -1;
+        DirtCollider prop_c = DIRT_NONE;
+        must(phys_.cast_rays_heavy(ray, true, groups::prop_query, body, total_mass * 0.1, std::span(&prop_toi, 1), std::span(&prop_c, 1)));
+        const bool hit_prop = prop_toi >= 0;
+        const double d_ground = ground_ray(origin, dir, fwd, right, ct.bottom);
+        const double dist = three::jmin(hit_prop ? double(prop_toi) : RAY_LEN, d_ground);
         const bool hit = dist < RAY_LEN;
         Vec3 point = origin;
         point.add_scaled(dir, dist);
+        // Speed over what it stands on (a moving deck carries it).
+        if (hit_prop && double(prop_toi) <= d_ground) {
+            s.prop = prop_c;
+            pv.sub(surface_vel(phys_, prop_c, point));
+        }
         const double compression = D_.ride - dist;
         const double k = ct.bottom ? 1 : ARC_STIFF;
         const double normal = hit && compression > 0 ? three::jmax(0, k * (susp_k_ * compression + susp_c_ * pv.dot(dir))) : 0;
@@ -321,7 +333,7 @@ inline void Crawler::tracks(double dt, const Input& in) {
         const double slip_speed = std::fabs(vb - c.vf);
         slip_sum[si] += slip_speed / three::jmax(three::jmax(std::fabs(vb), std::fabs(c.vf)), 0.1);
         slip_n[si]++;
-        if (!c.ct->bottom) continue;
+        if (!c.ct->bottom || on_deck(phys_, c.prop)) continue;
         if (std::fabs(c.vf) > 0.05 || std::fabs(vb) > 0.05) {
             terrain_.trample(c.point.x, c.point.z);
             if (c.soil.loose <= 0.06) rut_ground(terrain_, c.point, c.tan, D_.shoe_w, seg_len_, c.normal, dt);

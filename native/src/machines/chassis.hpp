@@ -389,6 +389,7 @@ inline void Chassis::tyres(double dt, const Input& in) {
         Vec3 fwd, right, point;
         double normal = 0, raw = 0;
         bool hit = false;
+        DirtCollider prop = DIRT_NONE;
         double vf = 0, vl = 0;
         Ground soil{};
         double fl = 0, ft = 0;
@@ -421,7 +422,8 @@ inline void Chassis::tyres(double dt, const Input& in) {
         std::copy_n(ray, 7, rays.begin() + ptrdiff_t(i * 7));
     }
     std::vector<float> toi(nw);
-    must(phys_.cast_rays_filtered(rays, true, groups::ground_query, body, toi));
+    std::vector<DirtCollider> hit_c(nw, DIRT_NONE);
+    must(phys_.cast_rays_filtered(rays, true, groups::ground_query, body, toi, hit_c));
     for (size_t i = 0; i < nw; ++i) {
         St& s = st[i];
         ChassisWheel& w = *s.w;
@@ -432,7 +434,11 @@ inline void Chassis::tyres(double dt, const Input& in) {
         Vec3 pv;
         if (w.prev) { pv = point; pv.sub(*w.prev).divide_scalar(dt); }
         w.prev = point;
-        if (hit) pv.sub(Vec3{0, 0, 0});  // surfaceVel: the ground stands still
+        // Speed over what it stands on (a moving deck carries it).
+        if (hit) {
+            s.prop = hit_c[i];
+            pv.sub(surface_vel(phys_, s.prop, point));
+        }
         w.comp = T.ray_up + w.r - dist;
         const double raw_rate = hit && w.comp_prev ? (w.comp - *w.comp_prev) / dt : 0;
         w.comp_rate += (raw_rate - w.comp_rate) * 0.35;
@@ -552,7 +558,7 @@ inline void Chassis::tyres(double dt, const Input& in) {
         f.multiply_scalar(dt);
         ib.push_back(body);
         for (double v : {f.x, f.y, f.z, s.point.x, s.point.y, s.point.z}) imp.push_back(float(v));
-        if (std::fabs(s.vf) > 0.05 || std::fabs(w.w) > 0.05) {
+        if ((std::fabs(s.vf) > 0.05 || std::fabs(w.w) > 0.05) && !on_deck(phys_, s.prop)) {
             terrain_.trample(s.point.x, s.point.z);
             tyre_ground(s.point, s.fwd, w.width, w.r, s.normal, dt);
         }

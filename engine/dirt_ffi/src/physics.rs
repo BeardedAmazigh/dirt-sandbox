@@ -475,6 +475,44 @@ pub unsafe extern "C" fn dirt_physics_cast_rays_filtered(
     })
 }
 
+/// As `dirt_physics_cast_rays_filtered`, with crawler.ts's `rayFilter` as the predicate: a collider on a dynamic
+/// body counts only if that body's mass is over `min_mass` (kg; compared as the JavaScript does, in f64), so the
+/// tracks stand on decks and heavy things, not on stones. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_cast_rays_heavy(
+    w: *mut DirtPhysics, rays: *const f32, n: usize, solid: u8, groups_packed: u32, exclude_body: u64, min_mass: f64,
+    out_toi: *mut f32, out_collider: *mut u64,
+) -> DirtStatus {
+    with_world!(w, |s| {
+        let r = slice(rays, n * 7, "rays")?;
+        let toi = slice_mut(out_toi, n, "out_toi")?;
+        let mut coll = if out_collider.is_null() { None } else { Some(slice_mut(out_collider, n, "out_collider")?) };
+        finite(r, "rays")?;
+        if !min_mass.is_finite() { return Err(invalid("min_mass must be finite")); }
+        let bodies = &s.bodies;
+        let heavy = |_: ColliderHandle, co: &Collider| match co.parent().and_then(|bh| bodies.get(bh)) {
+            Some(b) => !b.is_dynamic() || (b.mass() as f64) > min_mass,
+            None => true,
+        };
+        let filter = QueryFilter {
+            flags: QueryFilterFlags::empty(),
+            groups: Some(groups(groups_packed)),
+            exclude_collider: None,
+            exclude_rigid_body: if exclude_body == u64::MAX { None } else { Some(body_handle(exclude_body)) },
+            predicate: Some(&heavy),
+        };
+        let q = s.broad_phase.as_query_pipeline(s.narrow_phase.query_dispatcher(), &s.bodies, &s.colliders, filter);
+        for k in 0..n {
+            let a = &r[k * 7..k * 7 + 7];
+            let ray = Ray::new(Vector::new(a[0], a[1], a[2]), Vector::new(a[3], a[4], a[5]));
+            let hit = q.cast_ray(&ray, a[6], solid != 0);
+            toi[k] = hit.map_or(-1.0, |(_, t)| t);
+            if let Some(c) = coll.as_deref_mut() { c[k] = hit.map_or(u64::MAX, |(h, _)| coll_u64(h)); }
+        }
+        Ok(())
+    })
+}
+
 /// `RawShape.capsule(halfHeight, radius)`: a segment from -Y·halfHeight to +Y·halfHeight.
 fn capsule(half_height: f32, radius: f32) -> SharedShape {
     let p2 = Vector::Y * half_height;
@@ -742,7 +780,7 @@ pub unsafe extern "C" fn dirt_physics_wake_up(w: *mut DirtPhysics, bodies: *cons
 /// What a collider is part of, as `collider.parent()`, `parent.isDynamic()` and `collider.collisionGroups()` read it.
 #[repr(C)]
 pub struct DirtColliderInfo {
-    /// Its body (0 when it has none).
+    /// Its body (DIRT_NONE when it has none).
     pub body: u64,
     /// 1 when that body is dynamic.
     pub dynamic: u8,
@@ -761,7 +799,7 @@ pub unsafe extern "C" fn dirt_physics_collider_info(w: *mut DirtPhysics, collide
             let co = s.colliders.get(h).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no collider {c:#x}")))?;
             let (body, dynamic) = match co.parent() {
                 Some(bh) => (body_u64(bh), s.bodies.get(bh).map_or(false, |b| b.is_dynamic())),
-                None => (0, false),
+                None => (u64::MAX, false),
             };
             o[k] = DirtColliderInfo { body, dynamic: dynamic as u8, groups: co.collision_groups().memberships.bits() << 16 | co.collision_groups().filter.bits() };
         }

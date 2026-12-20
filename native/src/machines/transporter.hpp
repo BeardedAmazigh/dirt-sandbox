@@ -30,11 +30,6 @@
 
 namespace machines {
 
-namespace groups {
-/// A transporter's deck and ramps (GROUPS_EXTRA.deck): machines stand on it through their wheel and track rays.
-constexpr uint32_t deck = g(DECK, VEHICLE | PROP | PARTICLE);
-}  // namespace groups
-
 namespace transporter_detail {
 constexpr double DEG = 3.141592653589793 / 180;
 /// TRANSPORTER_TL60 (transporterModel.ts).
@@ -400,20 +395,12 @@ private:
             f.multiply_scalar(dt);
             const float imp[6] = {float(f.x), float(f.y), float(f.z), float(c.p.x), float(c.p.y), float(c.p.z)};
             must(phys_.apply_impulses(std::span(&trailer, 1), imp, true));
-            if (moving && !on_deck(c.prop)) {
+            if (moving && !on_deck(phys_, c.prop)) {
                 terrain_.trample(c.p.x, c.p.z);
                 tyre_ground(c.p, fwd, TRAILER.width, contacts_[0].r, c.n, dt);
             }
         }
         axle_spin_ += (vf * dt) / contacts_[0].r;
-    }
-
-    /// onDeck: a transporter's deck or ramp (not ground): no ruts there.
-    bool on_deck(DirtCollider c) {
-        if (c == DIRT_NONE) return false;
-        DirtColliderInfo info{};
-        must(phys_.collider_info(std::span(&c, 1), std::span(&info, 1)));
-        return ((info.groups >> 16) & groups::DECK) != 0;
     }
 
     /// The drawbar's end rides on the hitch: a stiff spring up and down between them.
@@ -448,7 +435,7 @@ private:
             if (std::find(carried.begin(), carried.end(), it->first) != carried.end()) { ++it; continue; }
             if (it->second >= HAUL) {
                 auto mp = phys_.read_mass_props(it->first);
-                if (mp) hauled_ += (*mp)[0] / 1000;
+                if (mp) hauled_ += double((*mp)[0]) / 1000;
             }
             it = rode_.erase(it);
         }

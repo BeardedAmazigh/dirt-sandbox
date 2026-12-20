@@ -405,6 +405,7 @@ inline void Excavator::tracks(double dt, const Input& in) {
     struct St {
         Contact* ct;
         Vec3 point, dir, tan;
+        DirtCollider prop = DIRT_NONE;
         double normal = 0, vf = 0, vl = 0, fmax = 0, K = 0;
         Ground soil;
         double fl = 0, ft = 0;
@@ -432,7 +433,8 @@ inline void Excavator::tracks(double dt, const Input& in) {
         std::copy_n(ray, 7, rays.begin() + ptrdiff_t(i * 7));
     }
     std::vector<float> toi(nc);
-    must(phys_.cast_rays_filtered(rays, true, groups::ground_query, body, toi));
+    std::vector<DirtCollider> hit_c(nc, DIRT_NONE);
+    must(phys_.cast_rays_filtered(rays, true, groups::ground_query, body, toi, hit_c));
     for (size_t i = 0; i < nc; ++i) {
         St& s = st[i];
         Contact& ct = *s.ct;
@@ -440,7 +442,12 @@ inline void Excavator::tracks(double dt, const Input& in) {
         const double dist = hit ? double(toi[i]) : RAY_LEN;
         Vec3 point = origins[i];
         point.add_scaled(s.dir, dist);
-        const Vec3& pv = pvs[i];  // surfaceVel: the ground stands still
+        Vec3 pv = pvs[i];
+        // Speed over what it stands on (a moving deck carries it).
+        if (hit) {
+            s.prop = hit_c[i];
+            pv.sub(surface_vel(phys_, s.prop, point));
+        }
         const double compression = RIDE_HEIGHT - dist;
         const double k = ct.bottom ? 1 : ARC_STIFF;
         const double normal = hit && compression > 0 ? three::jmax(0, k * (kN * compression + cN * pv.dot(s.dir))) : 0;
@@ -526,7 +533,7 @@ inline void Excavator::tracks(double dt, const Input& in) {
         const double slip_speed = std::fabs(vb - c.vf);
         slip_sum[si] += slip_speed / three::jmax(three::jmax(std::fabs(vb), std::fabs(c.vf)), 0.1);
         slip_n[si]++;
-        if (!c.ct->bottom) continue;
+        if (!c.ct->bottom || on_deck(phys_, c.prop)) continue;
         if (std::fabs(c.vf) > 0.05 || std::fabs(vb) > 0.05) {
             terrain_.trample(c.point.x, c.point.z);
             if (c.soil.loose <= 0.06) rut_ground(terrain_, c.point, c.tan, shoe_width_, seg_len_, c.normal, dt);
