@@ -376,10 +376,12 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         auto rocks = gpu::graphics_pipeline(dv, g, L"rocks");
         if (!rocks) return std::unexpected(rocks.error());
         r->rocks_ = std::move(*rocks);
-        // Machines: single-sided materials with their back faces culled (three.js FrontSide; counter-clockwise
-        // in three.js is clockwise on the render target, Direct3D's front), double-sided ones from both sides.
+        // Machines: single-sided materials with their back faces culled (three.js FrontSide), double-sided
+        // ones from both sides. three.js's front faces are counter-clockwise on screen (the view keeps x right
+        // and y up), Direct3D's by default clockwise: so counter-clockwise here, for culling and SV_IsFrontFace.
         g.vs = gpu::shaders::scene_machines_vs();
         g.ps = gpu::shaders::scene_machines_ps();
+        g.front_ccw = true;
         g.cull = D3D12_CULL_MODE_BACK;
         auto mach = gpu::graphics_pipeline(dv, g, L"machines");
         if (!mach) return std::unexpected(mach.error());
@@ -404,6 +406,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
             if (!glass2) return std::unexpected(glass2.error());
             r->glass_double_ = std::move(*glass2);
         }
+        g.front_ccw = false;
         g.vs = gpu::shaders::scene_far_vs();
         g.ps = gpu::shaders::scene_ground_ps();
         auto land = gpu::graphics_pipeline(dv, g, L"far terrain");

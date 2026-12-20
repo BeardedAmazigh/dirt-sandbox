@@ -31,6 +31,7 @@ struct GraphicsDesc {
     bool depth_test = false, depth_write = false;
     D3D12_COMPARISON_FUNC depth_func = D3D12_COMPARISON_FUNC_GREATER;  // reversed depth
     D3D12_CULL_MODE cull = D3D12_CULL_MODE_NONE;
+    bool front_ccw = false;  // counter-clockwise on screen is the front (three.js's winding); also SV_IsFrontFace
     bool alpha_blend = false;
     uint8_t write_mask[4] = {0xf, 0xf, 0xf, 0xf};  // per target (D3D12_COLOR_WRITE_ENABLE bits)
 };

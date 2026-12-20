@@ -191,6 +191,7 @@ Result<Pipeline> graphics_pipeline(ID3D12Device* d, const GraphicsDesc& g, const
     pd.SampleMask = UINT_MAX;
     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     pd.RasterizerState.CullMode = g.cull;
+    pd.RasterizerState.FrontCounterClockwise = g.front_ccw ? TRUE : FALSE;
     pd.RasterizerState.DepthClipEnable = TRUE;
     pd.DSVFormat = g.depth_format;
     pd.DepthStencilState.DepthEnable = g.depth_test ? TRUE : FALSE;
