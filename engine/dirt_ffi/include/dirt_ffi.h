@@ -167,6 +167,8 @@ DirtStatus dirt_physics_remove_joint(DirtPhysics *w, DirtJoint joint, uint8_t wa
 DirtStatus dirt_physics_set_joint_anchors(DirtPhysics *w, DirtJoint joint, const float *anchor1, const float *anchor2);
 /* ABI 8. body.setTranslation(t, wake); body.setRotation(q, wake): 7 floats a body. */
 DirtStatus dirt_physics_set_poses(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n, uint8_t wake_up);
+/* body.wakeUp() on each body; with only_sleeping, only on those asleep. (ABI 8) */
+DirtStatus dirt_physics_wake_up(DirtPhysics *w, const DirtBody *bodies, size_t n, uint8_t only_sleeping);
 /* ABI 8. The colliders of dynamic bodies a ball meets, in world.intersectionsWithShape's order (every group),
    less those of the bodies in skip; each with collider.projectPoint(centre, true), its body's mass and world
    centre of mass. *n_out receives how many; the first cap are written. */

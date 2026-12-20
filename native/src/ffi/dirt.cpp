@@ -156,6 +156,10 @@ Result<> Physics::remove_joint(DirtJoint joint, bool wake) { return ok(dirt_phys
 Result<> Physics::set_joint_anchors(DirtJoint joint, const float* anchor1, const float* anchor2) {
     return ok(dirt_physics_set_joint_anchors(raw(), joint, anchor1, anchor2));
 }
+Result<> Physics::wake_up(std::span<const DirtBody> bodies, bool only_sleeping) {
+    return ok(dirt_physics_wake_up(raw(), bodies.data(), bodies.size(), only_sleeping ? 1 : 0));
+}
+
 Result<> Physics::set_poses(std::span<const DirtBody> bodies, std::span<const float> data, bool wake) {
     if (data.size() < bodies.size() * 7) return std::unexpected(Error{DIRT_ERR_INVALID, "7 floats per body"});
     return ok(dirt_physics_set_poses(raw(), bodies.data(), data.data(), bodies.size(), wake ? 1 : 0));

@@ -723,6 +723,22 @@ pub unsafe extern "C" fn dirt_physics_set_poses(w: *mut DirtPhysics, bodies: *co
     })
 }
 
+/// `body.wakeUp()` on each body (a strong wake: its sleep timer starts again); with `only_sleeping`, only on those
+/// asleep, as `if (b.isSleeping()) b.wakeUp()`. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_wake_up(w: *mut DirtPhysics, bodies: *const u64, n: usize, only_sleeping: u8) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        for &h in hs {
+            let b = s.bodies.get_mut(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            if only_sleeping == 0 || b.is_sleeping() {
+                b.wake_up(true);
+            }
+        }
+        Ok(())
+    })
+}
+
 /// One dynamic body a ball meets, and the point on its collider nearest the ball's centre.
 #[repr(C)]
 pub struct DirtBallHit {

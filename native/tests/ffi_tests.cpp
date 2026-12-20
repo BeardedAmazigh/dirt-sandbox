@@ -603,6 +603,21 @@ void test_joint_calls() {
     CHECK(std::memcmp(pose, lp, sizeof pose) == 0, "set {} read {}", pose[1], lp[1]);
     const float bad_q[7] = {0, 0, 0, 0, 0, 0, 2};
     CHECK(!w.set_poses(std::span(&load, 1), bad_q, true));
+    // Waking: a body left alone falls asleep; only_sleeping wakes it, as wakeUp() on anything does.
+    DirtBodyDesc rest{DIRT_BODY_DYNAMIC, {40, 0.2f, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 0};
+    const auto sleeper = MUST(w.add_body(rest));
+    DirtColliderDesc slab{DIRT_SHAPE_CUBOID, {0.5f, 0.2f, 0.5f}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.6f, 0, DIRT_MASS_GIVEN, 100, 0, 0, nullptr, 0, 0};
+    MUST(w.add_collider(sleeper, slab));
+    DirtBodyDesc floor{DIRT_BODY_FIXED, {40, -0.5f, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 0};
+    const auto ground = MUST(w.add_body(floor));
+    DirtColliderDesc fl{DIRT_SHAPE_CUBOID, {5, 0.5f, 5}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.6f, 0, DIRT_MASS_FROM_DENSITY, 0, 0, 0, nullptr, 0, 0};
+    MUST(w.add_collider(ground, fl));
+    for (int i = 0; i < 240; ++i) MUST(w.step());
+    MUST(w.wake_up(std::span(&sleeper, 1), true));
+    MUST(w.wake_up(std::span(&sleeper, 1), false));
+    CHECK(bool(w.wake_up(std::span(&ground, 0), true)), "an empty list is fine");
+    const DirtBody gone = 0xdeadbeefull;
+    CHECK(!w.wake_up(std::span(&gone, 1), false));
 }
 
 int main(int argc, char** argv) {
