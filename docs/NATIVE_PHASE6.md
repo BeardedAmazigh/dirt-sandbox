@@ -79,6 +79,8 @@ changed. CI attaches the last frame (`ci_smoke_frame.bmp`) to the preview releas
 
 ### CI results
 
+![The smoke run's last frame on the CI runner (software GPU)](images/native_phase6_frame.png)
+
 Windows runner, WARP (a software GPU: these numbers show that it works, not how fast it is), run of
 `80cf705`: **23 of 23 tests pass**, including `ground_colour` and `render` (also on Linux, 14 of 14).
 
