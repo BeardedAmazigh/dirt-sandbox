@@ -165,6 +165,17 @@ void test_vehicle_calls() {
     CHECK(std::abs(mp[0] - 4600) < 0.01f && mp[2] > 0 && mp[2] < 0.5f, "mass {} com y {}", mp[0], mp[2]);
     CHECK(mp[4] > 0 && mp[5] > 0 && mp[6] > 0);
     CHECK(!w.read_mass_props(0xdeadbeefull));
+    // ABI 6: velocities set as given (setLinvel, setAngvel), read back to the bit; NaN and unknown bodies refused.
+    const float sv[6] = {0.25f, -1.5f, 3.0f, 0.125f, -0.5f, 0.75f};
+    MUST(w.set_velocities(std::span(&b, 1), sv, true));
+    float rv[6];
+    MUST(w.read_velocities(std::span(&b, 1), rv));
+    CHECK(std::memcmp(sv, rv, sizeof sv) == 0, "set {} read {}", sv[1], rv[1]);
+    const float bad_v[6] = {NAN, 0, 0, 0, 0, 0};
+    CHECK(!w.set_velocities(std::span(&b, 1), bad_v, true));
+    const DirtBody nob = 0xdeadbeefull;
+    CHECK(!w.set_velocities(std::span(&nob, 1), sv, true));
+    CHECK(!w.set_velocities(std::span(&b, 1), std::span(sv, 5), true));
 }
 
 void test_tool_calls() {

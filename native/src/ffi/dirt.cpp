@@ -114,6 +114,10 @@ Result<> Physics::apply_impulses(std::span<const DirtBody> bodies, std::span<con
     if (data.size() != bodies.size() * 6) return std::unexpected(Error{DIRT_ERR_INVALID, "6 floats per impulse"});
     return ok(dirt_physics_apply_impulses(raw(), bodies.data(), data.data(), bodies.size(), wake ? 1 : 0));
 }
+Result<> Physics::set_velocities(std::span<const DirtBody> bodies, std::span<const float> data, bool wake) {
+    if (data.size() != bodies.size() * 6) return std::unexpected(Error{DIRT_ERR_INVALID, "6 floats per body"});
+    return ok(dirt_physics_set_velocities(raw(), bodies.data(), data.data(), bodies.size(), wake ? 1 : 0));
+}
 Result<> Physics::set_next_kinematic(std::span<const DirtBody> bodies, std::span<const float> data) {
     if (data.size() != bodies.size() * 7) return std::unexpected(Error{DIRT_ERR_INVALID, "7 floats per body"});
     return ok(dirt_physics_set_next_kinematic(raw(), bodies.data(), data.data(), bodies.size()));

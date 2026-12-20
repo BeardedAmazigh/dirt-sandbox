@@ -33,6 +33,8 @@ constexpr uint32_t tyre = g(VEHICLE, PROP | VEHICLE);
 constexpr uint32_t ground_query = g(VEHICLE, TERRAIN | PROP | DECK);
 constexpr uint32_t tool = g(TOOL, PARTICLE | PROP | DEBRIS);
 constexpr uint32_t machine_query = g(VEHICLE, VEHICLE);
+/// A crawler dozer's hull and track frames: they crush through dirt clods rather than riding on them.
+constexpr uint32_t crawler = g(VEHICLE, TERRAIN | PROP | VEHICLE | DECK);
 }  // namespace groups
 
 /// Machines being pushed by another's tool just now (body -> steps left): a parked truck lets its brakes

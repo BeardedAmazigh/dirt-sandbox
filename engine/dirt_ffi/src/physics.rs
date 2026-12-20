@@ -291,6 +291,24 @@ pub unsafe extern "C" fn dirt_physics_apply_impulses(w: *mut DirtPhysics, bodies
     })
 }
 
+/// Sets the velocities of `n` bodies, as `body.setLinvel(l, wake); body.setAngvel(a, wake)` each: 6 floats a
+/// body in `data` (linear x, y, z, angular x, y, z). (ABI 6)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_set_velocities(w: *mut DirtPhysics, bodies: *const u64, data: *const f32, n: usize, wake: u8) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let d = slice(data, n * 6, "data")?;
+        finite(d, "data")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let b = s.bodies.get_mut(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            let a = &d[k * 6..k * 6 + 6];
+            b.set_linvel(Vector::new(a[0], a[1], a[2]), wake != 0);
+            b.set_angvel(Vector::new(a[3], a[4], a[5]), wake != 0);
+        }
+        Ok(())
+    })
+}
+
 /// Creates a fixed body at `position` holding a heightfield of `nrows` × `ncols` cells, as the
 /// game's terrain tiles do (`ColliderDesc.heightfield(nrows, ncols, heights, scale)`): `heights` has
 /// (nrows + 1) × (ncols + 1) values, column-major, copied into Rapier. `out_body` and `out_collider`

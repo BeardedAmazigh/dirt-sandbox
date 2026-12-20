@@ -22,13 +22,30 @@ struct DozerSpec {
         const char* rod;
     };
     std::vector<Cylinder> cylinders;
+    // The physics (dozerModel.ts DozerSpec), model frame: the tracks, the blade, the solids and the drive.
+    double half_span, shoe_w;
+    struct Wheel { double y, z, r; };
+    Wheel idler, sprocket;
+    double blade_half_w, blade_h;
+    struct Solid { double half[3], at[3], mass; };
+    std::vector<Solid> hull;
+    double frame_mass, blade_mass;
+    struct Travel { double max_speed, turn_speed, motor_force, power; };
+    Travel travel;
+    double lift_min, lift_max, arm_force, capacity;  // deg, deg, N, m³
 };
 inline DozerSpec dozer_bz24() {
     return {"BULLDOZER", "BZ-24", 0.6, 0, 8, 60, 0.27, {0.57, -0.29}, {0.26, 3.07}, {0.03, 3.86},
-            {{{0.635, 2.52, 1.6}, {0.635, 0.59, 3.03}, "cylL", "rodL"}, {{-0.635, 2.52, 1.6}, {-0.635, 0.59, 3.03}, "cylR", "rodR"}}};
+            {{{0.635, 2.52, 1.6}, {0.635, 0.59, 3.03}, "cylL", "rodL"}, {{-0.635, 2.52, 1.6}, {-0.635, 0.59, 3.03}, "cylR", "rodR"}},
+            1.12, 0.6, {0.45, 1.6, 0.42}, {0.45, -1.66, 0.42}, 1.95, 1.38,
+            {{{0.85, 0.35, 2.0}, {0, 0.95, 0}, 7000}, {{0.75, 0.55, 0.95}, {0, 1.75, 1.05}, 4500}, {{0.85, 0.65, 0.9}, {0, 2.3, -0.55}, 2000}},
+            6500, 3500, {3.0, 1.0, 150000, 80000}, -8, 24, 260000, 7};
 }
 inline DozerSpec dozer_cz7() {
-    return {"CRAWLER DOZER", "CZ-7", 0.45, -0.2, 18, 62, 0.45, {0.36, -0.3}, {0.36, 2.3}, {0.2, 3.12}, {{{0, 2.29, 2.29}, {0, 0.38, 2.3}, "cyl", "rod"}}};
+    return {"CRAWLER DOZER", "CZ-7", 0.45, -0.2, 18, 62, 0.45, {0.36, -0.3}, {0.36, 2.3}, {0.2, 3.12}, {{{0, 2.29, 2.29}, {0, 0.38, 2.3}, "cyl", "rod"}},
+            0.755, 0.42, {0.45, 1.12, 0.33}, {0.5, -1.55, 0.33}, 1.28, 1.15,
+            {{{0.5, 0.25, 1.35}, {0, 0.85, -0.25}, 2200}, {{0.45, 0.45, 0.9}, {0, 1.3, 1.1}, 1500}, {{0.95, 0.7, 0.85}, {0, 1.95, -1.1}, 800}},
+            1900, 900, {2.6, 0.8, 55000, 34000}, -6, 24, 70000, 2.5};
 }
 
 /// A track belt that runs round its loop (dozerModel.ts Belt): every piece of it (shoe, link, pin; vertices
@@ -213,6 +230,7 @@ struct DozerPose {
 };
 
 struct DozerRig {
+    DozerSpec spec;
     Rig rig;
     int lift = -1, pitch = -1, tilt = -1, blade = -1;
     struct Cyl {
@@ -260,6 +278,7 @@ inline std::optional<DozerRig> load_dozer_rig(const std::string& path, const Doz
     auto M = [&](double x, double y, double z) { return Vec3{x, y - spec.ride, z - spec.z_mid}; };
     const Material paint = paint_material(), glass = glass_material(0.65);
     DozerRig d;
+    d.spec = spec;
     Rig& r = d.rig;
     auto mesh = [&](int parent, const std::string& name, const Vec3& origin) {
         Geo g = raw_geo(parts->at(name));
