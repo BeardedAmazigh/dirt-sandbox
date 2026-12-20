@@ -126,6 +126,14 @@ Result<> Physics::read_world_com(std::span<const DirtBody> bodies, std::span<flo
     if (out.size() < bodies.size() * 3) return std::unexpected(Error{DIRT_ERR_INVALID, "out holds 3 floats per body"});
     return ok(dirt_physics_read_world_com(raw(), bodies.data(), bodies.size(), out.data()));
 }
+Result<> Physics::velocity_at_points(DirtBody body, std::span<const float> points, std::span<float> out) {
+    if (points.size() % 3 != 0 || out.size() < points.size()) return std::unexpected(Error{DIRT_ERR_INVALID, "3 floats per point"});
+    return ok(dirt_physics_velocity_at_points(raw(), body, points.data(), points.size() / 3, out.data()));
+}
+Result<> Physics::read_inv_inertia(std::span<const DirtBody> bodies, std::span<float> out) {
+    if (out.size() < bodies.size() * 7) return std::unexpected(Error{DIRT_ERR_INVALID, "out holds 7 floats per body"});
+    return ok(dirt_physics_read_inv_inertia(raw(), bodies.data(), bodies.size(), out.data()));
+}
 Result<std::vector<DirtShapeHit>> Physics::shape_contacts(const DirtQueryShape& shape, uint32_t groups, std::span<const DirtBody> own) {
     std::vector<DirtShapeHit> hits(8);
     for (;;) {

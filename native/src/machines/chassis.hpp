@@ -298,9 +298,9 @@ inline chassis_detail::Ground Chassis::ground_at(const Vec3& p) const {
 
 /// tracks.ts tyreGround: on native soil a shallow rut as deep as the tyre's load presses (the tread's
 /// printed trace is drawing only, not here).
-inline void Chassis::tyre_ground(const Vec3& p, const Vec3& fwd, double width, double radius, double normal, double dt) {
+template <class Terrain>
+inline void tyre_ground(Terrain& T, const Vec3& p, const Vec3& fwd, double width, double radius, double normal, double dt) {
     using namespace chassis_detail;
-    Terrain& T = terrain_;
     const int ix = int(js::round(Terrain::to_grid(p.x))), iz = int(js::round(Terrain::to_grid(p.z)));
     if (!Terrain::in_bounds(p.x, p.z, 1)) return;
     const size_t i = T.index(ix, iz);
@@ -316,6 +316,10 @@ inline void Chassis::tyre_ground(const Vec3& p, const Vec3& fwd, double width, d
     if (fl < 1e-3) return;
     const double fx = fwd.x / fl, fz = fwd.z / fl;
     T.press(p.x, p.z, fx, fz, shoe_w / 2, seg_len / 2, depth, RUT_RATE * dt);
+}
+
+inline void Chassis::tyre_ground(const Vec3& p, const Vec3& fwd, double width, double radius, double normal, double dt) {
+    machines::tyre_ground(terrain_, p, fwd, width, radius, normal, dt);
 }
 
 inline void Chassis::plough(const Vec3& pos, const Quat& rot, const Vec3& up) {

@@ -226,6 +226,26 @@ else()
 endif()
 add_test(NAME dozer COMMAND dirt_dozer_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
 
+# The wheel loader digging, loading and pushing a truck in the native loop, against the browser's own (loader_ref.f64).
+add_executable(dirt_loader_tests tests/loader_tests.cpp)
+target_link_libraries(dirt_loader_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_loader_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_loader_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME loader COMMAND dirt_loader_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
+# The motor grader grading, ripping and pushing a truck in the native loop, against the browser's own (grader_ref.f64).
+add_executable(dirt_grader_tests tests/grader_tests.cpp)
+target_link_libraries(dirt_grader_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_grader_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_grader_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME grader COMMAND dirt_grader_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
 add_executable(dirt_sim_world_tests tests/sim_world_tests.cpp)
 target_link_libraries(dirt_sim_world_tests PRIVATE dirt_sim)
 add_test(NAME sim_world COMMAND dirt_sim_world_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)

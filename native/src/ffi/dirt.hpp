@@ -84,6 +84,10 @@ public:
     Result<> set_next_kinematic(std::span<const DirtBody> bodies, std::span<const float> data);
     /// body.worldCom(): 3 floats per body.
     Result<> read_world_com(std::span<const DirtBody> bodies, std::span<float> out);
+    /// body.velocityAtPoint(p) for world points on one body: 3 floats each in and out. (ABI 7)
+    Result<> velocity_at_points(DirtBody body, std::span<const float> points, std::span<float> out);
+    /// body.invMass() and body.effectiveWorldInvInertia() (m11, m12, m13, m22, m23, m33): 7 floats per body. (ABI 7)
+    Result<> read_inv_inertia(std::span<const DirtBody> bodies, std::span<float> out);
     /// world.intersectionsWithShape with ToolPush's filter (dynamic bodies, not `own`), each hit with
     /// its contact (collider.contactShape(shape, pos, rot, 0)) and its body's state; in visiting order.
     Result<std::vector<DirtShapeHit>> shape_contacts(const DirtQueryShape& shape, uint32_t groups, std::span<const DirtBody> own);

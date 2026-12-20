@@ -176,6 +176,24 @@ void test_vehicle_calls() {
     const DirtBody nob = 0xdeadbeefull;
     CHECK(!w.set_velocities(std::span(&nob, 1), sv, true));
     CHECK(!w.set_velocities(std::span(&b, 1), std::span(sv, 5), true));
+    // ABI 7: velocity at a point (linvel + angvel × (p − world com)) and the inverse mass and inertia.
+    float com[3];
+    MUST(w.read_world_com(std::span(&b, 1), com));
+    const float pts[6] = {com[0], com[1], com[2], com[0] + 1, com[1], com[2]};
+    float pv[6];
+    MUST(w.velocity_at_points(b, pts, pv));
+    CHECK(std::memcmp(pv, sv, 3 * sizeof(float)) == 0, "at the com {} {} {}", pv[0], pv[1], pv[2]);
+    // angvel × (1, 0, 0) = (0, az, -ay): (0, 0.75, 0.5)
+    CHECK(std::abs(pv[3] - 0.25f) < 1e-6f && std::abs(pv[4] - (-1.5f + 0.75f)) < 1e-5f && std::abs(pv[5] - (3.0f + 0.5f)) < 1e-5f,
+          "one metre along x {} {} {}", pv[3], pv[4], pv[5]);
+    CHECK(!w.velocity_at_points(nob, pts, pv));
+    const float nan_p[3] = {NAN, 0, 0};
+    CHECK(!w.velocity_at_points(b, nan_p, pv));
+    float ii[7];
+    MUST(w.read_inv_inertia(std::span(&b, 1), ii));
+    CHECK(std::abs(ii[0] - 1 / 4600.f) < 1e-9f && ii[1] > 0 && ii[4] > 0 && ii[6] > 0, "inv mass {} m11 {}", ii[0], ii[1]);
+    CHECK(!w.read_inv_inertia(std::span(&nob, 1), ii));
+    CHECK(!w.read_inv_inertia(std::span(&b, 1), std::span(ii, 6)));
 }
 
 void test_tool_calls() {

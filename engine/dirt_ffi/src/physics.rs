@@ -516,6 +516,39 @@ pub unsafe extern "C" fn dirt_physics_read_world_com(w: *mut DirtPhysics, bodies
     })
 }
 
+/// `body.velocityAtPoint(p)` for `n` world points on one body: 3 floats a point in `points` and in `out`. (ABI 7)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_velocity_at_points(w: *mut DirtPhysics, body: u64, points: *const f32, n: usize, out: *mut f32) -> DirtStatus {
+    with_world!(w, |s| {
+        let p = slice(points, n * 3, "points")?;
+        finite(p, "points")?;
+        let o = slice_mut(out, n * 3, "out")?;
+        let b = s.bodies.get(body_handle(body)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {body:#x}")))?;
+        for k in 0..n {
+            let v = b.velocity_at_point(Vector::new(p[k * 3], p[k * 3 + 1], p[k * 3 + 2]));
+            o[k * 3..k * 3 + 3].copy_from_slice(&[v.x, v.y, v.z]);
+        }
+        Ok(())
+    })
+}
+
+/// `body.invMass()` and `body.effectiveWorldInvInertia()` of each body: 7 floats a body (inverse mass, then
+/// m11, m12, m13, m22, m23, m33), as machineContact.ts contactMass reads them. (ABI 7)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_read_inv_inertia(w: *mut DirtPhysics, bodies: *const u64, n: usize, out: *mut f32) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let o = slice_mut(out, n * 7, "out")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let b = s.bodies.get(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            let m = b.mass_properties();
+            let i = m.effective_world_inv_inertia;
+            o[k * 7..k * 7 + 7].copy_from_slice(&[m.local_mprops.inv_mass, i.m11, i.m12, i.m13, i.m22, i.m23, i.m33]);
+        }
+        Ok(())
+    })
+}
+
 /// A shape to test against the world, posed in it. (ABI 5)
 #[repr(C)]
 pub struct DirtQueryShape {

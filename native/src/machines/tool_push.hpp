@@ -16,6 +16,9 @@
 #include "terrain/js_trig.hpp"
 
 #include <cmath>
+#include <limits>
+#include <span>
+#include <stdexcept>
 #include <map>
 #include <optional>
 #include <string>
@@ -45,6 +48,31 @@ inline void capsule_pose(const Vec3& a, const Vec3& b, Vec3& pos, Quat& rot) {
     pos = a;
     pos.add(b).multiply_scalar(0.5);
     rot.set_from_unit_vectors(Vec3{0, 1, 0}, d.normalize());
+}
+
+/// A body's mass properties as contactMass reads them: the centre of mass in the world, the inverse mass and
+/// the world inverse inertia (m11, m12, m13, m22, m23, m33), all f32 from Rapier.
+struct BodyInertia {
+    Vec3 com;
+    double inv_mass = 0, m11 = 0, m12 = 0, m13 = 0, m22 = 0, m23 = 0, m33 = 0;
+    static BodyInertia read(dirt::Physics& phys, DirtBody body) {
+        float c[3], i[7];
+        if (!phys.read_world_com(std::span(&body, 1), c) || !phys.read_inv_inertia(std::span(&body, 1), i))
+            throw std::runtime_error("inertia: no body");
+        return {{c[0], c[1], c[2]}, i[0], i[1], i[2], i[3], i[4], i[5], i[6]};
+    }
+};
+
+/// machineContact.ts contactMass: the mass a body presents at world point `p` along direction `d`.
+inline double contact_mass(const BodyInertia& b, const Vec3& p, const Vec3& d) {
+    const Vec3& c = b.com;
+    const double rx = p.x - c.x, ry = p.y - c.y, rz = p.z - c.z;
+    const double ax = ry * d.z - rz * d.y, ay = rz * d.x - rx * d.z, az = rx * d.y - ry * d.x;
+    const double ix = b.m11 * ax + b.m12 * ay + b.m13 * az;
+    const double iy = b.m12 * ax + b.m22 * ay + b.m23 * az;
+    const double iz = b.m13 * ax + b.m23 * ay + b.m33 * az;
+    const double inv = b.inv_mass + ax * ix + ay * iy + az * iz;
+    return inv > 1e-12 ? 1 / inv : std::numeric_limits<double>::infinity();
 }
 
 class ToolPush {

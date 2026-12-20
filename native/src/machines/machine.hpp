@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <unordered_map>
+#include <vector>
 
 namespace machines {
 
@@ -55,6 +56,42 @@ public:
 private:
     std::unordered_map<DirtBody, int> left_;
 };
+
+/// The triangles of a node's subtree in the node's own frame, as GranularSim's BucketShape gathers them from
+/// the world matrices as they stand (meshes drawn instanced left out): 9 values a triangle.
+inline std::vector<double> subtree_tris(Rig& rig, int node) {
+    Mat4 inv = rig.at(node).world;
+    inv.invert();
+    std::vector<double> tris;
+    std::vector<int> stack{node};
+    while (!stack.empty()) {
+        const int i = stack.back();
+        stack.pop_back();
+        const Node& n = rig.at(i);
+        if (n.mesh >= 0 && rig.meshes[size_t(n.mesh)].instances.empty()) {
+            Mat4 m;
+            m.multiply_matrices(inv, n.world);
+            const auto& pos = rig.meshes[size_t(n.mesh)].geo.position;
+            for (size_t k = 0; k + 3 <= pos.size(); k += 3) {
+                Vec3 v{pos[k], pos[k + 1], pos[k + 2]};
+                v.apply_matrix4(m);
+                tris.insert(tris.end(), {v.x, v.y, v.z});
+            }
+        }
+        for (size_t c = n.children.size(); c-- > 0;) stack.push_back(n.children[c]);
+    }
+    return tris;
+}
+
+/// A world matrix's translation (getWorldPosition).
+inline Vec3 world_pos(const Mat4& m) { return {m.e[12], m.e[13], m.e[14]}; }
+/// A world matrix's rotation (getWorldQuaternion).
+inline Quat world_quat(const Mat4& m) {
+    Vec3 p, s;
+    Quat q;
+    m.decompose(p, q, s);
+    return q;
+}
 
 class Machine {
 public:

@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define DIRT_FFI_ABI_VERSION 6u
+#define DIRT_FFI_ABI_VERSION 7u
 
 typedef enum DirtStatus {
     DIRT_OK = 0,
@@ -145,6 +145,10 @@ DirtStatus dirt_physics_set_velocities(DirtPhysics *w, const DirtBody *bodies, c
 DirtStatus dirt_physics_set_next_kinematic(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n);
 /* body.worldCom() of each body: 3 floats a body. */
 DirtStatus dirt_physics_read_world_com(DirtPhysics *w, const DirtBody *bodies, size_t n, float *out);
+/* ABI 7. body.velocityAtPoint(p) for n world points on one body: 3 floats a point in points and out. */
+DirtStatus dirt_physics_velocity_at_points(DirtPhysics *w, DirtBody body, const float *points, size_t n, float *out);
+/* ABI 7. body.invMass() and body.effectiveWorldInvInertia(): 7 floats a body (inverse mass, m11, m12, m13, m22, m23, m33). */
+DirtStatus dirt_physics_read_inv_inertia(DirtPhysics *w, const DirtBody *bodies, size_t n, float *out);
 typedef enum DirtQueryKind { DIRT_QUERY_BALL = 0, DIRT_QUERY_CAPSULE = 1, DIRT_QUERY_COLLIDER_SHAPE = 2 } DirtQueryKind;
 typedef struct DirtQueryShape {
     uint32_t kind;        /* DirtQueryKind */
