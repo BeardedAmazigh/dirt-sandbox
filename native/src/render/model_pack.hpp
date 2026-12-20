@@ -36,17 +36,19 @@ std::optional<ModelPack> load_model_pack(const std::string& path, std::string* e
 /// the first three components), its node's world matrix (column-major) and its material.
 struct RawPart {
     std::string name;
-    std::vector<float> position, colour;
+    std::vector<float> position, colour, normal;  // normal: the file's (empty when it has none)
     // As the file has them: the vertices (position, first 3 colour components) and the triangles' indices
     // (empty when the primitive is not indexed).
     std::vector<float> vertex_position, vertex_colour;
     std::vector<uint32_t> index;
     std::array<double, 16> world{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     std::string material;
-    std::array<double, 4> base_colour{1, 1, 1, 1};  // the material's base colour factor (linear)
+    std::array<double, 4> base_colour{1, 1, 1, 1};  // the material's base colour factor (linear; read as doubles from the JSON)
 };
 /// Every mesh of a model file, in the order three.js traverses the scene.
 std::optional<std::vector<RawPart>> load_parts(const std::string& path, std::string* error = nullptr);
+/// The file's JSON chunk ("" when it cannot be read).
+std::string load_json(const std::string& path);
 /// The file's asset.extras, as JSON text ("" when it has none or cannot be read).
 std::string load_asset_extras(const std::string& path);
 

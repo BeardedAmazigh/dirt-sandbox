@@ -4,6 +4,7 @@
 #include "machines/backhoe_rig.hpp"
 #include "machines/crane_rig.hpp"
 #include "machines/dozer_rig.hpp"
+#include "machines/excavator_rig.hpp"
 #include "machines/grader_rig.hpp"
 #include "machines/loader_rig.hpp"
 #include "machines/recovery_rig.hpp"
@@ -92,6 +93,7 @@ int main(int argc, char** argv) {
         {"recovery hook R", [&]() -> std::optional<Rig> { auto t = load_recovery_rig(models + "/recovery.glb", &err); return t ? std::optional(t->hooks[1]) : std::nullopt; }},
         {"transporter", [&]() -> std::optional<Rig> { auto t = load_transporter_rig(models + "/transporter.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"transporter trailer", [&]() -> std::optional<Rig> { auto t = load_transporter_rig(models + "/transporter.glb", &err); return t ? std::optional(t->trailer) : std::nullopt; }},
+        {"excavator", [&]() -> std::optional<Rig> { auto t = load_excavator_rig(models + "/excavator.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
     };
     const uint32_t n_rigs = r.get<uint32_t>();
     int fails = 0;

@@ -55,6 +55,7 @@ struct Vec3 {
     Vec3& set(double a, double b, double c) { x = a; y = b; z = c; return *this; }
     Vec3& add(const Vec3& v) { x += v.x; y += v.y; z += v.z; return *this; }
     Vec3& sub(const Vec3& v) { x -= v.x; y -= v.y; z -= v.z; return *this; }
+    Vec3& add_vectors(const Vec3& a, const Vec3& b) { x = a.x + b.x; y = a.y + b.y; z = a.z + b.z; return *this; }
     Vec3& sub_vectors(const Vec3& a, const Vec3& b) { x = a.x - b.x; y = a.y - b.y; z = a.z - b.z; return *this; }
     double dot(const Vec3& v) const { return x * v.x + y * v.y + z * v.z; }
     Vec3& cross_vectors(const Vec3& a, const Vec3& b) {

@@ -20,6 +20,7 @@ import { loadBackhoeRig } from '../../../src/backhoeModel';
 import { loadDozerRig, DOZER_BZ24, DOZER_CZ7 } from '../../../src/dozerModel';
 import { loadRecoveryRig } from '../../../src/recoveryModel';
 import { loadTransporterRig } from '../../../src/transporterModel';
+import { loadExcavatorRig } from '../../../src/excavatorModel';
 import { loadCraneRig, CRANE_MC25 } from '../../../src/craneModel';
 import { loadGraderRig } from '../../../src/graderModel';
 import { loadLoaderRig } from '../../../src/loaderModel';
@@ -103,6 +104,7 @@ const rigs: [string, () => Promise<THREE.Object3D>][] = [
   ['recovery hook R', async () => (await loadRecoveryRig('recovery.glb')).hooks[1]],
   ['transporter', async () => (await loadTransporterRig('transporter.glb')).model],
   ['transporter trailer', async () => (await loadTransporterRig('transporter.glb')).trailer],
+  ['excavator', async () => (await loadExcavatorRig('excavator.glb')).model],
 ];
 u32(0x3148434d);
 u32(rigs.length);
