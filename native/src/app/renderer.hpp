@@ -11,6 +11,9 @@
 // Phase 6.3: the trees (trees.ts: placement and the model pack, both bit for bit with the browser; four tiers
 // round the view, the nearest casting shadows; crowns between the camera and its target left out) and the
 // ink outlines (render.ts: a normal and flag target beside the colour, edges found in the composite).
+// Phase 6.4: the boulders and the big rocks (scenery.ts Boulders and Rocks, placed bit for bit; the boulders
+// where they were seated, until the physics moves them), the land beyond the map (createFarTerrain) and the
+// trees on it.
 #pragma once
 
 #include "core/jobs.hpp"
@@ -20,6 +23,7 @@
 #include "render/model_pack.hpp"
 #include "render/view.hpp"
 #include "scenery/forest.hpp"
+#include "scenery/rocks.hpp"
 #include "sim/world.hpp"
 #include "terrain/ground_colours.hpp"
 
@@ -39,7 +43,8 @@ public:
     static constexpr DXGI_FORMAT kNormal = DXGI_FORMAT_R8G8B8A8_UNORM;  // the outline pass's normal and flag
 
     /// Colours the whole map, uploads it, places the trees, builds the pipelines and targets. `srv` is the app's
-    /// shader-visible heap; `models` the folder holding vegetation.glb (without it, no trees are drawn).
+    /// shader-visible heap; `models` the folder holding vegetation.glb and rocks.glb (without them, no trees or
+    /// rocks are drawn).
     static gpu::Result<std::unique_ptr<Renderer>> create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
                                                          sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h,
                                                          const std::string& models);
@@ -66,10 +71,13 @@ public:
         std::array<uint32_t, 4> chunks{};      // drawn this frame, by level of detail
         uint32_t culled = 0;                   // outside the picture
         uint32_t shadow_chunks = 0;            // drawn into the shadow map this frame
-        uint32_t trees = 0;                    // on the map
+        uint32_t trees = 0, trees_far = 0;     // on the map; beyond it
         std::array<uint32_t, 4> trees_drawn{};  // this frame, by tier
         uint32_t trees_shadow = 0, trees_hidden = 0, tree_draws = 0;  // casting shadows; left out for the view; draw calls
-        std::string models_error;              // why the trees are missing, if they are
+        uint32_t boulders = 0, rocks = 0;      // loose and fixed
+        uint32_t rocks_drawn = 0, rocks_shadow = 0;  // this frame (both kinds)
+        uint32_t far_triangles = 0;            // the land beyond the map
+        std::string models_error;              // why the trees or rocks are missing, if they are
         uint64_t triangles = 0;                // ground, this frame (water draws as many again)
         uint64_t recoloured = 0, uploaded_bytes = 0;  // vertices and bytes, all frames
         double colour_ms = 0;                  // CPU, this frame
@@ -100,7 +108,8 @@ private:
     uint8_t* frame_map_ = nullptr;
     std::array<gpu::Resource, 4> index_;
     std::array<uint32_t, 4> index_count_{};
-    gpu::Pipeline sky_, ground_, water_, grains_, composite_, ground_shadow_, grains_shadow_, trees_, trees_shadow_;
+    gpu::Pipeline sky_, ground_, water_, grains_, composite_, ground_shadow_, grains_shadow_, trees_, trees_shadow_, rocks_,
+        rocks_shadow_, far_;
     gpu::Resource hdr_, what_, depth_, shadow_, normals_;
     std::optional<gpu::DescriptorHeap> rtv_, dsv_;
     gpu::DescriptorHeap::Slot hdr_srv_, what_srv_, shadow_srv_, normals_srv_, depth_srv_;
@@ -115,6 +124,18 @@ private:
     };
     std::array<std::array<std::array<Mesh, 3>, 3>, 3> meshes_{};  // [species][variant][detailed, far, coarsest]
     gpu::Resource model_vb_, tree_inst_;
+    // Rocks: the pack's shapes (in the same vertex buffer), each placed one's bounds and its instance (matrix
+    // rows and colour) in a buffer of its own.
+    struct RockBound {
+        float x, y, z, r;
+        uint32_t variant;
+    };
+    std::vector<Mesh> rock_meshes_;
+    std::vector<RockBound> rocks_cpu_;
+    gpu::Resource rock_inst_;
+    // The land beyond the map: vertices (position, colour, normal, rockiness) and 32-bit indices.
+    gpu::Resource far_vb_, far_ib_;
+    uint32_t far_indices_ = 0;
     Stats stats_;
 };
 

@@ -70,7 +70,7 @@ jobs:
           It runs the game's simulation in one loop (terrain, slumping, grains on the GPU, GPU water,
           Rapier) on a scripted scene: a trench dug into the river, its spoil heaped and grains poured,
           shown in 3D as the browser draws it (ground colours, levels of detail, sky, fog, sunlight).
-          Trees from the browser's vegetation pack (models/: keep it beside dirt_native.exe), ink outlines.
+          Trees, boulders and rocks from the browser's model packs (models/: keep it beside dirt_native.exe), the land beyond the map, ink outlines.
           No machines yet. Mouse: drag to orbit, wheel to zoom. Keys: C contours, F1 overlay, V vsync, Esc quit.
           Options: --cpu-grains (grains on the CPU threads), --diag (the earlier Phase 2 test scene).
 

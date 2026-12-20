@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 namespace app {
@@ -16,8 +17,8 @@ constexpr uint32_t kListBytes = kChunks * kChunks * 4;
 // Per frame in flight: the main constants, the shadow pass's (the same with the sun's matrix as view_proj),
 // the main chunk list, the shadow chunk list.
 constexpr uint32_t kLightAt = kConstBytes, kListAt = 2 * kConstBytes, kShadowListAt = kListAt + kListBytes;
-// Then the trees drawn this frame and those casting shadows, by mesh.
-constexpr uint32_t kTreeListBytes = 4096 * 4;
+// Then the trees and rocks drawn this frame and those casting shadows, by mesh (6,493 trees, 275 rocks).
+constexpr uint32_t kTreeListBytes = 8192 * 4;
 constexpr uint32_t kTreeListAt = kShadowListAt + kListBytes, kTreeShadowListAt = kTreeListAt + kTreeListBytes;
 constexpr uint32_t kSlotBytes = kTreeShadowListAt + kTreeListBytes;
 static_assert(kSlotBytes % 256 == 0);
@@ -56,13 +57,46 @@ struct DrawConstants {
 };
 
 // Root parameters of scene.hlsl: CBV b0, 4 constants b1, SRVs t0..t6, t8..t12, a table for t7.
-enum : uint32_t { kCbv = 0, kDraw = 1, kRock = 2, kSoil, kLoose, kColours, kWater, kList, kGrains, kFlux, kBed, kModel, kTrees, kTreeList, kShadowMap };
+// then t13. (kRock is the ground's rock layer, kTrees the models' instances.)
+enum : uint32_t { kCbv = 0, kDraw = 1, kRock = 2, kSoil, kLoose, kColours, kWater, kList, kGrains, kFlux, kBed, kModel, kTrees, kTreeList, kShadowMap, kFar };
 
 // scene.hlsl's TreeInstance.
 struct TreeInstance {
     float x, y, z, yaw, r, g, b, s;
 };
 static_assert(sizeof(TreeInstance) == 32);
+// A rock's instance: the three rows of its matrix (translation in w), then its colour.
+struct RockInstance {
+    float row[3][4];
+    float r, g, b, pad;
+};
+static_assert(sizeof(RockInstance) == 64);
+// scene.hlsl's FarVertex.
+struct FarVertex {
+    float p[3], c[3], n[3], rocky;
+};
+static_assert(sizeof(FarVertex) == 40);
+
+// A buffer in GPU memory, filled once through an upload buffer and left in `state`.
+gpu::Result<gpu::Resource> static_buffer(gpu::Device& d, gpu::FrameRing& ring, const void* src, uint64_t bytes,
+                                         D3D12_RESOURCE_STATES state, const wchar_t* name) {
+    bytes = std::max<uint64_t>(bytes, 256);
+    auto up = d.buffer(bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, name);
+    if (!up) return std::unexpected(up.error());
+    void* p = nullptr;
+    if (auto c = gpu::check(up->res->Map(0, nullptr, &p), "Map static buffer upload"); !c) return std::unexpected(c.error());
+    std::memcpy(p, src, bytes);
+    up->res->Unmap(0, nullptr);
+    auto b = d.buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, name);
+    if (!b) return std::unexpected(b.error());
+    auto cl = ring.begin(d);
+    if (!cl) return std::unexpected(cl.error());
+    (*cl)->CopyBufferRegion(b->get(), 0, up->get(), 0, bytes);
+    b->transition(*cl, state);
+    if (auto e = ring.end(d); !e) return std::unexpected(e.error());
+    if (auto e = d.wait_idle(); !e) return std::unexpected(e.error());
+    return std::move(*b);
+}
 }  // namespace
 
 gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
@@ -125,12 +159,23 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         r->frame_map_ = static_cast<uint8_t*>(p);
     }
 
-    // ---- Trees: placed on the map as it stands (before any play), drawn from the vegetation pack.
+    // ---- Models: the trees (placed on the map as it stands, before any play, and beyond it) from the vegetation
+    // pack, the boulders and big rocks from the rock pack; all their meshes in one vertex buffer.
     {
-        ZoneScopedN("Trees");
+        ZoneScopedN("Models");
+        std::vector<float> verts;  // position, colour, normal
+        auto add_mesh = [&](const render::PackGeometry& g) {
+            const Mesh m{uint32_t(verts.size() / 9), g.vertices()};
+            for (uint32_t k = 0; k < g.vertices(); ++k)
+                for (const auto* a : {&g.position, &g.colour, &g.normal})
+                    for (int c = 0; c < 3; ++c) verts.push_back((*a)[k * 3 + c]);
+            return m;
+        };
+        auto upload = [&](const void* src, uint64_t bytes, const wchar_t* name) {
+            return static_buffer(d, ring, src, bytes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, name);
+        };
         std::string err;
         auto pack = render::load_model_pack(models + "/vegetation.glb", &err);
-        std::vector<float> verts;  // position, colour, normal
         const char* tier_suffix[3] = {"", "_far", "_lo"};
         bool complete = !!pack;
         for (int sp = 0; sp < 3 && complete; ++sp) {
@@ -144,19 +189,15 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
                         complete = false;
                         break;
                     }
-                    const auto& g = it->second;
-                    r->meshes_[size_t(sp)][size_t(v)][size_t(t)] = {uint32_t(verts.size() / 9), g.vertices()};
-                    for (uint32_t k = 0; k < g.vertices(); ++k)
-                        for (const auto* a : {&g.position, &g.colour, &g.normal})
-                            for (int c = 0; c < 3; ++c) verts.push_back((*a)[k * 3 + c]);
+                    r->meshes_[size_t(sp)][size_t(v)][size_t(t)] = add_mesh(it->second);
                 }
         }
         if (!complete) {
             r->stats_.models_error = pack ? models + "/vegetation.glb: trees missing from the pack" : err;
+            verts.clear();
         } else {
-            for (const auto& t : scenery::place_trees(world.terrain()))
-                if (t.in_map) r->trees_cpu_.push_back(t);
-            r->stats_.trees = uint32_t(r->trees_cpu_.size());
+            r->trees_cpu_ = scenery::place_trees(world.terrain());
+            for (const auto& t : r->trees_cpu_) ++(t.in_map ? r->stats_.trees : r->stats_.trees_far);
             std::vector<TreeInstance> inst;
             inst.reserve(r->trees_cpu_.size());
             for (const auto& t : r->trees_cpu_) {
@@ -164,23 +205,80 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
                 // Forest.matrixOf: at the ground, 0.12 m down.
                 inst.push_back({float(t.x), float(t.base - 0.12), float(t.z), float(t.yaw), float(c.r), float(c.g), float(c.b), float(t.s)});
             }
-            auto upload = [&](const void* src, uint64_t bytes, const wchar_t* name) -> gpu::Result<gpu::Resource> {
-                auto b = d.buffer(std::max<uint64_t>(bytes, 256), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                  D3D12_RESOURCE_FLAG_NONE, name);
-                if (!b) return std::unexpected(b.error());
-                void* p = nullptr;
-                if (auto c = gpu::check(b->res->Map(0, nullptr, &p), "Map tree buffer"); !c) return std::unexpected(c.error());
-                std::memcpy(p, src, bytes);
-                b->res->Unmap(0, nullptr);
-                return std::move(*b);
-            };
-            auto vb = upload(verts.data(), verts.size() * 4, L"tree model vertices");
-            if (!vb) return std::unexpected(vb.error());
-            r->model_vb_ = std::move(*vb);
             auto ib = upload(inst.data(), inst.size() * sizeof(TreeInstance), L"tree instances");
             if (!ib) return std::unexpected(ib.error());
             r->tree_inst_ = std::move(*ib);
         }
+
+        // Rocks: rock0, rock1, ... of the rock pack (rockShapes).
+        auto rpack = render::load_model_pack(models + "/rocks.glb", &err);
+        std::vector<const std::vector<float>*> shapes;
+        std::vector<float> reach;  // farthest vertex from the shape's origin
+        for (int v = 0; rpack && rpack->geo.count("rock" + std::to_string(v)); ++v) {
+            const auto& g = rpack->geo.at("rock" + std::to_string(v));
+            shapes.push_back(&g.position);
+            r->rock_meshes_.push_back(add_mesh(g));
+            float m = 0;
+            for (uint32_t k = 0; k < g.vertices(); ++k)
+                m = std::max(m, std::hypot(g.position[k * 3], g.position[k * 3 + 1], g.position[k * 3 + 2]));
+            reach.push_back(m);
+        }
+        if (shapes.empty()) {
+            const std::string e = rpack ? models + "/rocks.glb: no rocks in the pack" : err;
+            r->stats_.models_error += (r->stats_.models_error.empty() ? "" : "; ") + e;
+        } else {
+            std::vector<RockInstance> inst;
+            auto add_rock = [&](uint32_t variant, double size, double x, double y, double z, const scenery::Quat& q) {
+                const auto m = scenery::compose(x, y, z, q, size);  // column-major
+                RockInstance ri{};
+                for (int row = 0; row < 3; ++row)
+                    for (int col = 0; col < 4; ++col) ri.row[row][col] = m[size_t(col * 4 + row)];
+                ri.r = ri.g = ri.b = 1;  // ROCK_PLAIN (the rocks bedded in the ground have no colour of their own: white)
+                inst.push_back(ri);
+                r->rocks_cpu_.push_back({ri.row[0][3], ri.row[1][3], ri.row[2][3], float(reach[variant] * size), variant});
+            };
+            // The boulders as their bodies hold them (Rapier keeps single-precision poses).
+            for (const auto& b : scenery::place_boulders(world.terrain(), shapes)) {
+                const scenery::Quat q{double(float(b.q.x)), double(float(b.q.y)), double(float(b.q.z)), double(float(b.q.w))};
+                add_rock(b.variant, b.size, double(float(b.x)), double(float(b.y)), double(float(b.z)), q);
+            }
+            r->stats_.boulders = uint32_t(inst.size());
+            for (const auto& k : scenery::place_rocks(world.terrain(), int(shapes.size()))) add_rock(k.variant, k.size, k.x, k.y, k.z, k.q);
+            r->stats_.rocks = uint32_t(inst.size()) - r->stats_.boulders;
+            auto rb = upload(inst.data(), inst.size() * sizeof(RockInstance), L"rock instances");
+            if (!rb) return std::unexpected(rb.error());
+            r->rock_inst_ = std::move(*rb);
+        }
+        if (!verts.empty()) {
+            auto vb = upload(verts.data(), verts.size() * 4, L"model vertices");
+            if (!vb) return std::unexpected(vb.error());
+            r->model_vb_ = std::move(*vb);
+        }
+    }
+
+    // ---- The land beyond the map, under the detailed ground inside it.
+    {
+        ZoneScopedN("Far terrain");
+        const auto far = scenery::far_terrain(Terrain::HALF, jobs);
+        const size_t n = far.position.size() / 3;
+        std::vector<FarVertex> fv(n);
+        for (size_t i = 0; i < n; ++i) {
+            for (int c = 0; c < 3; ++c) {
+                fv[i].p[c] = far.position[i * 3 + size_t(c)];
+                fv[i].c[c] = far.colour[i * 3 + size_t(c)];
+                fv[i].n[c] = far.normal[i * 3 + size_t(c)];
+            }
+            fv[i].rocky = far.rocky[i];
+        }
+        auto vb = static_buffer(d, ring, fv.data(), fv.size() * sizeof(FarVertex), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                L"far terrain vertices");
+        if (!vb) return std::unexpected(vb.error());
+        r->far_vb_ = std::move(*vb);
+        auto ib = static_buffer(d, ring, far.index.data(), far.index.size() * 4, D3D12_RESOURCE_STATE_INDEX_BUFFER, L"far terrain indices");
+        if (!ib) return std::unexpected(ib.error());
+        r->far_ib_ = std::move(*ib);
+        r->far_indices_ = uint32_t(far.index.size());
+        r->stats_.far_triangles = r->far_indices_ / 3;
     }
 
     // ---- Pipelines: one root signature (read from the sky's vertex shader) for every scene pass.
@@ -213,6 +311,16 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         auto trees = gpu::graphics_pipeline(dv, g, L"trees");
         if (!trees) return std::unexpected(trees.error());
         r->trees_ = std::move(*trees);
+        g.vs = gpu::shaders::scene_rocks_vs();
+        g.ps = gpu::shaders::scene_rocks_ps();
+        auto rocks = gpu::graphics_pipeline(dv, g, L"rocks");
+        if (!rocks) return std::unexpected(rocks.error());
+        r->rocks_ = std::move(*rocks);
+        g.vs = gpu::shaders::scene_far_vs();
+        g.ps = gpu::shaders::scene_ground_ps();
+        auto far = gpu::graphics_pipeline(dv, g, L"far terrain");
+        if (!far) return std::unexpected(far.error());
+        r->far_ = std::move(*far);
         g.vs = gpu::shaders::scene_water_vs();
         g.ps = gpu::shaders::scene_water_ps();
         g.depth_write = false;
@@ -240,6 +348,10 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         auto ts = gpu::graphics_pipeline(dv, s, L"trees shadow");
         if (!ts) return std::unexpected(ts.error());
         r->trees_shadow_ = std::move(*ts);
+        s.vs = gpu::shaders::scene_rocks_vs();
+        auto rs = gpu::graphics_pipeline(dv, s, L"rocks shadow");
+        if (!rs) return std::unexpected(rs.error());
+        r->rocks_shadow_ = std::move(*rs);
         auto comp = gpu::compute_pipeline(dv, gpu::shaders::composite_cs(), L"composite");
         if (!comp) return std::unexpected(comp.error());
         r->composite_ = std::move(*comp);
@@ -498,9 +610,11 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         Mesh mesh;
         uint32_t first, count, receive;
     };
-    std::vector<TreeDraw> tree_draws, shadow_draws;
+    std::vector<TreeDraw> tree_draws, shadow_draws, rock_draws, rock_shadow_draws;
+    uint32_t list_at = 0, shadow_list_at = 0;  // entries used in the two lists
     stats_.trees_drawn = {};
     stats_.trees_shadow = stats_.trees_hidden = stats_.tree_draws = 0;
+    stats_.rocks_drawn = stats_.rocks_shadow = 0;
     if (!trees_cpu_.empty()) {
         const render::Frustum fr(m), lfr(lm);
         const auto view = v.lod_centre, cam = c.eye;
@@ -528,9 +642,8 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             if (tier == 0 && v.shadows && lfr.overlaps(lo, hi)) shadow_g[k].push_back(i);
             if (fr.overlaps(lo, hi)) main_g[k * 4 + size_t(tier)].push_back(i);
         }
-        auto write = [&](uint32_t at_bytes, auto& groups, int tiers, std::vector<TreeDraw>& draws) {
+        auto write = [&](uint32_t at_bytes, auto& groups, int tiers, std::vector<TreeDraw>& draws, uint32_t& at) {
             auto* list = reinterpret_cast<uint32_t*>(region + at_bytes);
-            uint32_t at = 0;
             for (size_t g = 0; g < groups.size(); ++g) {
                 const uint32_t n = std::min<uint32_t>(uint32_t(groups[g].size()), kTreeListBytes / 4 - at);
                 if (!n) continue;
@@ -544,15 +657,41 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
                 at += n;
             }
         };
-        write(kTreeListAt, main_g, 4, tree_draws);
-        write(kTreeShadowListAt, shadow_g, 1, shadow_draws);
+        write(kTreeListAt, main_g, 4, tree_draws, list_at);
+        write(kTreeShadowListAt, shadow_g, 1, shadow_draws, shadow_list_at);
         stats_.tree_draws = uint32_t(tree_draws.size() + shadow_draws.size());
     }
+    // ---- Rocks: those in the picture, by shape, after the trees in the same lists; those in the sun's box cast.
+    if (!rocks_cpu_.empty()) {
+        const render::Frustum fr(m), lfr(lm);
+        std::vector<std::vector<uint32_t>> main_g(rock_meshes_.size()), shadow_g(rock_meshes_.size());
+        for (uint32_t i = 0; i < rocks_cpu_.size(); ++i) {
+            const auto& k = rocks_cpu_[i];
+            const render::Vec3 lo{double(k.x - k.r), double(k.y - k.r), double(k.z - k.r)}, hi{double(k.x + k.r), double(k.y + k.r), double(k.z + k.r)};
+            if (v.shadows && lfr.overlaps(lo, hi)) shadow_g[k.variant].push_back(i);
+            if (fr.overlaps(lo, hi)) main_g[k.variant].push_back(i);
+        }
+        auto write = [&](uint32_t at_bytes, const std::vector<std::vector<uint32_t>>& groups, std::vector<TreeDraw>& draws, uint32_t& at,
+                         uint32_t& count) {
+            auto* list = reinterpret_cast<uint32_t*>(region + at_bytes);
+            for (size_t g = 0; g < groups.size(); ++g) {
+                const uint32_t n = std::min<uint32_t>(uint32_t(groups[g].size()), kTreeListBytes / 4 - at);
+                if (!n) continue;
+                std::memcpy(list + at, groups[g].data(), n * 4);
+                draws.push_back({rock_meshes_[g], at, n, 1});
+                count += n;
+                at += n;
+            }
+        };
+        write(kTreeListAt, main_g, rock_draws, list_at, stats_.rocks_drawn);
+        write(kTreeShadowListAt, shadow_g, rock_shadow_draws, shadow_list_at, stats_.rocks_shadow);
+    }
     const D3D12_GPU_VIRTUAL_ADDRESS base = frame_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * kSlotBytes;
-    auto draw_trees = [&](const gpu::Pipeline& p, const std::vector<TreeDraw>& draws, uint32_t list_at) {
+    auto draw_models = [&](const gpu::Pipeline& p, const std::vector<TreeDraw>& draws, uint32_t list_bytes, const gpu::Resource& inst) {
         if (draws.empty()) return;
         cl->SetPipelineState(p.pso.Get());
-        cl->SetGraphicsRootShaderResourceView(kTreeList, base + list_at);
+        cl->SetGraphicsRootShaderResourceView(kTreeList, base + list_bytes);
+        cl->SetGraphicsRootShaderResourceView(kTrees, inst.res->GetGPUVirtualAddress());
         for (const auto& dr : draws) {
             const DrawConstants dc{dr.first, dr.mesh.first, 1, dr.receive};  // the mesh's first vertex in place of the step
             cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
@@ -585,6 +724,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     cl->SetGraphicsRootShaderResourceView(kModel, model_vb_.res ? model_vb_.res->GetGPUVirtualAddress() : base);
     cl->SetGraphicsRootShaderResourceView(kTrees, tree_inst_.res ? tree_inst_.res->GetGPUVirtualAddress() : base);
     cl->SetGraphicsRootShaderResourceView(kTreeList, base + kTreeListAt);
+    cl->SetGraphicsRootShaderResourceView(kFar, far_vb_.res ? far_vb_.res->GetGPUVirtualAddress() : base);
     auto chunks = [&](const gpu::Pipeline& p, uint32_t kind, const std::array<uint32_t, 4>& at, const std::array<uint32_t, 4>& n) {
         cl->SetPipelineState(p.pso.Get());
         for (size_t lod = 0; lod < 4; ++lod) {
@@ -613,7 +753,8 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             cl->SetGraphicsRootConstantBufferView(kCbv, base + kLightAt);
             cl->SetGraphicsRootShaderResourceView(kList, base + kShadowListAt);
             chunks(ground_shadow_, 1, shadow_first, shadow_count);
-            draw_trees(trees_shadow_, shadow_draws, kTreeShadowListAt);
+            draw_models(trees_shadow_, shadow_draws, kTreeShadowListAt, tree_inst_);
+            draw_models(rocks_shadow_, rock_shadow_draws, kTreeShadowListAt, rock_inst_);
             if (v.n_grains) {
                 cl->SetPipelineState(grains_shadow_.pso.Get());
                 cl->DrawInstanced(24, v.n_grains, 0, 0);
@@ -646,7 +787,17 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     cl->DrawInstanced(3, 1, 0, 0);
 
     chunks(ground_, 1, first, stats_.chunks);
-    draw_trees(trees_, tree_draws, kTreeListAt);
+    if (far_indices_) {
+        // Whole: 180,000 triangles, most of them hidden under the map or behind the mountains.
+        cl->SetPipelineState(far_.pso.Get());
+        const DrawConstants dc{0, 1, 1, 3};
+        cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
+        D3D12_INDEX_BUFFER_VIEW ib{far_ib_.res->GetGPUVirtualAddress(), far_indices_ * 4, DXGI_FORMAT_R32_UINT};
+        cl->IASetIndexBuffer(&ib);
+        cl->DrawIndexedInstanced(far_indices_, 1, 0, 0, 0);
+    }
+    draw_models(trees_, tree_draws, kTreeListAt, tree_inst_);
+    draw_models(rocks_, rock_draws, kTreeListAt, rock_inst_);
     if (v.n_grains) {
         cl->SetPipelineState(grains_.pso.Get());
         cl->DrawInstanced(24, v.n_grains, 0, 0);
@@ -689,7 +840,8 @@ uint64_t Renderer::bytes() const {
         const auto desc = r.res->GetDesc();
         return dev_->raw()->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
     };
-    uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(shadow_) + alloc(normals_) + alloc(frame_buf_) + alloc(model_vb_) + alloc(tree_inst_);
+    uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(shadow_) + alloc(normals_) + alloc(frame_buf_) + alloc(model_vb_) + alloc(tree_inst_) +
+                 alloc(rock_inst_) + alloc(far_vb_) + alloc(far_ib_);
     for (const auto& i : index_) b += alloc(i);
     for (auto s : up_size_) b += s;
     return b;

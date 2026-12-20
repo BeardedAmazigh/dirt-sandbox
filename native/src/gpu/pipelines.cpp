@@ -15,6 +15,9 @@
 #include "g_scene_grains_ps.h"
 #include "g_scene_trees_vs.h"
 #include "g_scene_trees_ps.h"
+#include "g_scene_rocks_vs.h"
+#include "g_scene_rocks_ps.h"
+#include "g_scene_far_vs.h"
 #include "g_composite_cs.h"
 #include "g_fill_test_cs.h"
 #include "g_slump_build_list_cs.h"
@@ -59,6 +62,9 @@ Bytecode scene_grains_vs() { return {g_scene_grains_vs, sizeof g_scene_grains_vs
 Bytecode scene_grains_ps() { return {g_scene_grains_ps, sizeof g_scene_grains_ps}; }
 Bytecode scene_trees_vs() { return {g_scene_trees_vs, sizeof g_scene_trees_vs}; }
 Bytecode scene_trees_ps() { return {g_scene_trees_ps, sizeof g_scene_trees_ps}; }
+Bytecode scene_rocks_vs() { return {g_scene_rocks_vs, sizeof g_scene_rocks_vs}; }
+Bytecode scene_rocks_ps() { return {g_scene_rocks_ps, sizeof g_scene_rocks_ps}; }
+Bytecode scene_far_vs() { return {g_scene_far_vs, sizeof g_scene_far_vs}; }
 Bytecode composite_cs() { return {g_composite_cs, sizeof g_composite_cs}; }
 Bytecode blit_vs() { return {g_blit_vs, sizeof g_blit_vs}; }
 Bytecode blit_ps() { return {g_blit_ps, sizeof g_blit_ps}; }

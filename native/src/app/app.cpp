@@ -554,11 +554,12 @@ void App::world_overlay() {
         const auto& r = renderer_->stats();
         ImGui::Text("View: chunks %u / %u / %u / %u by detail, %u outside the picture; %.2f M ground triangles; %u chunks cast shadows",
                     r.chunks[0], r.chunks[1], r.chunks[2], r.chunks[3], r.culled, r.triangles / 1e6, r.shadow_chunks);
-        if (!r.models_error.empty()) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "  trees: %s", r.models_error.c_str());
-        else
-            ImGui::Text("  trees: %u on the map; drawn %u / %u / %u / %u by tier, %u casting shadows, %u left out for the view; %u draws",
-                        r.trees, r.trees_drawn[0], r.trees_drawn[1], r.trees_drawn[2], r.trees_drawn[3], r.trees_shadow, r.trees_hidden,
-                        r.tree_draws);
+        if (!r.models_error.empty()) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "  models: %s", r.models_error.c_str());
+        ImGui::Text("  trees: %u on the map, %u beyond; drawn %u / %u / %u / %u by tier, %u casting shadows, %u left out for the view; %u draws",
+                    r.trees, r.trees_far, r.trees_drawn[0], r.trees_drawn[1], r.trees_drawn[2], r.trees_drawn[3], r.trees_shadow,
+                    r.trees_hidden, r.tree_draws);
+        ImGui::Text("  rocks: %u boulders, %u bedded; %u drawn, %u casting shadows; far terrain %u triangles", r.boulders, r.rocks,
+                    r.rocks_drawn, r.rocks_shadow, r.far_triangles);
         ImGui::Text("  ground colours: whole map in %.0f ms at start; %.2f ms this frame; %.1f M vertices recoloured, %.1f MB up",
                     r.startup_colour_ms, r.colour_ms, r.recoloured / 1e6, r.uploaded_bytes / 1048576.0);
     }
@@ -618,8 +619,12 @@ void App::smoke_checks() {
     expect(rs.chunks[0] > 0 && rs.culled > 0, std::format("chunks {} {} {} {}, {} culled", rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled));
     expect(rs.recoloured > 0, "the ground was never recoloured");
     expect(rs.shadow_chunks > 0, "no chunk was drawn into the shadow map");
-    expect(rs.models_error.empty(), "trees: " + rs.models_error);
+    expect(rs.models_error.empty(), "models: " + rs.models_error);
     expect(rs.trees > 1000 && capture_.tree_pixels > 100, std::format("{} trees on the map, {} tree pixels", rs.trees, capture_.tree_pixels));
+    expect(rs.trees_far > 1000, std::format("{} trees beyond the map", rs.trees_far));
+    expect(rs.boulders == 190 && rs.rocks == 85 && rs.rocks_drawn > 0 && capture_.rock_pixels > 50,
+           std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));
+    expect(rs.far_triangles == 180000, std::format("far terrain: {} triangles", rs.far_triangles));
 }
 
 gpu::Result<> App::capture_check() {
@@ -670,6 +675,7 @@ gpu::Result<> App::capture_check() {
                     case 2: ++capture_.water_pixels; break;
                     case 3: ++capture_.grain_pixels; break;
                     case 4: ++capture_.tree_pixels; break;
+                    case 5: ++capture_.rock_pixels; break;
                     default: ++capture_.background_pixels; break;
                 }
             } else if (std::abs(r - bg[0]) <= 1 && std::abs(g - bg[1]) <= 1 && std::abs(b - bg[2]) <= 1) ++capture_.background_pixels;
@@ -817,7 +823,7 @@ void App::write_report(int exit_code) {
         const auto& rs = renderer_->stats();
         scene = std::format(
             R"J("scene": "phase 6 view of the world (scripted river-bank trench)",
-  "view": {{"chunks_by_detail": [{}, {}, {}, {}], "chunks_culled": {}, "shadow_chunks": {}, "trees": {}, "trees_by_tier": [{}, {}, {}, {}], "trees_shadow": {}, "trees_hidden": {}, "tree_draws": {}, "ground_triangles": {}, "startup_colour_ms": {:.1f},
+  "view": {{"chunks_by_detail": [{}, {}, {}, {}], "chunks_culled": {}, "shadow_chunks": {}, "trees": {}, "trees_far": {}, "boulders": {}, "rocks": {}, "rocks_drawn": {}, "rocks_shadow": {}, "far_triangles": {}, "trees_by_tier": [{}, {}, {}, {}], "trees_shadow": {}, "trees_hidden": {}, "tree_draws": {}, "ground_triangles": {}, "startup_colour_ms": {:.1f},
             "recoloured_vertices": {}, "colour_uploaded_mb": {:.3f}, "camera": [{:.2f}, {:.2f}, {:.2f}]}},
   "world": {{"steps": {}, "frames": {}, "collider_tiles_rebuilt": {}, "rapier_bodies": {}, "rapier_colliders": {},
             "last_step_ms": {{"scene": {:.4f}, "grains": {:.4f}, "rapier": {:.4f}, "slumping": {:.4f}}}, "colliders_ms": {:.4f}}},
@@ -825,7 +831,7 @@ void App::write_report(int exit_code) {
   "water": {{"ticks": {}, "bands": {}, "ground_uploads": {}, "ground_uploaded_mb": {:.3f}, "trench_depth_m": {:.3f},
             "gpu_mb": {:.1f}, "tiles_worked": {}, "tiles_total": {}}},
   "gpu_memory_mb": {{"water": {:.1f}, "ground_mirror": {:.1f}, "grains": {:.1f}, "view": {:.1f}, "tracked_total": {:.1f}}},)J",
-            rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled, rs.shadow_chunks, rs.trees, rs.trees_drawn[0], rs.trees_drawn[1], rs.trees_drawn[2], rs.trees_drawn[3], rs.trees_shadow, rs.trees_hidden, rs.tree_draws, rs.triangles, rs.startup_colour_ms, rs.recoloured,
+            rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled, rs.shadow_chunks, rs.trees, rs.trees_far, rs.boulders, rs.rocks, rs.rocks_drawn, rs.rocks_shadow, rs.far_triangles, rs.trees_drawn[0], rs.trees_drawn[1], rs.trees_drawn[2], rs.trees_drawn[3], rs.trees_shadow, rs.trees_hidden, rs.tree_draws, rs.triangles, rs.startup_colour_ms, rs.recoloured,
             rs.uploaded_bytes / 1048576.0, cam_.target.x, cam_.target.y, cam_.target.z,
             s.steps, s.frames, s.tiles_rebuilt, rc ? rc->bodies : 0, rc ? rc->colliders : 0, s.actors_ms, s.grains_ms,
             s.rapier_ms, s.relax_ms, s.colliders_ms, gpu_grains_ ? "gpu" : "cpu", sim_->grains().count(), demo_.spilled,
@@ -853,7 +859,7 @@ void App::write_report(int exit_code) {
   "gpu_spans_last_frame": [{}],
   {}
   {}
-  "capture": {{"done": {}, "grain_pixels": {}, "terrain_pixels": {}, "water_pixels": {}, "sky_pixels": {}, "tree_pixels": {}, "background_pixels": {}}},
+  "capture": {{"done": {}, "grain_pixels": {}, "terrain_pixels": {}, "water_pixels": {}, "sky_pixels": {}, "tree_pixels": {}, "rock_pixels": {}, "background_pixels": {}}},
   "note": "WARP and CI runners measure correctness, not performance"
 }}
 )",
@@ -863,7 +869,7 @@ void App::write_report(int exit_code) {
         info.wave_lanes_min, info.wave_lanes_max, info.tearing, mem.local_usage / 1048576.0, mem.local_budget / 1048576.0,
         mem.shared_usage / 1048576.0, frames_, steps_, swap_ ? swap_->width() : 0, swap_ ? swap_->height() : 0,
         cpu_frame_ms_, world_ms_, gpu_ms_, spans, run_json(), scene, capture_.done,
-        capture_.grain_pixels, capture_.terrain_pixels, capture_.water_pixels, capture_.sky_pixels, capture_.tree_pixels, capture_.background_pixels);
+        capture_.grain_pixels, capture_.terrain_pixels, capture_.water_pixels, capture_.sky_pixels, capture_.tree_pixels, capture_.rock_pixels, capture_.background_pixels);
 }
 
 }  // namespace app

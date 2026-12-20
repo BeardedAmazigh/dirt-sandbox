@@ -8,11 +8,11 @@
 // Lighting is three.js's for a MeshStandardMaterial's diffuse part: a hemisphere light and the sun, each
 // times albedo / pi, then three.js's linear fog (scenery.ts). Colours stay linear and unclamped here; the
 // composite pass grades and encodes them (composite.hlsl). A second target takes what each pixel shows
-// (sky 0, ground 1, water 2, grain 3) for the smoke checks.
+// (sky 0, ground 1, water 2, grain 3, tree 4, rock 5) for the smoke checks.
 #include "common.hlsli"
 
 #define RS "CBV(b0), RootConstants(num32BitConstants=4, b1), SRV(t0), SRV(t1), SRV(t2), SRV(t3), SRV(t4), SRV(t5), SRV(t6), SRV(t8), SRV(t9), SRV(t10), SRV(t11), SRV(t12), " \
-           "DescriptorTable(SRV(t7), visibility=SHADER_VISIBILITY_PIXEL), " \
+           "DescriptorTable(SRV(t7), visibility=SHADER_VISIBILITY_PIXEL), SRV(t13), " \
            "StaticSampler(s0, filter=FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, addressU=TEXTURE_ADDRESS_BORDER, " \
            "addressV=TEXTURE_ADDRESS_BORDER, borderColor=STATIC_BORDER_COLOR_OPAQUE_WHITE, comparisonFunc=COMPARISON_LESS_EQUAL, " \
            "visibility=SHADER_VISIBILITY_PIXEL)"
@@ -51,10 +51,13 @@ Texture2D<float> shadow_map : register(t7);
 StructuredBuffer<float4> water_flux : register(t8);  // per fine water cell: outflow +x, -x, +z, -z (m3/s)
 StructuredBuffer<float> water_bed : register(t9);    // per fine water cell: the bed under the water (m)
 struct ModelVertex { float3 p; float3 c; float3 n; };
-struct TreeInstance { float3 pos; float yaw; float3 tint; float s; };
-StructuredBuffer<ModelVertex> model_vertices : register(t10);  // the model pack's unshared triangles
-StructuredBuffer<TreeInstance> tree_instances : register(t11);
-StructuredBuffer<uint> tree_list : register(t12);              // this draw's trees, from `first`
+StructuredBuffer<ModelVertex> model_vertices : register(t10);  // the model packs' unshared triangles
+// The instances of this draw's models: a tree is two (position, yaw; tint, scale), a rock four (the three
+// rows of its matrix, translation in w; tint).
+StructuredBuffer<float4> instances : register(t11);
+StructuredBuffer<uint> tree_list : register(t12);              // this draw's instances, from `first`
+struct FarVertex { float3 p; float3 c; float3 n; float rocky; };
+StructuredBuffer<FarVertex> far_vertices : register(t13);      // the land beyond the map (createFarTerrain)
 SamplerComparisonState shadow_cmp : register(s0);
 
 static const float PI = 3.14159265358979;
@@ -357,7 +360,22 @@ Targets ground_ps(GroundOut i) {
     Targets o;
     o.colour = float4(fogged(lit_standard(colour, n, roughness, wp, shadow), wp), 1);
     o.what = 1;
-    o.normal = outline_normal(i.normal, 0.5);
+    // kind 3: the far terrain, in neither of the outline pass's layers (render.ts).
+    o.normal = kind == 3 ? 0 : outline_normal(i.normal, 0.5);
+    return o;
+}
+
+// The land beyond the map (scenery.ts createFarTerrain): one indexed mesh, drawn with the ground's material,
+// its rockiness as given and no loose or bare earth (its `rocky` attribute has one component).
+[RootSignature(RS)]
+GroundOut far_vs(uint id : SV_VertexID) {
+    FarVertex v = far_vertices[id];
+    GroundOut o;
+    o.world = v.p;
+    o.normal = v.n;
+    o.colour = v.c;
+    o.rocky_loose_bare = float3(v.rocky, 0, 0);
+    o.pos = mul(float4(v.p, 1), view_proj);
     return o;
 }
 
@@ -542,14 +560,15 @@ struct TreeOut {
 TreeOut trees_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     // The mesh's first vertex comes in lod_step (SV_VertexID does not count the draw's start vertex everywhere).
     ModelVertex v = model_vertices[lod_step + id];
-    TreeInstance t = tree_instances[tree_list[first + instance]];
+    uint k = tree_list[first + instance] * 2;
+    float4 a = instances[k], b = instances[k + 1];  // position, yaw; tint, scale
     // Quaternion.setFromAxisAngle(up, yaw): x' = x cos + z sin, z' = -x sin + z cos.
-    float c = cos(t.yaw), sn = sin(t.yaw);
-    float3 p = v.p * t.s;
+    float c = cos(a.w), sn = sin(a.w);
+    float3 p = v.p * b.w;
     TreeOut o;
-    o.world = t.pos + float3(p.x * c + p.z * sn, p.y, -p.x * sn + p.z * c);
+    o.world = a.xyz + float3(p.x * c + p.z * sn, p.y, -p.x * sn + p.z * c);
     o.normal = float3(v.n.x * c + v.n.z * sn, v.n.y, -v.n.x * sn + v.n.z * c);
-    o.colour = v.c * t.tint;
+    o.colour = v.c * b.rgb;
     o.pos = mul(float4(o.world, 1), view_proj);
     return o;
 }
@@ -562,6 +581,34 @@ Targets trees_ps(TreeOut i) {
     Targets o;
     o.colour = float4(fogged(lit_standard(i.colour, n, 0.85, i.world, shadow), i.world), 1);
     o.what = 4;
+    o.normal = outline_normal(n, 1);
+    return o;
+}
+
+// ---------------------------------------------------------------- rocks
+// scenery.ts Boulders and Rocks: the rock pack's shapes, instanced with a full matrix (position, rotation,
+// size); vertex colour times the instance's colour, MeshStandardMaterial (roughness 0.9, flat shading),
+// casting and receiving shadows, outlined.
+[RootSignature(RS)]
+TreeOut rocks_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
+    ModelVertex v = model_vertices[lod_step + id];  // the mesh's first vertex in lod_step, as for the trees
+    uint k = tree_list[first + instance] * 4;
+    float4 r0 = instances[k], r1 = instances[k + 1], r2 = instances[k + 2];
+    float4 p = float4(v.p, 1);
+    TreeOut o;
+    o.world = float3(dot(r0, p), dot(r1, p), dot(r2, p));
+    o.normal = float3(dot(r0.xyz, v.n), dot(r1.xyz, v.n), dot(r2.xyz, v.n));  // uniform scale: normalised later
+    o.colour = v.c * instances[k + 3].rgb;
+    o.pos = mul(float4(o.world, 1), view_proj);
+    return o;
+}
+
+[RootSignature(RS)]
+Targets rocks_ps(TreeOut i) {
+    float3 n = normalize(i.normal);
+    Targets o;
+    o.colour = float4(fogged(lit_standard(i.colour, n, 0.9, i.world, sun_shadow(i.world, n)), i.world), 1);
+    o.what = 5;
     o.normal = outline_normal(n, 1);
     return o;
 }

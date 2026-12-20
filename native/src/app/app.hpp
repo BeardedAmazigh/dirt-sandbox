@@ -111,7 +111,7 @@ private:
     std::vector<std::string> failures_;  // smoke checks that failed
     struct Capture {
         bool done = false;
-        uint32_t grain_pixels = 0, terrain_pixels = 0, background_pixels = 0, water_pixels = 0, sky_pixels = 0, tree_pixels = 0;
+        uint32_t grain_pixels = 0, terrain_pixels = 0, background_pixels = 0, water_pixels = 0, sky_pixels = 0, tree_pixels = 0, rock_pixels = 0;
     } capture_;
 };
 
