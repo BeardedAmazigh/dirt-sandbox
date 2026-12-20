@@ -558,6 +558,14 @@ was never handed to the grain solver. The grains disagreed from the first clod t
 - The overlay shows the blade's angles, the heap, what has been dug, and whether it is cutting.
 - `driving`'s app check now builds seven machines and checks the six idle ones stay put.
 
+### CI results
+
+**Tests:** on commit `65721ff`, **33 of 33 tests pass on Windows** (MSVC), including the new `dozer`, and
+**22 of 22 on Linux** (GCC).
+
+**Bit-exact under both compilers:** `dozer` gives 737,365 values and 0 differences on both. `excavator`
+(551,156) and `driving` (195,840) still give 0 differences, and the app check passes with seven machines.
+
 ### Not in 6.5c-2
 
 - Stones as boulders, and boulders and logs pushing back on the blade (`propReaction`): they come with props.
