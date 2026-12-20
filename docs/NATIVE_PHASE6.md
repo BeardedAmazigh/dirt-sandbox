@@ -405,9 +405,27 @@ stay put and the placements follow the bodies.
 - `--drive`: the DT-25 drives itself. The `app_smoke_drive` CI run checks it travels more than 5 m and the
   others under 1 m. Its last frame is published as `ci_driving_frame.bmp`.
 
+### CI results
+
+![The DT-25 driving itself on the CI runner (software GPU), frame 300 of the --drive smoke run](images/native_phase65b_drive.png)
+
+**Tests:** on commit `934bd80`, **31 of 31 tests pass on Windows** (MSVC), including the new
+`app_smoke_drive`, and **20 of 20 on Linux** (GCC).
+
+**Bit-exact under both compilers:** `driving` gives 195,840 values and 0 differences on both. The
+app set-up drives the DT-25 18.9 m to 24.5 km/h in 5 s, and the other three stay put (0.0 m).
+
+**Smoke run:** after 300 frames of `--drive`, the camera on the truck sees 213,333 machine pixels. The
+ruts its tyres pressed into the meadow show behind it.
+
+The picture shows the main gap: the DT-25 has driven into the BZ-24 dozer and through it. The
+machines that do not drive yet are only drawn: they have no bodies or colliders until their own steps
+(6.5c, 6.5d). Until then, a driven machine passes through them.
+
 ### Not in 6.5b
 
 Left for the next steps, as in the plan:
+- Colliders for the 11 machines that do not drive yet (they come with their chassis in 6.5c and 6.5d).
 - The browser's props (pallets, pipes) and pushing between machines (`machineContact`). The native world
   has no props yet, and nothing pushes a machine with no one driving it.
 - Tyre prints (`traces.ts`), drawn as decals in the browser.
