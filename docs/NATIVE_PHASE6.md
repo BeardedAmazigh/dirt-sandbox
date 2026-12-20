@@ -20,7 +20,8 @@ Status levels as before: **builds**, **correct** (CI), **faster** (only real-har
 | 6.5c-2 | `native/phase6-dozer` | The two dozers: crawler tracks, the blade cutting and pushing heaps, automatic blade control, stones' bookkeeping, the blade pushing machines; bit for bit with the browser |
 | 6.5c-3 | `native/phase6-loaders` | The wheel loader, the motor grader and the backhoe loader: tyres on soil, buckets and blades digging, the ripper, the backhoe's seat, stabilisers and keep-clear guard, the tools pushing machines; bit for bit with the browser |
 | 6.5d | `native/phase6-cranes` | The two truck cranes, the recovery crane, the transporter and the walking excavator: hooks on ropes, rated-load limiters, outriggers, a trailer on a drawbar with ramps and a deck machines stand on, four walking legs; bit for bit with the browser. All 15 machines drive |
-| next | | 6.6 props, boulders and trees as bodies; 6.7 tyre and track prints; 6.8 interface, menus, HUD, audio |
+| 6.6a | `native/phase6-props` | Boulders and the big rocks as bodies: seated, unearthed by the tools, pushed, rolling, settling and surfacing; the tools meeting them; bit for bit with the browser |
+| next | | 6.6b trees as bodies (felling, logs, breaking); 6.6c props; 6.7 tyre and track prints; 6.8 interface, menus, HUD, audio |
 
 ## 6.1a Ground colours, bit for bit
 
@@ -729,3 +730,53 @@ with the `main` solver), which the walker's big bucket reaches; the test sets th
 - Props, boulders and logs to lift (the hooks take hold of the dynamic bodies there are: machines), loads
   pressed into props: they come with props (6.6).
 - The rope falls (drawing) and the sleeper (parked machines put to sleep): later steps.
+
+## 6.6a Boulders and rocks as bodies
+
+| Browser | Native | What it holds |
+|---|---|---|
+| `boulders.ts` (`Boulders`) | `scenery/boulders.hpp` (`Boulders`) | the 190 seated boulders, each a dynamic body with a convex hull of its rock model (density 2600, damping 0.1 / 0.25), put to sleep in their seats; the free slots a stone unearthed by a tool takes (`spawn`: a random rock, turned and spun, in one of the dug-out tints), reusing the oldest dug one past the limit; after each physics step (`surface`) boulders ploughing loose fill and buried ones lifted out of the ground |
+| `rocks.ts` (`Rocks`) | `scenery/boulders.hpp` (`Rocks`) | the 85 big bedded rocks as hull colliders on one fixed body |
+| `stones.ts` | `machines/stones.hpp` | `fromBucket`: stones the grains' native cuts turn up become boulders |
+| the machines' `propReaction` | `machines/machine.hpp` (`prop_push`, `tool_contacts`) and each tool | the excavator's bucket, the dozers' blade, the loader's bucket, the grader's blade and the backhoe's tools feel the boulders they push and push back through their cylinders (the excavator's light ones capped at three times their weight a step); a dozer's blade or an excavator bucket held by a boulder stalls as it does on a machine |
+
+The rock pack's positions in the browser are an interleaved buffer (position and colour, stride 6), and the
+hull is built from the whole array, so the hulls' points include the colour triples. Native builds the same
+point list (`hull_source`): with the six-float points every hull, mass and inertia matches.
+
+The FFI stays at ABI 8 and gains: putting bodies to sleep and reading whether they sleep, setting
+translations only, and a collider's contacts (`dirt_physics_contacts_with`: each solver contact of each
+manifold with the other collider, the normal, the impulse, the point and which side the collider is on, as
+the browser's `contactPairsWith` / `contactPair` give them). `ffi` checks each (115 checks).
+
+### Bit for bit
+
+`make_boulders_reference.ts` runs the browser's `Boulders`, `Stones` and `Rocks` with a BZ-24 dozer and an
+excavator on the real map, `Math.random` seeded: the dozer drives into a seated boulder and pushes it, the
+excavator digs beside one and swings its bucket into it, the dozer's ripper turns up a stone that becomes a
+boulder. Each step: the inputs, both machines' state, the boulders awake and a hash of all their poses;
+every 30 steps every boulder's pose and velocity; at the end the terrain.
+
+| Test | Values | Steps | Differences |
+|---|---|---|---|
+| `boulders` (placement) | 1,901 | | 0 |
+| `boulders` (bodies) | 372,967 | 3,000 | 0 |
+
+### In the app
+
+- The boulders and rocks are built from the renderer's rock pack before the machines, surfaced after every
+  physics step, and the stones the tools and the grains' cuts turn up become boulders.
+- Each frame the boulders are drawn where their bodies are: their instances are rewritten into a per-frame
+  upload region while any moved, then the bedded rocks follow unchanged.
+- The `--drive` smoke run expects 15 machines and at least 190 boulders.
+
+### CI results
+
+On commit `a0c0a2d`: **41 of 41 tests pass on Windows** (MSVC), **30 of 30 on Linux** (GCC); `boulders`
+gives 0 differences on both.
+
+### Not in 6.6a
+
+- The reference unearths one stone; reusing the oldest dug boulder past the limit is ported but not run by it.
+- The loader's, grader's and backhoe's pushes on boulders use the same `prop_push` as the dozer and
+  excavator but have no boulder reference of their own.

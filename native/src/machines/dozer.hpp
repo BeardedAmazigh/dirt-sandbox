@@ -388,11 +388,11 @@ inline bool Dozer::prop_reaction(double dt) {
     Vec3 imp, at;
     int n = 0;
     for (const auto& c : tool_contacts(phys_, blade_collider)) {
-        const double sgn = c.flipped ? -1 : 1, j = c.impulse;
-        if (j <= 0) continue;
-        imp.x -= double(c.normal[0]) * j * sgn;
-        imp.y -= double(c.normal[1]) * j * sgn;
-        imp.z -= double(c.normal[2]) * j * sgn;
+        const double sgn = c.flipped ? -1 : 1, ji = c.impulse;
+        if (ji <= 0) continue;
+        imp.x -= double(c.normal[0]) * ji * sgn;
+        imp.y -= double(c.normal[1]) * ji * sgn;
+        imp.z -= double(c.normal[2]) * ji * sgn;
         at.x += c.point[0];
         at.y += c.point[1];
         at.z += c.point[2];
