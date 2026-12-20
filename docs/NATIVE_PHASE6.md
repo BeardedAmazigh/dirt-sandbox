@@ -17,7 +17,8 @@ Status levels as before: **builds**, **correct** (CI), **faster** (only real-har
 | 6.5a | `native/phase6-machines` | The 15 machines' models (rigs bit for bit) drawn at their spawn spots, at rest |
 | 6.5b | `native/phase6-driving` | The two cars and the two dump trucks drive: chassis physics bit for bit with the browser, keyboard, follow camera |
 | 6.5c-1 | `native/phase6-dig` | The excavator: crawler tracks, the arm, digging into grains, loading a dump truck, the arm pushing machines; bit for bit with the browser |
-| next | | 6.5c-2 dozers, 6.5c-3 loader, grader, backhoe; 6.5d cranes, transporter, walker; then interface, audio |
+| 6.5c-2 | `native/phase6-dozer` | The two dozers: crawler tracks, the blade cutting and pushing heaps, automatic blade control, stones' bookkeeping, the blade pushing machines; bit for bit with the browser |
+| next | | 6.5c-3 loader, grader, backhoe; 6.5d cranes, transporter, walker; then interface, audio |
 
 ## 6.1a Ground colours, bit for bit
 
@@ -509,3 +510,56 @@ its tracks have pressed two ruts into the meadow behind it.
 - Track prints (drawing).
 - The walking excavator (6.5d).
 - Bodies for the machines that do not drive yet.
+
+## 6.5c-2 The dozers
+
+The BZ-24 bulldozer and the CZ-7 crawler dozer are one class in the browser (`Dozer`), built on the tracked
+base that the recovery crane will also use (`Crawler`). 6.5c-2 ports both, with the stones' bookkeeping:
+
+| Browser | Native | What it holds |
+|---|---|---|
+| `crawler.ts` | `machines/crawler.hpp` (`Crawler`) | the body and track-frame capsules; the track contacts along the bottom run (the ground felt over a shoe's footprint, from the height grid) and round the idlers and sprockets; shear-grip belts on a power-limited hydraulic drive; ruts, spinning tracks scuffing loose fill, the belly ploughing, fill cleared from the tracks' way; no hopping (`steady`) |
+| `dozer.ts` | `machines/dozer.hpp` (`Dozer`) | the blade's lift, pitch and tilt; automatic blade control (with the lift key off it holds its depth below the ground ahead, and eases up when the tracks slip under a cut); the blade working the ground (`Terrain::blade_cut`, already ported); the machine feeling the cut, the heap's drag and rock under the edge; clods breaking off the heap as grains; the blade meeting other machines (`ToolPush`); a kinematic blade body |
+| `dozerModel.ts` | `machines/dozer_rig.hpp` | the specs gain their physics: track layout, blade size, solids and masses, drive, lift range, push force |
+| `stones.ts` | `machines/stones.hpp` (`Stones`) | how many stones the cut soil holds (more over the rock), their sizes and random draws; the stones themselves come out through a hook for boulders, which the native world does not have yet |
+
+The FFI goes to ABI 6 with one call, `dirt_physics_set_velocities` (`setLinvel` and `setAngvel` in batches),
+which the crawlers' steadying uses.
+
+### Bit for bit
+
+`native/tests/reference/make_dozer_reference.ts` runs the browser's own modules in node:
+- the real map, both dozers at their spawn spots, and a DT-25 parked across the CZ-7's way;
+- the game's per-frame `updateVisual` after every step, because the blade control reads the pose it leaves;
+- two scripted operators. Each phase lasts until a condition or a step count. The phases:
+  - **BZ-24:** lowers its blade into the ground, cuts and pushes a heap (steering a little), lifts, backs up turning, tilts and pitches the blade, cuts again, then back-drags.
+  - **CZ-7:** cuts a strip, lifts, steers to the truck and pushes it sideways, then backs off.
+
+The two dozers dig 23.4 m³ and 2.0 m³. The BZ-24's heap reaches 5.4 m³ and spills clods as grains. The CZ-7
+pushes the truck for 436 steps, about 7 m. One `Stones` serves both, as in `main.ts`. Its boulders are left
+out in the reference as in the native world, so the count, sizes and random draws run the same on both sides.
+
+`dozer` replays it natively. It compares:
+- 564 values of the rigs (track contacts, the blade's grains shape and hull, the edge);
+- each step, both dozers' pose, velocities, joints, belts, slips, heap, cut, blade control, spill debt, every track contact and the push totals, and the truck's full state;
+- the grains each step, and at the end the stones and the ground.
+
+**737,365 values over 2,400 steps (40 s), 0 differences.** The one bug the comparison found: the blade's pose
+was never handed to the grain solver. The grains disagreed from the first clod that spilled, at step 361.
+
+### In the app
+
+- The dozers come after the excavator, in the browser's order, and share the world's `Stones`.
+- Controls (by key position, so the same keys on AZERTY):
+  - I/K lift the blade; let go and the automatic control holds its depth;
+  - U/O pitch the blade;
+  - E/Q tilt it;
+  - W/S and A/D drive.
+- The overlay shows the blade's angles, the heap, what has been dug, and whether it is cutting.
+- `driving`'s app check now builds seven machines and checks the six idle ones stay put.
+
+### Not in 6.5c-2
+
+- Stones as boulders, and boulders and logs pushing back on the blade (`propReaction`): they come with props.
+- The ripper: the browser's dozers have none.
+- Track prints (drawing).

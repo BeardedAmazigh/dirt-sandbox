@@ -1,13 +1,14 @@
-// The machines that drive in the app: the excavator (6.5c, excavator.hpp), and the Fleet's two dump trucks
-// and two cars, each on its chassis (6.5b, truck.hpp, car.hpp), at the Fleet's spawn spots and in the
-// browser's order (main.ts), stepped where the browser steps its machines (the active machine takes the
+// The machines that drive in the app: the excavator (6.5c-1, excavator.hpp), the two dozers (6.5c-2,
+// dozer.hpp), and the Fleet's two dump trucks and two cars, each on its chassis (6.5b, truck.hpp, car.hpp), at
+// the Fleet's spawn spots and in the browser's order (main.ts), stepped where the browser steps its machines (the active machine takes the
 // player's controls, the others an idle input; the excavator is the active one at the start, as in the
 // browser), and their Fleet placements moved to their bodies each frame. They share one register of
-// machines being pushed by a tool (machineContact.ts). The other machines stay where the Fleet put them
+// machines being pushed by a tool (machineContact.ts), and one Stones (stones.ts). The other machines stay where the Fleet put them
 // until their own phases (6.5c, 6.5d).
 #pragma once
 
 #include "machines/car.hpp"
+#include "machines/dozer.hpp"
 #include "machines/excavator.hpp"
 #include "machines/fleet.hpp"
 #include "machines/truck.hpp"
@@ -27,13 +28,14 @@ public:
         std::string name;              // as the Fleet places it
         std::unique_ptr<Machine> machine;
         Chassis* chassis = nullptr;      // a wheeled machine, or
-        Excavator* excavator = nullptr;  // the excavator
+        Excavator* excavator = nullptr;  // the excavator, or
+        Dozer* dozer = nullptr;          // a dozer
         size_t placed = 0;             // index into Fleet::placed
         Vec3 start{};                  // where it began (for the smoke run's check)
     };
 
     /// The chassis for each of the Fleet's driven rigs that loaded. The world must outlive this.
-    Driven(sim::World& world, Fleet& fleet) : fleet_(fleet) {
+    Driven(sim::World& world, Fleet& fleet) : fleet_(fleet), stones_(world.terrain()) {
         constexpr double PI = std::numbers::pi;
         auto index_of = [&](const std::string& name) -> std::optional<size_t> {
             for (size_t i = 0; i < fleet.placed.size(); ++i)
@@ -43,9 +45,10 @@ public:
         auto add = [&](const std::string& name, std::unique_ptr<Machine> m) {
             const auto i = index_of(name);
             if (!i) return;
-            Entry e{name, std::move(m), nullptr, nullptr, *i, {}};
+            Entry e{name, std::move(m), nullptr, nullptr, nullptr, *i, {}};
             e.chassis = dynamic_cast<Chassis*>(e.machine.get());
             e.excavator = dynamic_cast<Excavator*>(e.machine.get());
+            e.dozer = dynamic_cast<Dozer*>(e.machine.get());
             if (e.chassis) e.chassis->water_at = [&world](double x, double z) { return double(world.depth_at(x, z)); };
             e.machine->pushed = &pushed_;
             const auto t = e.machine->translation();
@@ -54,6 +57,8 @@ public:
         };
         // The browser's spawn spots (main.ts), as the Fleet uses.
         if (fleet.excavator) add("excavator", std::make_unique<Excavator>(world, *fleet.excavator, 4, 6, PI * 0.85));
+        if (fleet.dozer) add("dozer BZ-24", std::make_unique<Dozer>(world, stones_, *fleet.dozer, 30, -1.5, PI * 0.25));
+        if (fleet.crawler) add("dozer CZ-7", std::make_unique<Dozer>(world, stones_, *fleet.crawler, 33, -6, PI * 0.25));
         if (fleet.truck) add("truck", std::make_unique<DumpTruck>(world, world.grains(), *fleet.truck, 12, -4, PI * 0.62));
         if (fleet.hauler) add("hauler", std::make_unique<DumpTruck>(world, world.grains(), *fleet.hauler, 19, -11, PI * 0.62));
         if (fleet.car) add("car", std::make_unique<Car>(world, *fleet.car, site_car(), -3, -1, -PI * 0.3));
@@ -93,6 +98,7 @@ public:
 private:
     Fleet& fleet_;
     PushedRegistry pushed_;
+    Stones stones_;
     std::vector<Entry> list_;
     size_t active_ = 0;
 };

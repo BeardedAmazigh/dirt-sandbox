@@ -648,11 +648,17 @@ void App::world_overlay() {
             ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  swing %.0f  boom %.0f  stick %.0f  bucket %.0f  load %.2f of %.2f m3%s",
                         a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.swing.angle * DEG, x.boom_j.angle * DEG,
                         x.stick_j.angle * DEG, x.bucket_j.angle * DEG, x.load(), x.bucket_capacity(), x.cutting ? "  cutting" : "");
+        } else if (a.dozer) {
+            const auto& x = *a.dozer;
+            constexpr double DEG = 180 / std::numbers::pi;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  blade lift %.0f  pitch %.0f  tilt %.0f  heap %.1f of %.1f m3  dug %.1f m3%s",
+                        a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.j[0] * DEG, x.j[1] * DEG, x.j[2] * DEG, x.load,
+                        x.bucket_capacity(), x.moved, x.cutting ? "  cutting" : "");
         }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; the excavator, dump trucks and cars drive");
-    ImGui::TextDisabled("W/S throttle  A/D steer  E/Q swing  I/K boom/tip  J/L stick  U/O bucket  V/Tab next machine  Mouse drag orbit  wheel zoom  C contours  F1 overlay  F2 vsync  Esc quit");
+    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; the excavator, dozers, dump trucks and cars drive");
+    ImGui::TextDisabled("W/S throttle  A/D steer  E/Q swing/tilt  I/K boom/blade/tip  J/L stick  U/O bucket/pitch  V/Tab next machine  Mouse drag orbit  wheel zoom  C contours  F1 overlay  F2 vsync  Esc quit");
     ImGui::End();
 }
 
@@ -664,7 +670,7 @@ void App::smoke_checks() {
     expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
     // --drive: the first machine drove off under its own power, and the camera went with it.
     if (opt_.drive) {
-        expect(driven_ && driven_->size() == 5, std::format("{} driving machines", driven_ ? driven_->size() : 0));
+        expect(driven_ && driven_->size() == 7, std::format("{} driving machines", driven_ ? driven_->size() : 0));
         if (driven_) {
             const double d = machines::Driven::travelled(driven_->active());
             expect(d > (driven_->active().excavator ? 3 : 5), std::format("the {} drove {:.1f} m", driven_->active().name, d));  // tracks: 1.5 m/s at most
