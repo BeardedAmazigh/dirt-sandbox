@@ -57,3 +57,9 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_ground_colour_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
+# The trees the browser's Forest constructor places on the real map, and the two model packs as its
+# loadModelPack leaves them, in node.
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_forest_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"
