@@ -73,6 +73,8 @@ public:
     Result<> set_collider_mass(DirtCollider c, float mass);
     /// Velocities of many bodies: 6 floats per body (linear, angular).
     Result<> read_velocities(std::span<const DirtBody> bodies, std::span<float> out);
+    /// Mass, local centre of mass, principal inertia and its frame (x, y, z, w): 11 floats.
+    Result<std::array<float, 11>> read_mass_props(DirtBody body);
     /// Impulses applied in order: 6 floats each (impulse, world point).
     Result<> apply_impulses(std::span<const DirtBody> bodies, std::span<const float> data, bool wake);
     Result<PhysicsCounts> counts();

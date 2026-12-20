@@ -14,3 +14,10 @@ debug = false
 [profile.native]
 inherits = "release"
 panic = "unwind"
+
+# glamx 0.3.1 with its 3×3 symmetric eigen solver (Rapier's principal inertia) calling acos and cos
+# through the libm crate: WebAssembly's f32::acos and f32::cos are that same port of musl, while a
+# native build would call the platform's (glibc, MSVC), which can differ in the last bit. See
+# vendor/glamx/DIRT.md.
+[patch.crates-io]
+glamx = { path = "vendor/glamx" }

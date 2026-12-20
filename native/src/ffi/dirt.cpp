@@ -105,6 +105,11 @@ Result<> Physics::read_velocities(std::span<const DirtBody> bodies, std::span<fl
     if (out.size() < bodies.size() * 6) return std::unexpected(Error{DIRT_ERR_INVALID, "out holds fewer than 6 floats per body"});
     return ok(dirt_physics_read_velocities(raw(), bodies.data(), bodies.size(), out.data()));
 }
+Result<std::array<float, 11>> Physics::read_mass_props(DirtBody body) {
+    std::array<float, 11> out{};
+    if (auto r = ok(dirt_physics_read_mass_props(raw(), body, out.data())); !r) return std::unexpected(r.error());
+    return out;
+}
 Result<> Physics::apply_impulses(std::span<const DirtBody> bodies, std::span<const float> data, bool wake) {
     if (data.size() != bodies.size() * 6) return std::unexpected(Error{DIRT_ERR_INVALID, "6 floats per impulse"});
     return ok(dirt_physics_apply_impulses(raw(), bodies.data(), data.data(), bodies.size(), wake ? 1 : 0));

@@ -127,6 +127,9 @@ DirtStatus dirt_physics_set_collider_local(DirtPhysics *w, DirtCollider collider
 DirtStatus dirt_physics_set_collider_mass(DirtPhysics *w, DirtCollider collider, float mass);
 /* Velocities of n bodies, 6 floats each into out: linear x, y, z, angular x, y, z. (ABI 4) */
 DirtStatus dirt_physics_read_velocities(DirtPhysics *w, const DirtBody *bodies, size_t n, float *out);
+/* A body's mass properties, 11 floats: mass, local centre of mass (3), principal inertia (3) and its
+   local frame (x, y, z, w). (ABI 4) */
+DirtStatus dirt_physics_read_mass_props(DirtPhysics *w, DirtBody body, float *out);
 /* n impulses in order, as body.applyImpulseAtPoint(impulse, point, wake): bodies[k] takes the impulse
    data[6k..6k+3] at the world point data[6k+3..6k+6]. (ABI 4) */
 DirtStatus dirt_physics_apply_impulses(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n, uint8_t wake);

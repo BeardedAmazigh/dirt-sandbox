@@ -160,6 +160,11 @@ void test_vehicle_calls() {
     MUST(w.read_velocities(std::span(&b, 1), v2));
     CHECK(std::abs((v2[1] - v[1] + 9.81f / 60) - 0.5f) < 0.02f, "after doubling the mass: {} -> {}", v[1], v2[1]);
     CHECK(!w.set_collider_mass(tc, NAN));
+    // Mass properties: the hull's 2.3 t plus the tyre's 2.3 t, the centre of mass between them.
+    const auto mp = MUST(w.read_mass_props(b));
+    CHECK(std::abs(mp[0] - 4600) < 0.01f && mp[2] > 0 && mp[2] < 0.5f, "mass {} com y {}", mp[0], mp[2]);
+    CHECK(mp[4] > 0 && mp[5] > 0 && mp[6] > 0);
+    CHECK(!w.read_mass_props(0xdeadbeefull));
 }
 
 void test_panic() {

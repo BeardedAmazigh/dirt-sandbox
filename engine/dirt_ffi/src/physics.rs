@@ -253,6 +253,21 @@ pub unsafe extern "C" fn dirt_physics_read_velocities(w: *mut DirtPhysics, bodie
     })
 }
 
+/// Reads a body's mass properties into 11 floats: mass, local centre of mass (3), principal inertia
+/// (3) and its local frame (quaternion x, y, z, w), as body.mass(), localCom(), principalInertia()
+/// and principalInertiaLocalFrame(). (ABI 4)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_read_mass_props(w: *mut DirtPhysics, body: u64, out: *mut f32) -> DirtStatus {
+    with_world!(w, |s| {
+        let o = slice_mut(out, 11, "out")?;
+        let b = s.bodies.get(body_handle(body)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {body:#x}")))?;
+        let mp = b.mass_properties().local_mprops;
+        let (c, i, f) = (mp.local_com, mp.principal_inertia(), mp.principal_inertia_local_frame);
+        o.copy_from_slice(&[b.mass(), c.x, c.y, c.z, i.x, i.y, i.z, f.x, f.y, f.z, f.w]);
+        Ok(())
+    })
+}
+
 /// Applies `n` impulses in order, as `body.applyImpulseAtPoint(impulse, point, wake)` each:
 /// `bodies[k]` takes the impulse `data[6k..6k+3]` at the world point `data[6k+3..6k+6]`. (ABI 4)
 #[no_mangle]
