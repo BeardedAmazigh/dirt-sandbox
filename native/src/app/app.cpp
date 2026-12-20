@@ -228,11 +228,18 @@ std::expected<void, std::string> App::init_world() {
             return std::unexpected(std::string("boulders: ") + e.what());
         }
     }
+    // As main.ts: the props (the yard, the farm, the fences, the power line, the bridge) before the machines.
+    try {
+        props_ = std::make_unique<scenery::Props>(sim_->physics(), sim_->terrain());
+    } catch (const std::exception& e) {
+        return std::unexpected(std::string("props: ") + e.what());
+    }
     // After each physics step, as main.ts: the boulders surface, then the forest (trees smashed, struck, dug
-    // out; logs bent and broken).
+    // out; logs bent and broken), then the props (what the machines broke).
     sim_->after_physics = [this](sim::World& world) {
         if (boulders_) boulders_->surface(world.terrain(), sim::World::STEP);
         if (forest_) forest_->step(sim::World::STEP, tree_hitters_);
+        if (props_) props_->step(sim::World::STEP, tree_hitters_);
     };
     // The driving machines on the fleet's rigs, stepped where the browser steps its machines.
     if (auto* fleet = renderer_->fleet()) {
@@ -252,8 +259,8 @@ std::expected<void, std::string> App::init_world() {
             driven_->stones().from_bucket(x, y, z, vol, spread);
         };
     }
-    // What fells trees (main.ts treeHitters): every machine's tools, then the machines that have none.
-    if (forest_ && driven_) {
+    // What fells trees and breaks props (main.ts treeHitters): every machine's tools, then the machines that have none.
+    if (driven_) {
         sim::World& W = *sim_;
         for (const auto& e : driven_->entries())
             for (sim::Bucket* bk : e.machine->tools())
@@ -482,6 +489,14 @@ gpu::Result<> App::frame(double dt) {
                 if (fr->steps > 0 || !forest_->chips.parts.empty()) renderer_->set_forest(*forest_);
             } catch (const std::exception& e) {
                 return std::unexpected(gpu::Error{E_FAIL, std::string("forest: ") + e.what()});
+            }
+        }
+        if (props_ && fr->surface) {
+            try {
+                const auto& sr = *fr->surface;
+                props_->on_surface_changed(sim_->terrain(), sr[0], sr[1], sr[2], sr[3]);
+            } catch (const std::exception& e) {
+                return std::unexpected(gpu::Error{E_FAIL, std::string("props: ") + e.what()});
             }
         }
         if (boulders_ && fr->steps > 0) {

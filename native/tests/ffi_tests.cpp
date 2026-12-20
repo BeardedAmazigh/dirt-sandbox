@@ -697,6 +697,34 @@ void test_prop_calls() {
     CHECK(!w.read_sleeping(std::span(&gone, 1), std::span(&asleep, 1)));
 }
 
+void test_sensor_calls() {
+    // ABI 8: what the props need (props.ts): a breakable's sensor, the bodies inside it, a pair asked by name.
+    auto w = MUST(dirt::Physics::create({0, -9.81f, 0}, 1 / 60.f));
+    DirtBodyDesc fixed{DIRT_BODY_FIXED, {0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 1};
+    const auto stand = MUST(w.add_body(fixed));
+    DirtColliderDesc box{DIRT_SHAPE_CUBOID, {1, 1, 1}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_FROM_DENSITY, 0, 0, 0, nullptr, 0, 0};
+    const auto sensor = MUST(w.add_collider(stand, box));
+    MUST(w.set_sensor(sensor, true));
+    DirtBodyDesc dyn{DIRT_BODY_DYNAMIC, {0, 3, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 1};
+    const auto faller = MUST(w.add_body(dyn));
+    DirtColliderDesc ball{DIRT_SHAPE_BALL, {0.3f, 0, 0}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_FROM_DENSITY, 0, 0, 0, nullptr, 0, 0};
+    const auto fc = MUST(w.add_collider(faller, ball));
+    bool inside = false, named = false;
+    for (int i = 0; i < 90; ++i) {
+        MUST(w.step());
+        std::vector<DirtCollider> in;
+        MUST(w.intersections_with(sensor, in));
+        if (std::find(in.begin(), in.end(), fc) != in.end()) inside = true;
+        if (MUST(w.intersection_pair(sensor, fc))) named = true;
+    }
+    float p[7];
+    MUST(w.read_poses(std::span(&faller, 1), p));
+    // A sensor is passed through: the ball falls through the box, and is seen inside it on the way.
+    CHECK(inside && named, "inside {} named {}", inside, named);
+    CHECK(p[1] < -1.5f, "the ball stopped at y {}", p[1]);
+    CHECK(!w.intersections_with(DIRT_NONE - 1, *std::make_unique<std::vector<DirtCollider>>()), "a missing collider was accepted");
+}
+
 void test_tree_calls() {
     // ABI 8: what the forest needs (trees.ts): trunks a machine smashes through when it comes fast and heavy
     // enough, logs a falling tree's crasher passes through, cones, and the pairs a log reads its loads from.
@@ -788,7 +816,7 @@ int main(int argc, char** argv) {
     data_dir = argc > 1 ? argv[1] : "tests/data";
     std::printf("dirt_ffi tests: %s\n", std::string(dirt::versions()).c_str());
     const std::pair<const char*, void (*)()> tests[] = {
-        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"vehicle calls", test_vehicle_calls}, {"tool calls", test_tool_calls}, {"joint calls", test_joint_calls}, {"prop calls", test_prop_calls}, {"tree calls", test_tree_calls}, {"views", test_views},
+        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"vehicle calls", test_vehicle_calls}, {"tool calls", test_tool_calls}, {"joint calls", test_joint_calls}, {"prop calls", test_prop_calls}, {"tree calls", test_tree_calls}, {"sensor calls", test_sensor_calls}, {"views", test_views},
         {"rapier matches browser", test_rapier_matches_browser}, {"grain solver matches browser", test_slab_matches_browser},
         {"coordinator", test_coordinator}, {"threads", test_threads},
     };

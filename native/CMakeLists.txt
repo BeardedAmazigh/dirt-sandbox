@@ -233,6 +233,16 @@ else()
   target_compile_options(dirt_trees_tests PRIVATE -ffp-contract=off)
 endif()
 add_test(NAME trees COMMAND dirt_trees_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+# The props as bodies (the yard, the farm, the fences, the power line, the bridge), shoved and broken by machines,
+# against the browser's own (props_ref.f64).
+add_executable(dirt_props_tests tests/props_tests.cpp)
+target_link_libraries(dirt_props_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_props_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_props_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME props COMMAND dirt_props_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
 # The walking excavator walking, digging and keeping its arm off its legs, against the browser's own (walker_ref.f64).
 add_executable(dirt_walker_tests tests/walker_tests.cpp)
 target_link_libraries(dirt_walker_tests PRIVATE dirt_sim dirt_models)

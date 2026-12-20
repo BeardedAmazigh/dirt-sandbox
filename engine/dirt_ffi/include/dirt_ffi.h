@@ -233,6 +233,14 @@ DirtStatus dirt_physics_body_colliders(DirtPhysics *w, DirtBody body, DirtCollid
 DirtStatus dirt_physics_read_body_kinds(DirtPhysics *w, const DirtBody *bodies, size_t n, uint8_t *out);
 /* body.setLinearDamping, body.setAngularDamping. */
 DirtStatus dirt_physics_set_damping(DirtPhysics *w, DirtBody body, float linear, float angular);
+/** Makes a collider a sensor (1) or not (0), as ColliderDesc.setSensor. (ABI 8) */
+DirtStatus dirt_physics_set_sensor(DirtPhysics *w, DirtCollider collider, uint8_t sensor);
+/** The colliders a sensor intersects now (world.intersectionPairsWith), as the browser hands them over: a
+ *  collider removed since the last step comes back as the one now at its index, or not at all. `n_out`
+ *  receives how many; the first `cap` are written. (ABI 8) */
+DirtStatus dirt_physics_intersections_with(DirtPhysics *w, DirtCollider collider, DirtCollider *out, size_t cap, size_t *n_out);
+/** 1 in `out` when the two colliders intersect now, one a sensor (world.intersectionPair). (ABI 8) */
+DirtStatus dirt_physics_intersection_pair(DirtPhysics *w, DirtCollider c1, DirtCollider c2, uint8_t *out);
 /* cast_rays_filtered with crawler.ts rayFilter: a dynamic body's collider counts only if its mass > min_mass. (ABI 8) */
 DirtStatus dirt_physics_cast_rays_heavy(DirtPhysics *w, const float *rays, size_t n, uint8_t solid, uint32_t groups, DirtBody exclude_body,
                                         double min_mass, float *out_toi, DirtCollider *out_collider);

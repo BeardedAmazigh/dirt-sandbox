@@ -1208,3 +1208,43 @@ pub unsafe extern "C" fn dirt_physics_set_damping(w: *mut DirtPhysics, body: u64
         Ok(())
     })
 }
+
+/// Makes a collider a sensor or not (`ColliderDesc.setSensor`): it then only reports intersections. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_set_sensor(w: *mut DirtPhysics, collider: u64, sensor: u8) -> DirtStatus {
+    with_world!(w, |s| {
+        collider_mut(s, collider)?.set_sensor(sensor != 0);
+        Ok(())
+    })
+}
+
+/// The colliders a sensor `collider` intersects now (`world.intersectionPairsWith`), in the browser's order and
+/// as it hands them over (see `js_other`). `n_out` receives how many; the first `cap` are written. (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_intersections_with(w: *mut DirtPhysics, collider: u64, out: *mut u64, cap: usize, n_out: *mut usize) -> DirtStatus {
+    with_world!(w, |s| {
+        if n_out.is_null() { return Err(null("n_out")); }
+        let h = coll_handle(collider);
+        if s.colliders.get(h).is_none() { return Err(Fail(DirtStatus::ErrNotFound, format!("no collider {collider:#x}"))); }
+        let o = if cap == 0 { &mut [][..] } else { slice_mut(out, cap, "out")? };
+        let mut n = 0usize;
+        for (h1, h2, inter) in s.narrow_phase.intersection_pairs_with(h) {
+            if !inter { continue; }
+            let Some(other) = js_other(&s.colliders, h, h1, h2) else { continue };
+            if n < o.len() { o[n] = coll_u64(other); }
+            n += 1;
+        }
+        *n_out = n;
+        Ok(())
+    })
+}
+
+/// Whether two colliders intersect now, one of them a sensor (`world.intersectionPair`). (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_intersection_pair(w: *mut DirtPhysics, c1: u64, c2: u64, out: *mut u8) -> DirtStatus {
+    with_world!(w, |s| {
+        if out.is_null() { return Err(null("out")); }
+        *out = (s.narrow_phase.intersection_pair(coll_handle(c1), coll_handle(c2)) == Some(true)) as u8;
+        Ok(())
+    })
+}

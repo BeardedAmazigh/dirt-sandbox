@@ -251,6 +251,15 @@ Result<> Physics::read_body_kinds(std::span<const DirtBody> bodies, std::span<ui
 }
 
 Result<> Physics::set_damping(DirtBody b, float linear, float angular) { return ok(dirt_physics_set_damping(raw(), b, linear, angular)); }
+Result<> Physics::set_sensor(DirtCollider c, bool sensor) { return ok(dirt_physics_set_sensor(raw(), c, sensor ? 1 : 0)); }
+Result<> Physics::intersections_with(DirtCollider c, std::vector<DirtCollider>& out) {
+    return grow_read(out, [&](DirtCollider* d, size_t cap, size_t* n) { return ok(dirt_physics_intersections_with(raw(), c, d, cap, n)); });
+}
+Result<bool> Physics::intersection_pair(DirtCollider c1, DirtCollider c2) {
+    uint8_t r = 0;
+    if (auto e = ok(dirt_physics_intersection_pair(raw(), c1, c2, &r)); !e) return std::unexpected(e.error());
+    return r != 0;
+}
 
 Result<> Physics::wake_up(std::span<const DirtBody> bodies, bool only_sleeping) {
     return ok(dirt_physics_wake_up(raw(), bodies.data(), bodies.size(), only_sleeping ? 1 : 0));
