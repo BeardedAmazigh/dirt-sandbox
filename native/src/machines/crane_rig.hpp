@@ -27,7 +27,42 @@ struct CraneGeometry {
         double x, y, z_front, z_rear, stroke, beam_y0, beam_y1, beam_w;
     } out;
     double hue0, hue1, paint_v, grey;
+    /// Colliders' boxes (source): house (about its centre) and boom (as drawn at rest).
+    struct { double centre[3], half[3]; } house_box, boom_box;
+    /// What it is, and its weights, running gear and rating for the physics (machine frame, m, kg).
+    struct Spec {
+        std::string name, model;
+        /// The fixed solids: carrier frame, deck, cab... each a convex outline (3 values a point) with its mass.
+        struct Body { std::vector<double> hull; double mass; };
+        std::vector<Body> bodies;
+        double house, boom, hook_mass;
+        struct { double k, c; } tyre_front, tyre_rear;
+        struct { double max_speed, max_reverse, force, power, spool, engine_brake, brake, lock, wheel_mass; bool all_wheel; } drive;
+        double frame_bottom, plough[2];
+        /// Luffing above the rest (rad): most, and below `luff_clear` the house can't slew.
+        double luff_max, luff_clear, hoist_max;
+        /// t, t·m.
+        double rating_max, rating_moment;
+    } crane;
 };
+
+namespace crane_detail {
+/// craneModel.ts `sides(h, pts)`: the outline (y, z) at x = −h and x = +h.
+inline std::vector<double> sides(double h, std::initializer_list<std::array<double, 2>> pts) {
+    std::vector<double> o;
+    for (double x : {-h, h})
+        for (const auto& p : pts) o.insert(o.end(), {x, p[0], p[1]});
+    return o;
+}
+/// craneModel.ts `box(cx, cy, cz, hx, hy, hz)`: the eight corners.
+inline std::vector<double> box(double cx, double cy, double cz, double hx, double hy, double hz) {
+    std::vector<double> o;
+    for (double a : {-1.0, 1.0})
+        for (double b : {-1.0, 1.0})
+            for (double c : {-1.0, 1.0}) o.insert(o.end(), {cx + a * hx, cy + b * hy, cz + c * hz});
+    return o;
+}
+}  // namespace crane_detail
 
 /// The truck crane on the six-wheeled truck chassis (CRANE_TC16).
 inline CraneGeometry crane_tc16() {
@@ -36,7 +71,19 @@ inline CraneGeometry crane_tc16() {
             {{0, 2.5, -3.3745}, {0.013, 4.083, -2.808}, {0.007, 5.17, 9.93}, {0.013, 5.1, -0.2}, {-0.25, 5.07, -6.44}, {0.0065, 3.112, 7.822}},
             3.6, 2.33,
             {1.577, 1.104, -0.471, -5.795, 1.05, 1.55, 1.85, 0.2},
-            22, 70, 0.7, 0.8};
+            22, 70, 0.7, 0.8,
+            {{0, 3.83, -4.5}, {1.6, 1.25, 2.4}},
+            {{0, 4.65, 3.7}, {0.42, 0.32, 6.4}},
+            {"TRUCK CRANE", "TC-16",
+             {{crane_detail::sides(0.55, {{-0.2, 6.6}, {-0.2, -1.6}, {0.15, -2.75}, {0.62, -2.75}, {0.62, 6.6}}), 5200},
+              {crane_detail::box(0, 1.0, 0.45, 1.5, 0.22, 2.9), 1600},
+              {crane_detail::sides(1.4, {{0.0, 4.5}, {0.0, 7.3}, {0.4, 7.9}, {2.5, 7.7}, {2.5, 4.5}}), 3600}},
+             14000, 1800, 320,
+             {750000, 76000}, {1000000, 100000},
+             {11, 2.5, 125000, 125000, 1.2, 2200, 150000, 50000, 450, false},
+             -0.2, {-2.4, 6.4},
+             72 * (3.141592653589793 / 180), 7 * (3.141592653589793 / 180), 26,
+             16, 70}};
 }
 /// The mobile crane on its two-axle carrier (CRANE_MC25).
 inline CraneGeometry crane_mc25() {
@@ -45,7 +92,17 @@ inline CraneGeometry crane_mc25() {
             {{0, 1.72, 0}, {0, 1.873, 1.086}, {0, 3.401, 22.932}, {0, 3.5, 20.0}, {0, 4.04, -2.28}, {0, 17.84, 6.58}},
             17.7, 16.5,
             {1.655, 0.75, 2.12, -1.95, 1.25, 0.9, 1.4, 0.3},
-            22, 70, 0.7, 0.6};
+            22, 70, 0.7, 0.6,
+            {{0.07, 2.83, -1.41}, {1.65, 1.42, 2.6}},
+            {{0, 2.64, 12.0}, {0.6, 0.4, 11.0}},
+            {"MOBILE CRANE", "MC-60",
+             {{crane_detail::sides(1.7, {{-0.25, -1.0}, {-0.25, 6.2}, {0.0, 6.9}, {0.83, 6.9}, {0.83, -1.0}}), 10500}},
+             62000, 3200, 650,
+             {3.2e6, 260000}, {3.4e6, 280000},
+             {5.5, 2, 330000, 210000, 1.3, 9000, 450000, 130000, 700, true},
+             -0.25, {-0.9, 5.8},
+             72 * (3.141592653589793 / 180), 2 * (3.141592653589793 / 180), 24,
+             60, 330}};
 }
 
 struct CranePose {
@@ -65,6 +122,10 @@ struct CraneRig {
     };
     std::vector<Outrigger> outriggers;
     Vec3 slew_axis, boom_pivot, tip, luff_block, house_sheave;
+    struct Box { Vec3 centre, half; };
+    Box house_box, boom_box;
+    /// What the crane is: name, weights, running gear and rating.
+    CraneGeometry::Spec spec;
     double boom_rest = 0, hook_top = 0, hook_throat = 0, stroke = 0, kingpin_x = 0, scale = 1, out_stroke = 0;
 
     void pose(const CranePose& p) {
@@ -229,6 +290,9 @@ inline std::optional<CraneRig> load_crane_rig(const std::string& path, const Cra
     cr.hook_top = (G0.hook_top - G0.pin.hook[1]) * S;
     cr.hook_throat = (G0.hook_throat - G0.pin.hook[1]) * S;
     cr.stroke = G0.out.stroke * S;
+    cr.house_box = {local(G0.house_box.centre, axis), Vec3{G0.house_box.half[0], G0.house_box.half[1], G0.house_box.half[2]}.multiply_scalar(S)};
+    cr.boom_box = {local(G0.boom_box.centre, pivot), Vec3{G0.boom_box.half[0], G0.boom_box.half[1], G0.boom_box.half[2]}.multiply_scalar(S)};
+    cr.spec = G0.crane;
     return cr;
 }
 

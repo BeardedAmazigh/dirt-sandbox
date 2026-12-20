@@ -256,6 +256,16 @@ else()
 endif()
 add_test(NAME backhoe COMMAND dirt_backhoe_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
 
+# The two wheeled cranes setting up, slewing, hoisting and lifting a car in the native loop, against the browser's own (crane_ref.f64).
+add_executable(dirt_crane_tests tests/crane_tests.cpp)
+target_link_libraries(dirt_crane_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_crane_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_crane_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME crane COMMAND dirt_crane_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
 add_executable(dirt_sim_world_tests tests/sim_world_tests.cpp)
 target_link_libraries(dirt_sim_world_tests PRIVATE dirt_sim)
 add_test(NAME sim_world COMMAND dirt_sim_world_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
