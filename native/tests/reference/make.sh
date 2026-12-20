@@ -69,3 +69,9 @@ out="$(mktemp -d)"
 "$root/node_modules/.bin/rolldown" "$here/make_rocks_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
 (cd "$root" && node "$out/make.mjs" "$here/../data")
 rm -rf "$out"
+
+# Math.pow (js_pow.hpp): pow_ref.bin.
+out="$(mktemp -d)"
+"$root/node_modules/.bin/rolldown" "$here/make_pow_reference.ts" --format esm --platform node -o "$out/make.mjs" >/dev/null
+(cd "$root" && node "$out/make.mjs" "$here/../data")
+rm -rf "$out"
