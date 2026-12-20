@@ -61,7 +61,8 @@ machines::Input drive(int kind, int s) {
 }  // namespace
 
 /// The app's set-up (machines::Driven on the Fleet's rigs, as app.cpp makes it): the active machine (the
-/// excavator, as in the browser) driven for 5 s at full throttle with a gentle turn, the nine others idle; their placements follow.
+/// excavator, as in the browser) driven for 5 s at full throttle with a gentle turn, the fourteen others idle; their
+/// placements follow, the hook blocks' and the trailer's too.
 int app_fleet(core::Jobs& jobs, const std::string& models) {
     auto made = sim::World::create(mapgen::build_map(&jobs), {&jobs, 4, {}});
     if (!made) { std::printf("FATAL world: %s\n", made.error().message.c_str()); return 2; }
@@ -79,7 +80,7 @@ int app_fleet(core::Jobs& jobs, const std::string& models) {
     auto expect = [&](bool ok, const std::string& what) {
         if (!ok) { std::printf("  FAIL %s\n", what.c_str()); ++bad; }
     };
-    expect(driven->size() == 10, "ten driven machines");
+    expect(driven->size() == 15, "fifteen driven machines");
     machines::Input go;
     go.throttle = 1;
     go.steer = 0.25;
@@ -97,6 +98,12 @@ int app_fleet(core::Jobs& jobs, const std::string& models) {
         if (&e == &driven->active()) expect(d > (e.excavator ? 3 : 5), e.name + " drove off");  // tracks: 1.5 m/s at most
         else expect(d < 1, e.name + " stayed put");
         expect(root[12] == t[0] && root[14] == t[2], e.name + "'s placement follows its body");
+        const size_t want_parts = e.crane ? 1 : e.recovery ? 2 : e.transporter ? 1 : 0;
+        expect(e.parts.size() == want_parts, e.name + "'s hook blocks or trailer are placed");
+        for (const auto& [k, w] : e.parts) {
+            const auto& pr = fleet->placed[k].root.e;
+            expect(pr[12] == w->e[12] && pr[13] == w->e[13] && pr[14] == w->e[14] && pr[13] != 0, fleet->placed[k].name + " follows its body");
+        }
     }
     expect(fleet->draws().size() == before, "the same placements to draw");
     std::printf("app fleet: %s\n", bad ? "FAILED" : "ok");

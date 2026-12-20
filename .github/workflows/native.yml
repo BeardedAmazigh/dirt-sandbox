@@ -70,23 +70,25 @@ jobs:
           cp native/build/Release/dirt_slump_bench.exe preview/
           cp native/build/Release/dirt_water_bench.exe preview/
           cat > preview/README.txt <<'TXT'
-          Dirt Sandbox native engine - preview (the game's world and 3D view; the excavator, loaders, dozers, grader, dump trucks and cars drive)
+          Dirt Sandbox native engine - preview (the game's world and 3D view; all 15 machines drive)
 
           Double-click dirt_native.exe. Needs Windows 10/11 64-bit and a Direct3D 12 GPU.
           It runs the game's simulation in one loop (terrain, slumping, grains on the GPU, GPU water,
           Rapier) on a scripted scene: a trench dug into the river, its spoil heaped and grains poured,
           shown in 3D as the browser draws it (ground colours, levels of detail, sky, fog, sunlight).
           Trees, boulders and rocks from the browser's model packs (models/: keep it beside dirt_native.exe), the land beyond the map, ink outlines.
-          The 15 machines stand at their spawn spots: --look 10 4 to see the yard. The excavator, the wheel
-          loader, the backhoe loader, the two dozers, the motor grader, the two dump trucks and the two cars
-          drive as in the browser: W/S throttle and brake, A/D steer, V or Tab next machine (the camera
-          follows it). Excavator: E/Q swing, I/K boom, J/L stick, U/O bucket; it digs and can load a dump
-          truck. Wheel loader: I/K arm, U/O bucket. Backhoe loader: C turns the seat round; facing the
-          loader it drives, I/K arm, U/O bucket; facing the backhoe it is braked, E/Q swing, I/K boom, J/L
-          dipper, U/O bucket; T/G stabilisers down/up. Dozers: I/K lift the blade (let go and it holds its
-          depth), U/O pitch, E/Q tilt; they cut and push heaps. Grader: I/K blade lift, U/O bank, J/L
-          circle, E/Q side shift, G/T blade pitch, B/N ripper. Dump trucks: I/K tip the body. The others
-          wait for the next phases.
+          The 15 machines stand at their spawn spots (--look 10 4 to see the yard) and all drive as in the
+          browser: W/S throttle and brake, A/D steer, V or Tab next machine (the camera follows it).
+          Excavator: E/Q swing, I/K boom, J/L stick, U/O bucket; it digs and can load a dump truck.
+          Wheel loader: I/K arm, U/O bucket. Backhoe loader: C turns the seat round; facing the loader it
+          drives, I/K arm, U/O bucket; facing the backhoe it is braked, E/Q swing, I/K boom, J/L dipper,
+          U/O bucket; T/G stabilisers down/up. Dozers: I/K lift the blade (let go and it holds its depth),
+          U/O pitch, E/Q tilt; they cut and push heaps. Grader: I/K blade lift, U/O bank, J/L circle, E/Q
+          side shift, G/T blade pitch, B/N ripper. Dump trucks: I/K tip the body. Truck cranes (TC-16,
+          MC-60) and the RC-30 recovery crane: E/Q slew, I/K boom, J/L hoist, U/O take hold / let go;
+          the truck cranes T/G outriggers (the MC-60 lifts machines, the recovery crane any its limiter
+          allows). Transporter: K/I ramps down/up; machines drive up onto the deck and ride along.
+          Walking excavator: W/S walk, A/D turn on its four legs; its arm as the excavator's.
           Mouse: drag to orbit, wheel to zoom. Keys: X contours, F1 overlay, F2 vsync, Esc quit.
           --drive: the excavator drives itself.
           Options: --cpu-grains (grains on the CPU threads), --diag (the earlier Phase 2 test scene).

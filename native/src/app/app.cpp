@@ -642,7 +642,32 @@ void App::world_overlay() {
             return i + 1;
         }();
         ImGui::Separator();
-        if (a.chassis) {
+        constexpr double RAD = 180 / std::numbers::pi;
+        if (a.crane) {
+            auto& x = *a.crane;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  slew %.0f  boom %.0f  radius %.1f m  rope %.1f m  hook %.1f of %.1f t%s  %s  "
+                        "lifted %.1f t",
+                        a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.slew * RAD, x.luff * RAD, x.radius(), x.hoist, x.load(),
+                        x.bucket_capacity(), x.overload ? "  LIMIT" : "", x.on_outriggers() ? "on outriggers" : "outriggers in (T/G)", x.moved());
+        } else if (a.recovery) {
+            auto& x = *a.recovery;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  slew %.0f  boom %.0f  radius %.1f m  rope %.1f m  hooks %.1f of %.1f t%s  lifted %.1f t",
+                        a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.slew * RAD, x.luff * RAD, x.radius(), x.hoist, x.load(),
+                        x.bucket_capacity(), x.overload ? "  LIMIT" : "", x.moved());
+        } else if (a.transporter) {
+            auto& x = *a.transporter;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  gear %s  ramps %s (K/I)  deck %.1f of %.0f t  hauled %.1f t", a.name.c_str(), n,
+                        driven_->size(), x.speed() * 3.6, x.gear() >= 0 ? "D" : "R", x.ramps_down ? "down" : "up", x.load(), x.bucket_capacity(),
+                        x.moved());
+        } else if (a.excavator && a.excavator->legs) {
+            const auto& x = *a.excavator;
+            int planted = 0;
+            for (const auto& l : x.legs->feet()) planted += l.planted ? 1 : 0;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h on its legs (%d feet down)  swing %.0f  boom %.0f  stick %.0f  bucket %.0f  "
+                        "load %.2f of %.2f m3%s",
+                        a.name.c_str(), n, driven_->size(), x.legs->speed * 3.6, planted, x.swing.angle * RAD, x.boom_j.angle * RAD,
+                        x.stick_j.angle * RAD, x.bucket_j.angle * RAD, x.load(), x.bucket_capacity(), x.cutting ? "  cutting" : "");
+        } else if (a.chassis) {
             const auto& c = *a.chassis;
             ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  gear %s  %s%s", a.name.c_str(), n, driven_->size(), c.speed() * 3.6,
                         c.gear() >= 0 ? "D" : "R", c.brake_pedal() > 0 ? "braking" : "", follow_ ? "" : "  (W/S A/D to drive)");
@@ -685,8 +710,8 @@ void App::world_overlay() {
         }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; the excavator, loaders, dozers, grader, dump trucks and cars drive");
-    ImGui::TextDisabled("W/S throttle  A/D steer  E/Q swing/tilt  I/K boom/blade/tip  J/L stick  U/O bucket/pitch  T/G push/stabilisers  B/N ripper  C seat  V/Tab next machine  Mouse drag orbit  wheel zoom  X contours  F1 overlay  F2 vsync  Esc quit");
+    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; every machine drives: excavators, loaders, dozers, grader, trucks, cars, cranes, transporter, walker");
+    ImGui::TextDisabled("W/S throttle  A/D steer  E/Q swing/slew/tilt  I/K boom/blade/tip/ramps  J/L stick/hoist  U/O bucket/pitch/grab  T/G push/stabilisers/outriggers  B/N ripper  C seat  V/Tab next machine  Mouse drag orbit  wheel zoom  X contours  F1 overlay  F2 vsync  Esc quit");
     ImGui::End();
 }
 
@@ -698,7 +723,7 @@ void App::smoke_checks() {
     expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
     // --drive: the first machine drove off under its own power, and the camera went with it.
     if (opt_.drive) {
-        expect(driven_ && driven_->size() == 10, std::format("{} driving machines", driven_ ? driven_->size() : 0));
+        expect(driven_ && driven_->size() == 15, std::format("{} driving machines", driven_ ? driven_->size() : 0));
         if (driven_) {
             const double d = machines::Driven::travelled(driven_->active());
             expect(d > (driven_->active().excavator ? 3 : 5), std::format("the {} drove {:.1f} m", driven_->active().name, d));  // tracks: 1.5 m/s at most

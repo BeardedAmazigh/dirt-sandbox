@@ -1,20 +1,25 @@
-// The machines that drive in the app: the excavator (6.5c-1, excavator.hpp), the wheel loader, the backhoe
-// loader and the motor grader (6.5c-3, loader.hpp, backhoe.hpp, grader.hpp), the two dozers (6.5c-2,
-// dozer.hpp), and the Fleet's two dump trucks and two cars, each on its chassis (6.5b, truck.hpp, car.hpp), at
-// the Fleet's spawn spots and in the browser's order (main.ts), stepped where the browser steps its machines (the active machine takes the
-// player's controls, the others an idle input; the excavator is the active one at the start, as in the
-// browser), and their Fleet placements moved to their bodies each frame. They share one register of
-// machines being pushed by a tool (machineContact.ts), and one Stones (stones.ts). The other machines stay where the Fleet put them
-// until their own phases (6.5c, 6.5d).
+// The machines that drive in the app, every one of the Fleet's: the excavator (6.5c-1, excavator.hpp), the wheel
+// loader, the backhoe loader and the motor grader (6.5c-3), the two dozers (6.5c-2), the two dump trucks and two
+// cars on their chassis (6.5b), the two truck cranes, the recovery crane, the transporter and the walking
+// excavator (6.5d: crane.hpp, recovery.hpp, transporter.hpp, legs.hpp), at the Fleet's spawn spots and in the
+// browser's order (main.ts), stepped where the browser steps its machines (the active machine takes the player's
+// controls, the others an idle input; the excavator is the active one at the start, as in the browser), and
+// their Fleet placements (hook blocks and the trailer included) moved to their bodies each frame. They share one
+// register of machines being pushed by a tool (machineContact.ts), and one Stones (stones.ts). As in main.ts: the
+// TC-16's hook takes hold of no machine, the recovery crane's hooks not of the truck cranes' hook blocks nor
+// theirs of its hooks, and the transporter carries what stands on its deck.
 #pragma once
 
 #include "machines/backhoe.hpp"
 #include "machines/car.hpp"
+#include "machines/crane.hpp"
 #include "machines/dozer.hpp"
 #include "machines/excavator.hpp"
 #include "machines/fleet.hpp"
 #include "machines/grader.hpp"
 #include "machines/loader.hpp"
+#include "machines/recovery.hpp"
+#include "machines/transporter.hpp"
 #include "machines/truck.hpp"
 #include "sim/world.hpp"
 
@@ -37,12 +42,17 @@ public:
         WheelLoader* loader = nullptr;   // the wheel loader, or
         BackhoeLoader* backhoe = nullptr;  // the backhoe loader, or
         MotorGrader* grader = nullptr;   // the motor grader
+        TruckCrane* crane = nullptr;     // a truck crane, or
+        RecoveryCrane* recovery = nullptr;  // the recovery crane, or
+        Transporter* transporter = nullptr;  // the transporter
         size_t placed = 0;             // index into Fleet::placed
+        /// The machine's other bodies' placements (hook blocks, the trailer): Fleet::placed index, world matrix.
+        std::vector<std::pair<size_t, const Mat4*>> parts;
         Vec3 start{};                  // where it began (for the smoke run's check)
     };
 
     /// The chassis for each of the Fleet's driven rigs that loaded. The world must outlive this.
-    Driven(sim::World& world, Fleet& fleet) : fleet_(fleet), stones_(world.terrain()) {
+    Driven(sim::World& world, Fleet& fleet) : fleet_(fleet), phys_(world.physics()), stones_(world.terrain()) {
         constexpr double PI = std::numbers::pi;
         auto index_of = [&](const std::string& name) -> std::optional<size_t> {
             for (size_t i = 0; i < fleet.placed.size(); ++i)
@@ -60,6 +70,16 @@ public:
             e.loader = dynamic_cast<WheelLoader*>(e.machine.get());
             e.backhoe = dynamic_cast<BackhoeLoader*>(e.machine.get());
             e.grader = dynamic_cast<MotorGrader*>(e.machine.get());
+            e.crane = dynamic_cast<TruckCrane*>(e.machine.get());
+            e.recovery = dynamic_cast<RecoveryCrane*>(e.machine.get());
+            e.transporter = dynamic_cast<Transporter*>(e.machine.get());
+            auto part = [&](const std::string& n, const Mat4* w) {
+                if (const auto k = index_of(n)) e.parts.push_back({*k, w});
+            };
+            if (e.crane) part(name + " hook", &e.crane->hook_world);
+            if (e.recovery)
+                for (size_t h = 0; h < e.recovery->hooks.size() && h < 2; ++h) part(h == 0 ? "recovery hook L" : "recovery hook R", &e.recovery->hooks[h].world);
+            if (e.transporter) part("transporter trailer", &e.transporter->trailer_world);
             if (e.chassis) e.chassis->water_at = [&world](double x, double z) { return double(world.depth_at(x, z)); };
             e.machine->pushed = &pushed_;
             const auto t = e.machine->translation();
@@ -75,14 +95,41 @@ public:
         if (fleet.grader) add("grader", std::make_unique<MotorGrader>(world, *fleet.grader, -16, 2, -PI * 0.5));
         if (fleet.truck) add("truck", std::make_unique<DumpTruck>(world, world.grains(), *fleet.truck, 12, -4, PI * 0.62));
         if (fleet.hauler) add("hauler", std::make_unique<DumpTruck>(world, world.grains(), *fleet.hauler, 19, -11, PI * 0.62));
+        if (fleet.crane) add("crane TC-16", std::make_unique<TruckCrane>(world, *fleet.crane, 24, 8, PI * 0.5));
+        if (fleet.crane2) add("crane MC-60", std::make_unique<TruckCrane>(world, *fleet.crane2, -8, 24, PI * 0.5));
+        if (fleet.recovery) add("recovery", std::make_unique<RecoveryCrane>(world, *fleet.recovery, -28, 20, -PI * 0.5));
+        if (fleet.transporter) add("transporter", std::make_unique<Transporter>(world, *fleet.transporter, -24.6, 57, 0.19));
         if (fleet.car) add("car", std::make_unique<Car>(world, *fleet.car, site_car(), -3, -1, -PI * 0.3));
         if (fleet.wagon) add("wagon", std::make_unique<Car>(world, *fleet.wagon, crew_wagon(), -16, -12, -PI * 0.75));
+        if (fleet.walker) add("walker", std::make_unique<Excavator>(world, *fleet.walker, -4, -14, PI * 0.15, walker_spec()));
+        // Who takes hold of what (main.ts).
+        TruckCrane* tc16 = nullptr;
+        std::vector<TruckCrane*> cranes;
+        RecoveryCrane* rec = nullptr;
+        for (auto& e : list_) {
+            bodies_.push_back(e.machine->body);
+            if (e.crane) { cranes.push_back(e.crane); if (e.name == "crane TC-16") tc16 = e.crane; }
+            if (e.recovery) rec = e.recovery;
+            if (e.transporter) transporter_ = e.transporter;
+        }
+        if (tc16) tc16->no_lift.insert(bodies_.begin(), bodies_.end());
+        if (rec) {
+            for (auto* c : cranes) rec->no_lift.insert(c->hook);
+            for (DirtBody h : rec->hook_bodies())
+                for (auto* c : cranes) c->no_lift.insert(h);
+        }
         sync();
     }
 
     /// One fixed step: the active machine takes `controls`, the rest an idle input (main.ts).
     void step(double dt, const Input& controls) {
         const Input idle{};
+        // What rides on the transporter's deck: woken with it while it is driven (it moves under them).
+        if (transporter_) {
+            transporter_->update_carried(bodies_);
+            if (active().transporter == transporter_ && !transporter_->carried.empty())
+                (void)phys_.wake_up(transporter_->carried, true);
+        }
         for (size_t i = 0; i < list_.size(); ++i) list_[i].machine->step(dt, i == active_ ? controls : idle);
     }
     /// Per frame, after the steps: each machine's model posed from its body and its placement moved there.
@@ -90,6 +137,7 @@ public:
         for (auto& e : list_) {
             e.machine->update_visual();
             fleet_.placed[e.placed].root = e.machine->root;
+            for (const auto& [k, w] : e.parts) fleet_.placed[k].root = *w;
         }
     }
 
@@ -109,9 +157,15 @@ public:
         if (!list_.empty()) active_ = (active_ + 1) % list_.size();
     }
 
+    /// main.ts WALKER_SPEC.
+    static ExcavatorSpec walker_spec() { return {"WALKING EXCAVATOR", "STRIDER", 100000, 12000, 640000, 480000, 65}; }
+
 private:
     Fleet& fleet_;
+    dirt::Physics& phys_;
     PushedRegistry pushed_;
+    std::vector<DirtBody> bodies_;
+    Transporter* transporter_ = nullptr;
     Stones stones_;
     std::vector<Entry> list_;
     size_t active_ = 0;
