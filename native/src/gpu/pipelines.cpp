@@ -13,6 +13,8 @@
 #include "g_scene_water_ps.h"
 #include "g_scene_grains_vs.h"
 #include "g_scene_grains_ps.h"
+#include "g_scene_trees_vs.h"
+#include "g_scene_trees_ps.h"
 #include "g_composite_cs.h"
 #include "g_fill_test_cs.h"
 #include "g_slump_build_list_cs.h"
@@ -55,6 +57,8 @@ Bytecode scene_water_vs() { return {g_scene_water_vs, sizeof g_scene_water_vs}; 
 Bytecode scene_water_ps() { return {g_scene_water_ps, sizeof g_scene_water_ps}; }
 Bytecode scene_grains_vs() { return {g_scene_grains_vs, sizeof g_scene_grains_vs}; }
 Bytecode scene_grains_ps() { return {g_scene_grains_ps, sizeof g_scene_grains_ps}; }
+Bytecode scene_trees_vs() { return {g_scene_trees_vs, sizeof g_scene_trees_vs}; }
+Bytecode scene_trees_ps() { return {g_scene_trees_ps, sizeof g_scene_trees_ps}; }
 Bytecode composite_cs() { return {g_composite_cs, sizeof g_composite_cs}; }
 Bytecode blit_vs() { return {g_blit_vs, sizeof g_blit_vs}; }
 Bytecode blit_ps() { return {g_blit_ps, sizeof g_blit_ps}; }
@@ -160,7 +164,7 @@ Result<Pipeline> graphics_pipeline(ID3D12Device* d, const GraphicsDesc& g, const
     pd.BlendState.IndependentBlendEnable = TRUE;
     for (uint32_t i = 0; i < g.targets; ++i) {
         auto& rt = pd.BlendState.RenderTarget[i];
-        rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        rt.RenderTargetWriteMask = g.write_mask[i];
         rt.LogicOp = D3D12_LOGIC_OP_NOOP;
         if (i == 0 && g.alpha_blend) {
             rt.BlendEnable = TRUE;

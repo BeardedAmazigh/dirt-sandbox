@@ -16,7 +16,10 @@ constexpr uint32_t kListBytes = kChunks * kChunks * 4;
 // Per frame in flight: the main constants, the shadow pass's (the same with the sun's matrix as view_proj),
 // the main chunk list, the shadow chunk list.
 constexpr uint32_t kLightAt = kConstBytes, kListAt = 2 * kConstBytes, kShadowListAt = kListAt + kListBytes;
-constexpr uint32_t kSlotBytes = kShadowListAt + kListBytes;
+// Then the trees drawn this frame and those casting shadows, by mesh.
+constexpr uint32_t kTreeListBytes = 4096 * 4;
+constexpr uint32_t kTreeListAt = kShadowListAt + kListBytes, kTreeShadowListAt = kTreeListAt + kTreeListBytes;
+constexpr uint32_t kSlotBytes = kTreeShadowListAt + kTreeListBytes;
 static_assert(kSlotBytes % 256 == 0);
 
 // scene.hlsl's cbuffer Frame.
@@ -52,12 +55,19 @@ struct DrawConstants {
     uint32_t first, step, cells, kind;
 };
 
-// Root parameters of scene.hlsl: CBV b0, 4 constants b1, SRVs t0..t6, t8, t9, a table for t7.
-enum : uint32_t { kCbv = 0, kDraw = 1, kRock = 2, kSoil, kLoose, kColours, kWater, kList, kGrains, kFlux, kBed, kShadowMap };
+// Root parameters of scene.hlsl: CBV b0, 4 constants b1, SRVs t0..t6, t8..t12, a table for t7.
+enum : uint32_t { kCbv = 0, kDraw = 1, kRock = 2, kSoil, kLoose, kColours, kWater, kList, kGrains, kFlux, kBed, kModel, kTrees, kTreeList, kShadowMap };
+
+// scene.hlsl's TreeInstance.
+struct TreeInstance {
+    float x, y, z, yaw, r, g, b, s;
+};
+static_assert(sizeof(TreeInstance) == 32);
 }  // namespace
 
 gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
-                                                        sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h) {
+                                                        sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h,
+                                                        const std::string& models) {
     ZoneScopedN("Renderer create");
     std::unique_ptr<Renderer> r(new Renderer(world, jobs));
     r->dev_ = &d;
@@ -115,14 +125,73 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         r->frame_map_ = static_cast<uint8_t*>(p);
     }
 
+    // ---- Trees: placed on the map as it stands (before any play), drawn from the vegetation pack.
+    {
+        ZoneScopedN("Trees");
+        std::string err;
+        auto pack = render::load_model_pack(models + "/vegetation.glb", &err);
+        std::vector<float> verts;  // position, colour, normal
+        const char* tier_suffix[3] = {"", "_far", "_lo"};
+        bool complete = !!pack;
+        for (int sp = 0; sp < 3 && complete; ++sp) {
+            const auto dit = pack->dims.find(scenery::kSpeciesName[sp]);
+            if (dit == pack->dims.end()) complete = false;
+            else r->dims_[size_t(sp)] = dit->second;
+            for (int v = 0; v < 3 && complete; ++v)
+                for (int t = 0; t < 3; ++t) {
+                    const auto it = pack->geo.find(std::string(scenery::kSpeciesName[sp]) + std::to_string(v) + tier_suffix[t]);
+                    if (it == pack->geo.end()) {
+                        complete = false;
+                        break;
+                    }
+                    const auto& g = it->second;
+                    r->meshes_[size_t(sp)][size_t(v)][size_t(t)] = {uint32_t(verts.size() / 9), g.vertices()};
+                    for (uint32_t k = 0; k < g.vertices(); ++k)
+                        for (const auto* a : {&g.position, &g.colour, &g.normal})
+                            for (int c = 0; c < 3; ++c) verts.push_back((*a)[k * 3 + c]);
+                }
+        }
+        if (!complete) {
+            r->stats_.models_error = pack ? models + "/vegetation.glb: trees missing from the pack" : err;
+        } else {
+            for (const auto& t : scenery::place_trees(world.terrain()))
+                if (t.in_map) r->trees_cpu_.push_back(t);
+            r->stats_.trees = uint32_t(r->trees_cpu_.size());
+            std::vector<TreeInstance> inst;
+            inst.reserve(r->trees_cpu_.size());
+            for (const auto& t : r->trees_cpu_) {
+                const auto c = hex(scenery::kTintHex[t.tint]);
+                // Forest.matrixOf: at the ground, 0.12 m down.
+                inst.push_back({float(t.x), float(t.base - 0.12), float(t.z), float(t.yaw), float(c.r), float(c.g), float(c.b), float(t.s)});
+            }
+            auto upload = [&](const void* src, uint64_t bytes, const wchar_t* name) -> gpu::Result<gpu::Resource> {
+                auto b = d.buffer(std::max<uint64_t>(bytes, 256), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                  D3D12_RESOURCE_FLAG_NONE, name);
+                if (!b) return std::unexpected(b.error());
+                void* p = nullptr;
+                if (auto c = gpu::check(b->res->Map(0, nullptr, &p), "Map tree buffer"); !c) return std::unexpected(c.error());
+                std::memcpy(p, src, bytes);
+                b->res->Unmap(0, nullptr);
+                return std::move(*b);
+            };
+            auto vb = upload(verts.data(), verts.size() * 4, L"tree model vertices");
+            if (!vb) return std::unexpected(vb.error());
+            r->model_vb_ = std::move(*vb);
+            auto ib = upload(inst.data(), inst.size() * sizeof(TreeInstance), L"tree instances");
+            if (!ib) return std::unexpected(ib.error());
+            r->tree_inst_ = std::move(*ib);
+        }
+    }
+
     // ---- Pipelines: one root signature (read from the sky's vertex shader) for every scene pass.
     {
         gpu::GraphicsDesc g;
         g.vs = gpu::shaders::scene_sky_vs();
         g.ps = gpu::shaders::scene_sky_ps();
-        g.targets = 2;
+        g.targets = 3;
         g.formats[0] = kHdr;
         g.formats[1] = kWhat;
+        g.formats[2] = kNormal;
         g.depth_format = kDepth;
         auto sky = gpu::graphics_pipeline(dv, g, L"sky");
         if (!sky) return std::unexpected(sky.error());
@@ -139,10 +208,16 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         auto grains = gpu::graphics_pipeline(dv, g, L"grains");
         if (!grains) return std::unexpected(grains.error());
         r->grains_ = std::move(*grains);
+        g.vs = gpu::shaders::scene_trees_vs();
+        g.ps = gpu::shaders::scene_trees_ps();
+        auto trees = gpu::graphics_pipeline(dv, g, L"trees");
+        if (!trees) return std::unexpected(trees.error());
+        r->trees_ = std::move(*trees);
         g.vs = gpu::shaders::scene_water_vs();
         g.ps = gpu::shaders::scene_water_ps();
         g.depth_write = false;
         g.alpha_blend = true;
+        g.write_mask[2] = 0;  // the water is not in the outline pass
         auto water = gpu::graphics_pipeline(dv, g, L"water");
         if (!water) return std::unexpected(water.error());
         r->water_ = std::move(*water);
@@ -161,21 +236,28 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         auto ss = gpu::graphics_pipeline(dv, s, L"grains shadow");
         if (!ss) return std::unexpected(ss.error());
         r->grains_shadow_ = std::move(*ss);
+        s.vs = gpu::shaders::scene_trees_vs();
+        auto ts = gpu::graphics_pipeline(dv, s, L"trees shadow");
+        if (!ts) return std::unexpected(ts.error());
+        r->trees_shadow_ = std::move(*ts);
         auto comp = gpu::compute_pipeline(dv, gpu::shaders::composite_cs(), L"composite");
         if (!comp) return std::unexpected(comp.error());
         r->composite_ = std::move(*comp);
     }
 
     // ---- Targets and their descriptors.
-    auto rtv = gpu::DescriptorHeap::create(dv, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2, false);
+    auto rtv = gpu::DescriptorHeap::create(dv, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3, false);
     auto dsv = gpu::DescriptorHeap::create(dv, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2, false);
     if (!rtv) return std::unexpected(rtv.error());
     if (!dsv) return std::unexpected(dsv.error());
     r->rtv_.emplace(std::move(*rtv));
     r->dsv_.emplace(std::move(*dsv));
-    auto a = r->rtv_->alloc(), b2 = r->rtv_->alloc(), c = r->dsv_->alloc(), c2 = r->dsv_->alloc();
-    auto s0 = srv.alloc(), s1 = srv.alloc(), s2 = srv.alloc();
-    if (!a || !b2 || !c || !c2 || !s0 || !s1 || !s2) return std::unexpected(gpu::Error{E_OUTOFMEMORY, "scene descriptors"});
+    auto a = r->rtv_->alloc(), b2 = r->rtv_->alloc(), b3 = r->rtv_->alloc(), c = r->dsv_->alloc(), c2 = r->dsv_->alloc();
+    auto s0 = srv.alloc(), s1 = srv.alloc(), s2 = srv.alloc(), s3 = srv.alloc(), s4 = srv.alloc();
+    if (!a || !b2 || !b3 || !c || !c2 || !s0 || !s1 || !s2 || !s3 || !s4)
+        return std::unexpected(gpu::Error{E_OUTOFMEMORY, "scene descriptors"});
+    r->normals_srv_ = *s3;
+    r->depth_srv_ = *s4;
     r->hdr_srv_ = *s0;
     r->what_srv_ = *s1;
     r->shadow_srv_ = *s2;
@@ -208,6 +290,8 @@ Renderer::~Renderer() {
     if (srv_ && hdr_srv_.index != UINT32_MAX) srv_->free(hdr_srv_.index);
     if (srv_ && what_srv_.index != UINT32_MAX) srv_->free(what_srv_.index);
     if (srv_ && shadow_srv_.index != UINT32_MAX) srv_->free(shadow_srv_.index);
+    if (srv_ && normals_srv_.index != UINT32_MAX) srv_->free(normals_srv_.index);
+    if (srv_ && depth_srv_.index != UINT32_MAX) srv_->free(depth_srv_.index);
 }
 
 gpu::Result<> Renderer::create_targets(uint32_t w, uint32_t h) {
@@ -217,8 +301,13 @@ gpu::Result<> Renderer::create_targets(uint32_t w, uint32_t h) {
     h_ = std::max(h, 1u);
     auto hdr = d.texture2d(w_, h_, kHdr, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, L"scene colour (linear)");
     auto what = d.texture2d(w_, h_, kWhat, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, L"scene contents");
-    auto depth = d.texture2d(w_, h_, kDepth, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE,
+    // Depth is read by the composite (the outlines): typeless, a depth view and a float view.
+    auto depth = d.texture2d(w_, h_, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
                              D3D12_RESOURCE_STATE_DEPTH_WRITE, L"scene depth");
+    auto normals = d.texture2d(w_, h_, kNormal, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                               L"scene normals and outline flags");
+    if (!normals) return std::unexpected(normals.error());
+    normals_ = std::move(*normals);
     if (!hdr) return std::unexpected(hdr.error());
     if (!what) return std::unexpected(what.error());
     if (!depth) return std::unexpected(depth.error());
@@ -227,6 +316,7 @@ gpu::Result<> Renderer::create_targets(uint32_t w, uint32_t h) {
     depth_ = std::move(*depth);
     dv->CreateRenderTargetView(hdr_.get(), nullptr, rtv_->at(0).cpu);
     dv->CreateRenderTargetView(what_.get(), nullptr, rtv_->at(1).cpu);
+    dv->CreateRenderTargetView(normals_.get(), nullptr, rtv_->at(2).cpu);
     D3D12_DEPTH_STENCIL_VIEW_DESC dsd{};
     dsd.Format = kDepth;
     dsd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
@@ -241,6 +331,8 @@ gpu::Result<> Renderer::create_targets(uint32_t w, uint32_t h) {
     };
     srv_of(hdr_, kHdr, hdr_srv_);
     srv_of(what_, kWhat, what_srv_);
+    srv_of(normals_, kNormal, normals_srv_);
+    srv_of(depth_, DXGI_FORMAT_R32_FLOAT, depth_srv_);
     return {};
 }
 
@@ -400,7 +492,73 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             stats_.triangles += uint64_t(by_lod[lod].size()) * (index_count_[lod] / 3);
         }
     }
+    // ---- Trees: tiers round the camera's target (Forest.relod), crowns between the camera and the target left
+    // out (Forest.unblock), those outside the picture skipped; the nearest tier also into the shadow map.
+    struct TreeDraw {
+        Mesh mesh;
+        uint32_t first, count, receive;
+    };
+    std::vector<TreeDraw> tree_draws, shadow_draws;
+    stats_.trees_drawn = {};
+    stats_.trees_shadow = stats_.trees_hidden = stats_.tree_draws = 0;
+    if (!trees_cpu_.empty()) {
+        const render::Frustum fr(m), lfr(lm);
+        const auto view = v.lod_centre, cam = c.eye;
+        const double dx = view.x - cam.x, dy = view.y - cam.y, dz = view.z - cam.z, len2 = dx * dx + dy * dy + dz * dz;
+        std::array<std::vector<uint32_t>, 36> main_g;  // [species][variant][tier]
+        std::array<std::vector<uint32_t>, 9> shadow_g;
+        for (uint32_t i = 0; i < trees_cpu_.size(); ++i) {
+            const auto& t = trees_cpu_[i];
+            const auto& d = dims_[t.species];
+            const int tier = scenery::tree_tier(t, view.x, view.z);
+            if (tier < 2 && len2 > 0) {
+                const double px = t.x - cam.x, py = t.base + d.crownY * t.s - cam.y, pz = t.z - cam.z;
+                const double u = (px * dx + py * dy + pz * dz) / len2;
+                if (u >= -0.05 && u <= 0.9) {
+                    const double qx = px - dx * u, qy = py - dy * u, qz = pz - dz * u, rr = d.crownR * t.s + 1.0;
+                    if (qx * qx + qz * qz < rr * rr && std::fabs(qy) < d.crownH * t.s * 0.5 + 1.5) {
+                        ++stats_.trees_hidden;
+                        continue;
+                    }
+                }
+            }
+            const double rad = std::max(d.crownR, d.trunkR) * t.s * 1.3;
+            const render::Vec3 lo{t.x - rad, t.base - 0.5, t.z - rad}, hi{t.x + rad, t.base + d.top * t.s + 0.5, t.z + rad};
+            const size_t k = size_t(t.species) * 3 + t.variant;
+            if (tier == 0 && v.shadows && lfr.overlaps(lo, hi)) shadow_g[k].push_back(i);
+            if (fr.overlaps(lo, hi)) main_g[k * 4 + size_t(tier)].push_back(i);
+        }
+        auto write = [&](uint32_t at_bytes, auto& groups, int tiers, std::vector<TreeDraw>& draws) {
+            auto* list = reinterpret_cast<uint32_t*>(region + at_bytes);
+            uint32_t at = 0;
+            for (size_t g = 0; g < groups.size(); ++g) {
+                const uint32_t n = std::min<uint32_t>(uint32_t(groups[g].size()), kTreeListBytes / 4 - at);
+                if (!n) continue;
+                std::memcpy(list + at, groups[g].data(), n * 4);
+                const size_t k = g / size_t(tiers);
+                const int tier = tiers == 4 ? int(g % 4) : 0;
+                const int lod = tier <= 1 ? 0 : tier - 1;  // detailed, far, coarsest
+                draws.push_back({meshes_[k / 3][k % 3][size_t(lod)], at, n, tier < 3 ? 1u : 0u});
+                if (tiers == 4) stats_.trees_drawn[size_t(tier)] += n;
+                else stats_.trees_shadow += n;
+                at += n;
+            }
+        };
+        write(kTreeListAt, main_g, 4, tree_draws);
+        write(kTreeShadowListAt, shadow_g, 1, shadow_draws);
+        stats_.tree_draws = uint32_t(tree_draws.size() + shadow_draws.size());
+    }
     const D3D12_GPU_VIRTUAL_ADDRESS base = frame_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * kSlotBytes;
+    auto draw_trees = [&](const gpu::Pipeline& p, const std::vector<TreeDraw>& draws, uint32_t list_at) {
+        if (draws.empty()) return;
+        cl->SetPipelineState(p.pso.Get());
+        cl->SetGraphicsRootShaderResourceView(kTreeList, base + list_at);
+        for (const auto& dr : draws) {
+            const DrawConstants dc{dr.first, 1, 1, dr.receive};
+            cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
+            cl->DrawInstanced(dr.mesh.count, dr.count, dr.mesh.first, 0);
+        }
+    };
 
     // ---- The scene.
     gpu::Marker mk(cl, L"Scene");
@@ -422,8 +580,11 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     cl->SetGraphicsRootShaderResourceView(kWater, wg.water().state().res->GetGPUVirtualAddress());
     cl->SetGraphicsRootShaderResourceView(kFlux, wg.water().flux().res->GetGPUVirtualAddress());
     cl->SetGraphicsRootShaderResourceView(kBed, wg.water().bed().res->GetGPUVirtualAddress());
-    // With no grains, any valid address will do: the grain pass draws nothing.
+    // With no grains, any valid address will do: the grain pass draws nothing. So for missing trees.
     cl->SetGraphicsRootShaderResourceView(kGrains, v.grains ? v.grains : base);
+    cl->SetGraphicsRootShaderResourceView(kModel, model_vb_.res ? model_vb_.res->GetGPUVirtualAddress() : base);
+    cl->SetGraphicsRootShaderResourceView(kTrees, tree_inst_.res ? tree_inst_.res->GetGPUVirtualAddress() : base);
+    cl->SetGraphicsRootShaderResourceView(kTreeList, base + kTreeListAt);
     auto chunks = [&](const gpu::Pipeline& p, uint32_t kind, const std::array<uint32_t, 4>& at, const std::array<uint32_t, 4>& n) {
         cl->SetPipelineState(p.pso.Get());
         for (size_t lod = 0; lod < 4; ++lod) {
@@ -452,6 +613,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             cl->SetGraphicsRootConstantBufferView(kCbv, base + kLightAt);
             cl->SetGraphicsRootShaderResourceView(kList, base + kShadowListAt);
             chunks(ground_shadow_, 1, shadow_first, shadow_count);
+            draw_trees(trees_shadow_, shadow_draws, kTreeShadowListAt);
             if (v.n_grains) {
                 cl->SetPipelineState(grains_shadow_.pso.Get());
                 cl->DrawInstanced(24, v.n_grains, 0, 0);
@@ -462,10 +624,14 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
 
     hdr_.transition(cl, D3D12_RESOURCE_STATE_RENDER_TARGET);
     what_.transition(cl, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[2] = {rtv_->at(0).cpu, rtv_->at(1).cpu};
+    normals_.transition(cl, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    depth_.transition(cl, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[3] = {rtv_->at(0).cpu, rtv_->at(1).cpu, rtv_->at(2).cpu};
     const auto dsv = dsv_->at(0).cpu;
-    cl->OMSetRenderTargets(2, rtvs, FALSE, &dsv);
+    cl->OMSetRenderTargets(3, rtvs, FALSE, &dsv);
     cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.f, 0, 0, nullptr);  // reversed: 0 is far
+    const float clear0[4] = {0, 0, 0, 0};
+    cl->ClearRenderTargetView(rtvs[2], clear0, 0, nullptr);
     D3D12_VIEWPORT vp{0, 0, float(w_), float(h_), 0, 1};
     D3D12_RECT sc{0, 0, LONG(w_), LONG(h_)};
     cl->RSSetViewports(1, &vp);
@@ -480,6 +646,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     cl->DrawInstanced(3, 1, 0, 0);
 
     chunks(ground_, 1, first, stats_.chunks);
+    draw_trees(trees_, tree_draws, kTreeListAt);
     if (v.n_grains) {
         cl->SetPipelineState(grains_.pso.Get());
         cl->DrawInstanced(24, v.n_grains, 0, 0);
@@ -494,13 +661,21 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         timer.begin(cl, slot, "composite");
         hdr_.transition(cl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         what_.transition(cl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        normals_.transition(cl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        depth_.transition(cl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         out.transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        const uint32_t k[4] = {w_, h_, 0, 0};
+        struct {
+            uint32_t w, h;
+            float near_m, far_m, outlines, line_width, pad[2];
+        } k{w_, h_, float(c.near_m), float(c.far_m), v.outlines ? 1.f : 0.f, 1.f, {0, 0}};
+        static_assert(sizeof k == 32);
         cl->SetComputeRootSignature(composite_.root.Get());
-        cl->SetComputeRoot32BitConstants(0, 4, k, 0);
+        cl->SetComputeRoot32BitConstants(0, 8, &k, 0);
         cl->SetComputeRootDescriptorTable(1, hdr_srv_.gpu);
         cl->SetComputeRootDescriptorTable(2, what_srv_.gpu);
         cl->SetComputeRootDescriptorTable(3, out_uav);
+        cl->SetComputeRootDescriptorTable(4, normals_srv_.gpu);
+        cl->SetComputeRootDescriptorTable(5, depth_srv_.gpu);
         cl->SetPipelineState(composite_.pso.Get());
         cl->Dispatch((w_ + 7) / 8, (h_ + 7) / 8, 1);
         timer.end(cl, slot);
@@ -514,7 +689,7 @@ uint64_t Renderer::bytes() const {
         const auto desc = r.res->GetDesc();
         return dev_->raw()->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
     };
-    uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(shadow_) + alloc(frame_buf_);
+    uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(shadow_) + alloc(normals_) + alloc(frame_buf_) + alloc(model_vb_) + alloc(tree_inst_);
     for (const auto& i : index_) b += alloc(i);
     for (auto s : up_size_) b += s;
     return b;

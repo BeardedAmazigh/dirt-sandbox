@@ -11,7 +11,7 @@
 // (sky 0, ground 1, water 2, grain 3) for the smoke checks.
 #include "common.hlsli"
 
-#define RS "CBV(b0), RootConstants(num32BitConstants=4, b1), SRV(t0), SRV(t1), SRV(t2), SRV(t3), SRV(t4), SRV(t5), SRV(t6), SRV(t8), SRV(t9), " \
+#define RS "CBV(b0), RootConstants(num32BitConstants=4, b1), SRV(t0), SRV(t1), SRV(t2), SRV(t3), SRV(t4), SRV(t5), SRV(t6), SRV(t8), SRV(t9), SRV(t10), SRV(t11), SRV(t12), " \
            "DescriptorTable(SRV(t7), visibility=SHADER_VISIBILITY_PIXEL), " \
            "StaticSampler(s0, filter=FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, addressU=TEXTURE_ADDRESS_BORDER, " \
            "addressV=TEXTURE_ADDRESS_BORDER, borderColor=STATIC_BORDER_COLOR_OPAQUE_WHITE, comparisonFunc=COMPARISON_LESS_EQUAL, " \
@@ -50,6 +50,11 @@ StructuredBuffer<float4> grains : register(t6);   // x, y, z, unused
 Texture2D<float> shadow_map : register(t7);
 StructuredBuffer<float4> water_flux : register(t8);  // per fine water cell: outflow +x, -x, +z, -z (m3/s)
 StructuredBuffer<float> water_bed : register(t9);    // per fine water cell: the bed under the water (m)
+struct ModelVertex { float3 p; float3 c; float3 n; };
+struct TreeInstance { float3 pos; float yaw; float3 tint; float s; };
+StructuredBuffer<ModelVertex> model_vertices : register(t10);  // the model pack's unshared triangles
+StructuredBuffer<TreeInstance> tree_instances : register(t11);
+StructuredBuffer<uint> tree_list : register(t12);              // this draw's trees, from `first`
 SamplerComparisonState shadow_cmp : register(s0);
 
 static const float PI = 3.14159265358979;
@@ -57,7 +62,11 @@ static const float PI = 3.14159265358979;
 struct Targets {
     float4 colour : SV_Target0;
     uint what : SV_Target1;
+    // The browser's outline pass (render.ts): the surface normal (* 0.5 + 0.5) and a flag, 0.5 for the
+    // ground (LAYER_TERRAIN), 1 for outlined objects (LAYER_OUTLINE), 0 where neither is drawn.
+    float4 normal : SV_Target2;
 };
+float4 outline_normal(float3 n, float flag) { return float4(normalize(n) * 0.5 + 0.5, flag); }
 
 float height(uint ix, uint iz) {
     uint i = iz * verts + ix;
@@ -155,6 +164,7 @@ Targets sky_ps(SkyOut i) {
     Targets o;
     o.colour = float4(col, 1);
     o.what = 0;
+    o.normal = 0;
     return o;
 }
 
@@ -347,6 +357,7 @@ Targets ground_ps(GroundOut i) {
     Targets o;
     o.colour = float4(fogged(lit_standard(colour, n, roughness, wp, shadow), wp), 1);
     o.what = 1;
+    o.normal = outline_normal(i.normal, 0.5);
     return o;
 }
 
@@ -476,6 +487,7 @@ Targets water_ps(WaterOut i) {
     Targets o;
     o.colour = float4(fogged(col, wp), saturate(alpha));
     o.what = 2;
+    o.normal = 0;  // not written: the water pipeline masks this target
     return o;
 }
 
@@ -512,5 +524,43 @@ Targets grains_ps(GrainOut i) {
     Targets o;
     o.colour = float4(fogged(lit(i.tint, n, sun_shadow(i.world, n)), i.world), 1);
     o.what = 3;
+    o.normal = outline_normal(n, 0.5);  // not in the browser's outline pass: the ground behind shows there
+    return o;
+}
+
+// ---------------------------------------------------------------- trees
+// trees.ts: the model pack's trees, one instanced draw per species, variant and tier; vertex colour times
+// the tree's tint, MeshStandardMaterial (roughness 0.85, flat shading), outlined.
+struct TreeOut {
+    float4 pos : SV_Position;
+    float3 world : WORLD;
+    float3 normal : NORMAL;
+    float3 colour : COLOR;
+};
+
+[RootSignature(RS)]
+TreeOut trees_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
+    ModelVertex v = model_vertices[id];
+    TreeInstance t = tree_instances[tree_list[first + instance]];
+    // Quaternion.setFromAxisAngle(up, yaw): x' = x cos + z sin, z' = -x sin + z cos.
+    float c = cos(t.yaw), sn = sin(t.yaw);
+    float3 p = v.p * t.s;
+    TreeOut o;
+    o.world = t.pos + float3(p.x * c + p.z * sn, p.y, -p.x * sn + p.z * c);
+    o.normal = float3(v.n.x * c + v.n.z * sn, v.n.y, -v.n.x * sn + v.n.z * c);
+    o.colour = v.c * t.tint;
+    o.pos = mul(float4(o.world, 1), view_proj);
+    return o;
+}
+
+[RootSignature(RS)]
+Targets trees_ps(TreeOut i) {
+    float3 n = normalize(i.normal);
+    // kind: 1 receives the sun's shadow (tiers 0 to 2), 0 does not (the coarsest tier).
+    float shadow = kind ? sun_shadow(i.world, n) : 1;
+    Targets o;
+    o.colour = float4(fogged(lit_standard(i.colour, n, 0.85, i.world, shadow), i.world), 1);
+    o.what = 4;
+    o.normal = outline_normal(n, 1);
     return o;
 }

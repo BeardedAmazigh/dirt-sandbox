@@ -60,7 +60,7 @@ function(dirt_shader file entry profile name)
 endfunction()
 dirt_shader(diagnostic.hlsl main cs_6_0 g_diagnostic_cs)
 dirt_shader(diagnostic.hlsl grains_main cs_6_0 g_diagnostic_grains_cs)
-foreach(e sky ground water grains)
+foreach(e sky ground water grains trees)
   dirt_shader(scene.hlsl ${e}_vs vs_6_0 g_scene_${e}_vs)
   dirt_shader(scene.hlsl ${e}_ps ps_6_0 g_scene_${e}_ps)
 endforeach()
@@ -98,7 +98,13 @@ target_link_libraries(dirt_gpu_world PUBLIC dirt_gpu dirt_sim)
 target_compile_definitions(dirt_world PUBLIC DIRT_HAS_TRACY)
 target_link_libraries(dirt_world PUBLIC Tracy::TracyClient)
 add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp)
-target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_imgui SDL3::SDL3-static Tracy::TracyClient pdh)
+target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models dirt_imgui SDL3::SDL3-static Tracy::TracyClient pdh)
+# The model packs the 3D view draws (and their credits), beside the program: models/.
+add_custom_command(TARGET dirt_native POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:dirt_native>/models
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/../public/models/vegetation.glb
+          ${CMAKE_CURRENT_SOURCE_DIR}/../public/models/rocks.glb ${CMAKE_CURRENT_SOURCE_DIR}/../public/models/CREDITS.txt
+          $<TARGET_FILE_DIR:dirt_native>/models)
 set_target_properties(dirt_native PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 # ---- GPU tests (WARP in CI; a hardware adapter with --hardware)

@@ -7,21 +7,26 @@
 //   - into a linear HDR target with reversed depth, then the browser's composite (ACES, grade, vignette,
 //     sRGB) into the app's frame texture, which the app blits and draws its overlay over.
 // Phase 6.2: the ground's detail shader (groundMaterial) and the sun's shadows (a 2048 x 2048 depth map from
-// the sun, as scenery.ts sets it up), the free water's look (waterGpu.ts and watershade.ts). Not yet: ink
-// outlines, models.
+// the sun, as scenery.ts sets it up), the free water's look (waterGpu.ts and watershade.ts).
+// Phase 6.3: the trees (trees.ts: placement and the model pack, both bit for bit with the browser; four tiers
+// round the view, the nearest casting shadows; crowns between the camera and its target left out) and the
+// ink outlines (render.ts: a normal and flag target beside the colour, edges found in the composite).
 #pragma once
 
 #include "core/jobs.hpp"
 #include "gpu/d3d12.hpp"
 #include "gpu/pipelines.hpp"
 #include "gpu/world_gpu.hpp"
+#include "render/model_pack.hpp"
 #include "render/view.hpp"
+#include "scenery/forest.hpp"
 #include "sim/world.hpp"
 #include "terrain/ground_colours.hpp"
 
 #include <array>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace app {
@@ -31,10 +36,13 @@ public:
     using Terrain = sim::World::Terrain;
     static constexpr DXGI_FORMAT kHdr = DXGI_FORMAT_R16G16B16A16_FLOAT, kWhat = DXGI_FORMAT_R8_UINT, kDepth = DXGI_FORMAT_D32_FLOAT;
     static constexpr uint32_t kShadowSize = 2048;  // scenery.ts: shadow.mapSize 2048
+    static constexpr DXGI_FORMAT kNormal = DXGI_FORMAT_R8G8B8A8_UNORM;  // the outline pass's normal and flag
 
-    /// Colours the whole map, uploads it, builds the pipelines and targets. `srv` is the app's shader-visible heap.
+    /// Colours the whole map, uploads it, places the trees, builds the pipelines and targets. `srv` is the app's
+    /// shader-visible heap; `models` the folder holding vegetation.glb (without it, no trees are drawn).
     static gpu::Result<std::unique_ptr<Renderer>> create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
-                                                         sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h);
+                                                         sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h,
+                                                         const std::string& models);
     gpu::Result<> resize(uint32_t w, uint32_t h);
 
     struct View {
@@ -46,6 +54,7 @@ public:
         float grain_r = 0.05f;
         bool contours = true;                 // the browser's topographic lines (on by default, C toggles)
         bool shadows = true;                  // the sun's shadows
+        bool outlines = true;                 // the ink outlines round trees (and later machines and rocks)
     };
     /// Records the frame: the colours of `changed` (a vertex rectangle, inclusive) rebuilt and uploaded, the
     /// scene drawn, and the composite written to `out` (left in UNORDERED_ACCESS).
@@ -57,6 +66,10 @@ public:
         std::array<uint32_t, 4> chunks{};      // drawn this frame, by level of detail
         uint32_t culled = 0;                   // outside the picture
         uint32_t shadow_chunks = 0;            // drawn into the shadow map this frame
+        uint32_t trees = 0;                    // on the map
+        std::array<uint32_t, 4> trees_drawn{};  // this frame, by tier
+        uint32_t trees_shadow = 0, trees_hidden = 0, tree_draws = 0;  // casting shadows; left out for the view; draw calls
+        std::string models_error;              // why the trees are missing, if they are
         uint64_t triangles = 0;                // ground, this frame (water draws as many again)
         uint64_t recoloured = 0, uploaded_bytes = 0;  // vertices and bytes, all frames
         double colour_ms = 0;                  // CPU, this frame
@@ -87,12 +100,21 @@ private:
     uint8_t* frame_map_ = nullptr;
     std::array<gpu::Resource, 4> index_;
     std::array<uint32_t, 4> index_count_{};
-    gpu::Pipeline sky_, ground_, water_, grains_, composite_, ground_shadow_, grains_shadow_;
-    gpu::Resource hdr_, what_, depth_, shadow_;
+    gpu::Pipeline sky_, ground_, water_, grains_, composite_, ground_shadow_, grains_shadow_, trees_, trees_shadow_;
+    gpu::Resource hdr_, what_, depth_, shadow_, normals_;
     std::optional<gpu::DescriptorHeap> rtv_, dsv_;
-    gpu::DescriptorHeap::Slot hdr_srv_, what_srv_, shadow_srv_;
+    gpu::DescriptorHeap::Slot hdr_srv_, what_srv_, shadow_srv_, normals_srv_, depth_srv_;
     uint32_t w_ = 0, h_ = 0;
     std::vector<std::array<float, 2>> chunk_y_;  // lowest and highest ground of each chunk
+    // Trees: the map's (those beyond the mountains wait for the far terrain), the pack's meshes in one vertex
+    // buffer, and the instances (position, yaw, tint, scale) in another.
+    std::vector<scenery::Tree> trees_cpu_;
+    std::array<render::TreeDims, 3> dims_{};
+    struct Mesh {
+        uint32_t first = 0, count = 0;
+    };
+    std::array<std::array<std::array<Mesh, 3>, 3>, 3> meshes_{};  // [species][variant][detailed, far, coarsest]
+    gpu::Resource model_vb_, tree_inst_;
     Stats stats_;
 };
 
