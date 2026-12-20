@@ -1,4 +1,4 @@
-// Math.exp, Math.expm1, Math.tanh and Math.tan as V8 12.4 computes them (src/base/ieee754.cc, fdlibm
+// Math.exp, Math.expm1, Math.tanh, Math.tan and Math.atan as V8 12.4 computes them (src/base/ieee754.cc, fdlibm
 // 5.3), so the native machines (chassis.ts) give the browser game's bits on every compiler and CPU.
 // Like js_trig.hpp, tan falls back to std::tan beyond 2^19 * pi/2, which nothing in the game passes.
 //
@@ -232,6 +232,9 @@ inline double tanh(double x) {
     }
     return jx >= 0 ? z : -z;
 }
+
+/// Math.atan (fdlibm's, as js_trig.hpp's atan2 uses it).
+inline double atan(double x) { return fdlibm::atan(x); }
 
 inline double tan(double x) {
     using namespace fdlibm;

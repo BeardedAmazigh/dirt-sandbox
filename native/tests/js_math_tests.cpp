@@ -1,4 +1,4 @@
-// js::exp, js::expm1, js::tanh and js::tan (src/terrain/js_exp.hpp) against node's Math functions
+// js::exp, js::expm1, js::tanh, js::tan and js::atan (src/terrain/js_exp.hpp) against node's Math functions
 // (tests/reference/make_math_reference.ts): every case must give the same bits (any NaN equals any NaN).
 #include "terrain/js_exp.hpp"
 
@@ -25,16 +25,16 @@ int main(int argc, char** argv) {
         std::printf("FATAL bad magic\n");
         return 2;
     }
-    const char* names[4] = {"exp", "expm1", "tanh", "tan"};
-    int bad[4] = {}, lib_bad[4] = {}, count[4] = {}, skipped = 0;
+    const char* names[5] = {"exp", "expm1", "tanh", "tan", "atan"};
+    int bad[5] = {}, lib_bad[5] = {}, count[5] = {}, skipped = 0;
     auto same = [](double a, double c) { return (std::isnan(a) && std::isnan(c)) || std::memcmp(&a, &c, 8) == 0; };
     for (uint32_t i = 0; i < head[1]; ++i) {
         double r[3];
         std::memcpy(r, b.data() + 8 + size_t(i) * 24, 24);
         const int fn = int(r[0]);
         const double x = r[1];
-        const double mine = fn == 0 ? js::exp(x) : fn == 1 ? js::expm1(x) : fn == 2 ? js::tanh(x) : js::tan(x);
-        const double lib = fn == 0 ? std::exp(x) : fn == 1 ? std::expm1(x) : fn == 2 ? std::tanh(x) : std::tan(x);
+        const double mine = fn == 0 ? js::exp(x) : fn == 1 ? js::expm1(x) : fn == 2 ? js::tanh(x) : fn == 3 ? js::tan(x) : js::atan(x);
+        const double lib = fn == 0 ? std::exp(x) : fn == 1 ? std::expm1(x) : fn == 2 ? std::tanh(x) : fn == 3 ? std::tan(x) : std::atan(x);
         // tan beyond 2^19 * pi/2 falls back to the C++ library (fdlibm's large reduction is not ported).
         if (fn == 3 && std::fabs(x) > 823549.6) { ++skipped; continue; }
         ++count[fn];
@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
         if (!same(lib, r[2])) ++lib_bad[fn];
     }
     int total = 0;
-    for (int k = 0; k < 4; ++k) {
+    for (int k = 0; k < 5; ++k) {
         std::printf("%s: %d cases, %d differ from node (the C++ library's differs in %d)\n", names[k], count[k], bad[k], lib_bad[k]);
         total += bad[k];
     }
