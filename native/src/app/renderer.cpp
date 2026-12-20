@@ -554,9 +554,9 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         cl->SetPipelineState(p.pso.Get());
         cl->SetGraphicsRootShaderResourceView(kTreeList, base + list_at);
         for (const auto& dr : draws) {
-            const DrawConstants dc{dr.first, 1, 1, dr.receive};
+            const DrawConstants dc{dr.first, dr.mesh.first, 1, dr.receive};  // the mesh's first vertex in place of the step
             cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
-            cl->DrawInstanced(dr.mesh.count, dr.count, dr.mesh.first, 0);
+            cl->DrawInstanced(dr.mesh.count, dr.count, 0, 0);
         }
     };
 

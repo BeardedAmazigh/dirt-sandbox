@@ -540,7 +540,8 @@ struct TreeOut {
 
 [RootSignature(RS)]
 TreeOut trees_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
-    ModelVertex v = model_vertices[id];
+    // The mesh's first vertex comes in lod_step (SV_VertexID does not count the draw's start vertex everywhere).
+    ModelVertex v = model_vertices[lod_step + id];
     TreeInstance t = tree_instances[tree_list[first + instance]];
     // Quaternion.setFromAxisAngle(up, yaw): x' = x cos + z sin, z' = -x sin + z cos.
     float c = cos(t.yaw), sn = sin(t.yaw);
