@@ -116,7 +116,7 @@ public:
     std::array<double, 3> translation() const override { return {pose_[0], pose_[1], pose_[2]}; }
     Quat rotation() const { return Quat{pose_[3], pose_[4], pose_[5], pose_[6]}; }
     /// Horizontal speed (m/s).
-    double speed() const { return js::hypot({vel_[0], vel_[2]}); }
+    double speed() const override { return js::hypot({vel_[0], vel_[2]}); }
     double top_speed() const { return spec_.drive.max_speed; }
     double torque() const { return torque_; }
     double brake_pedal() const { return brake_pedal_; }

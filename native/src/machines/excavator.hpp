@@ -174,7 +174,7 @@ public:
     Rig& model() override { return rig.rig; }
     std::array<double, 3> translation() const override { return {pose_[0], pose_[1], pose_[2]}; }
     Quat rotation() const { return Quat{pose_[3], pose_[4], pose_[5], pose_[6]}; }
-    double speed() const { return js::hypot({vel_[0], vel_[2]}); }
+    double speed() const override { return js::hypot({vel_[0], vel_[2]}); }
     double load() const { return bucket_h.load; }
     double bucket_capacity() const { return bucket_h.volume() != 0 ? bucket_h.volume() : excavator_detail::BUCKET_CAPACITY; }
     double cut_resist() const { return cut_resist_; }

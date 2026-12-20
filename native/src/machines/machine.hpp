@@ -68,6 +68,8 @@ public:
     virtual Rig& model() = 0;
     /// The body's translation as Rapier has it (f32).
     virtual std::array<double, 3> translation() const = 0;
+    /// Ground speed (m/s), from the velocities read at the last step.
+    virtual double speed() const = 0;
 
     DirtBody body = DIRT_NONE;
     Mat4 root;  // the machine's frame in the world (the browser's root group), from the body's pose

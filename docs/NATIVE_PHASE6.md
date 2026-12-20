@@ -16,7 +16,8 @@ Status levels as before: **builds**, **correct** (CI), **faster** (only real-har
 | 6.4 | `native/phase6-rocks` | Boulders, big rocks, the land beyond the map and its trees |
 | 6.5a | `native/phase6-machines` | The 15 machines' models (rigs bit for bit) drawn at their spawn spots, at rest |
 | 6.5b | `native/phase6-driving` | The two cars and the two dump trucks drive: chassis physics bit for bit with the browser, keyboard, follow camera |
-| next | | 6.5c tracks, tools, digging and loading, 6.5d cranes, transporter, walker; then interface, audio |
+| 6.5c-1 | `native/phase6-dig` | The excavator: crawler tracks, the arm, digging into grains, loading a dump truck, the arm pushing machines; bit for bit with the browser |
+| next | | 6.5c-2 dozers, 6.5c-3 loader, grader, backhoe; 6.5d cranes, transporter, walker; then interface, audio |
 
 ## 6.1a Ground colours, bit for bit
 
@@ -433,3 +434,65 @@ Left for the next steps, as in the plan:
 - Putting machines to sleep when they are far and still (`Sleeper`); resetting a machine.
 - Tracked machines, tools, digging and loading a truck from a bucket: 6.5c. Cranes, transporter and
   walker: 6.5d. A dashboard, machine bar and sounds come with the interface.
+
+## 6.5c-1 The excavator
+
+The excavator is the browser's main machine and the first to dig. It is the first tracked machine, the first
+with a hydraulic arm, and the first to change the ground with a tool. 6.5c-1 ports it with the shared parts
+the other tracked and tool machines will reuse:
+
+| Browser | Native | What it holds |
+|---|---|---|
+| `excavator.ts` | `machines/excavator.hpp` (`Excavator`) | the four joints (swing, boom, stick, bucket), which ramp to the commanded speed and slow while cutting or loaded; the house collider swinging with the house; ground contacts under the rollers and round the idlers and sprockets; the belly ploughing loose fill; the arm's and payload's weight on the chassis; the bucket cutting the ground into grains (`GranularSim.excavate`), bearing on it or on rock; a kinematic bucket body following the bucket |
+| `tracks.ts` | `machines/tracks.hpp` | travel and steering to belt speeds, the belts' ramps, the frame ploughing, ruts pressed under the shoes |
+| `machineContact.ts` | `machines/tool_push.hpp` (`ToolPush`) | a tool meeting another machine: contact queries for the bucket, boom and stick, a spring with friction, the reaction on the excavator's own frame, the stall when the arm can push no further, and the register of machines being pushed (a pushed truck lets go of its hold brake) |
+| `main.ts` | `machines/machine.hpp`, `driven.hpp` | the `Machine` base that the chassis and the excavator share; the excavator first in the list and active at the start, as in the browser |
+
+The C boundary goes to ABI 5, with four new things a tool needs:
+- capsule and round-cuboid colliders (the excavator's track frames and carbody);
+- a kinematic body's next pose, set in batches (the bucket);
+- world centres of mass, read in batches;
+- contact queries with a ball, a capsule or a collider's own shape, filtered by groups and excluding the machine's own bodies. Each hit returns the other body's mass, velocities and centre of mass, so the push is worked out in C++ in one call per tool.
+
+As in rapier.js, a collider-shape query uses the shape the collider was built from.
+
+### Bit for bit
+
+`native/tests/reference/make_excavator_reference.ts` runs the browser's own modules in node:
+- the real map, with the excavator at its spawn spot and a DT-25 parked within reach.
+- A small scripted operator reads the joints and does two full loading cycles: drive up and turn, swing round, lower, dig, curl and lift, swing over the truck's body, dump.
+- Then it presses the bucket onto the truck's side, so the arm pushes the truck.
+- The operator's inputs are written out with the state, so the native test replays them exactly.
+- The tracks' random soil throw uses the same seeded generator on both sides.
+
+Over 3,600 steps (60 s) it digs 5.22 m³ and leaves 1.73 m³ in the truck's body. The arm then pushes the
+truck for 266 steps.
+
+`excavator` replays it natively. It compares:
+- 356 values of the rig and the bucket (shape, hull, contacts);
+- each step, the excavator's pose, velocities, joints, belts, cut resistance, load, slips and every track contact's state, the push totals, and the truck's full state;
+- the grains each step, and the ground's hashes at the end.
+
+**551,156 values, 0 differences.** It matched on its first run. The `app fleet` part of `driving` now
+builds five machines and drives the excavator 4.5 m in 5 s (1.5 m/s at most on tracks); the four others
+stay put.
+
+### In the app
+
+- The excavator is the first machine and active at the start, as in the browser.
+- Controls:
+  - W/S and A/D drive the tracks;
+  - E/Q swing;
+  - I/K boom;
+  - J/L stick;
+  - U/O bucket.
+- These go by key position, as in `input.ts`, so the keys are the same on AZERTY.
+- The overlay shows its speed, joint angles, load and whether it is cutting.
+- `--drive` now drives the excavator. `app_smoke_drive` expects more than 3 m for a tracked machine.
+
+### Not in 6.5c-1
+
+- Props and boulders pushing back on the bucket (`propReaction`), and stones unearthed by the bucket (`stones.ts`). These come with props and stones.
+- Track prints (drawing).
+- The walking excavator (6.5d).
+- Bodies for the machines that do not drive yet.

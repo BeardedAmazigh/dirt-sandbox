@@ -61,7 +61,7 @@ machines::Input drive(int kind, int s) {
 }  // namespace
 
 /// The app's set-up (machines::Driven on the Fleet's rigs, as app.cpp makes it): the active machine (the
-/// DT-25) driven for 5 s at full throttle with a gentle turn (clear of the HT-30), the three others idle; their placements follow.
+/// excavator, as in the browser) driven for 5 s at full throttle with a gentle turn, the four others idle; their placements follow.
 int app_fleet(core::Jobs& jobs, const std::string& models) {
     auto made = sim::World::create(mapgen::build_map(&jobs), {&jobs, 4, {}});
     if (!made) { std::printf("FATAL world: %s\n", made.error().message.c_str()); return 2; }
@@ -79,7 +79,7 @@ int app_fleet(core::Jobs& jobs, const std::string& models) {
     auto expect = [&](bool ok, const std::string& what) {
         if (!ok) { std::printf("  FAIL %s\n", what.c_str()); ++bad; }
     };
-    expect(driven->size() == 4, "four driven machines");
+    expect(driven->size() == 5, "five driven machines");
     machines::Input go;
     go.throttle = 1;
     go.steer = 0.25;
@@ -91,10 +91,10 @@ int app_fleet(core::Jobs& jobs, const std::string& models) {
     }
     for (const auto& e : driven->entries()) {
         const double d = machines::Driven::travelled(e);
-        const auto t = e.chassis->translation();
+        const auto t = e.machine->translation();
         const auto& root = fleet->placed[e.placed].root.e;
-        std::printf("app fleet: %s went %.1f m, at %.1f km/h\n", e.name.c_str(), d, e.chassis->speed() * 3.6);
-        if (&e == &driven->active()) expect(d > 5, e.name + " drove off");
+        std::printf("app fleet: %s went %.1f m, at %.1f km/h\n", e.name.c_str(), d, e.machine->speed() * 3.6);
+        if (&e == &driven->active()) expect(d > (e.excavator ? 3 : 5), e.name + " drove off");  // tracks: 1.5 m/s at most
         else expect(d < 1, e.name + " stayed put");
         expect(root[12] == t[0] && root[14] == t[2], e.name + "'s placement follows its body");
     }

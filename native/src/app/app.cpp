@@ -13,6 +13,7 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <numbers>
 
 namespace app {
 namespace {
@@ -358,8 +359,8 @@ int App::run() {
 }
 
 void App::read_controls() {
-    // input.ts: W/S throttle, A/D steer, I/K the boom (a dump truck's body), by key position (event.code),
-    // so the same keys on AZERTY. With --drive, the first machine drives itself.
+    // input.ts: W/S throttle, A/D steer, E/Q swing, I/K the boom (a dump truck's body), J/L the stick, U/O
+    // the bucket, by key position (event.code), so the same keys on AZERTY. With --drive, the first machine drives itself.
     controls_ = {};
     if (!driven_) return;
     if (opt_.drive) {
@@ -375,7 +376,10 @@ void App::read_controls() {
     controls_.swing = axis(SDL_SCANCODE_E, SDL_SCANCODE_Q);
     controls_.boom = axis(SDL_SCANCODE_K, SDL_SCANCODE_I);
     controls_.stick = axis(SDL_SCANCODE_J, SDL_SCANCODE_L);
-    if (controls_.throttle != 0 || controls_.steer != 0 || controls_.boom != 0) follow_ = true;
+    controls_.bucket = axis(SDL_SCANCODE_U, SDL_SCANCODE_O);
+    if (controls_.throttle != 0 || controls_.steer != 0 || controls_.swing != 0 || controls_.boom != 0 || controls_.stick != 0 ||
+        controls_.bucket != 0)
+        follow_ = true;
 }
 
 gpu::Result<> App::frame(double dt) {
@@ -526,7 +530,7 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     const auto [ax, az] = look_at_xz();
     render::Vec3 aim{ax, ground(ax, az) + 2.2, az};
     if (follow_ && driven_) {
-        const auto p = driven_->active().chassis->translation();
+        const auto p = driven_->active().machine->translation();
         aim = {p[0], p[1] + 2.2, p[2]};
     }
     cam_.target = cam_.target + (aim - cam_.target) * (1 - std::exp(-dt * 6));
@@ -628,18 +632,27 @@ void App::world_overlay() {
     }
     if (driven_) {
         const auto& a = driven_->active();
-        const auto& c = *a.chassis;
-        ImGui::Separator();
-        ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  gear %s  %s%s", a.name.c_str(), [&] {
+        const size_t n = [&] {
             size_t i = 0;
             while (&driven_->entries()[i] != &a) ++i;
             return i + 1;
-        }(), driven_->size(), c.speed() * 3.6, c.gear() >= 0 ? "D" : "R", c.brake_pedal() > 0 ? "braking" : "",
-                    follow_ ? "" : "  (W/S A/D to drive)");
+        }();
+        ImGui::Separator();
+        if (a.chassis) {
+            const auto& c = *a.chassis;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  gear %s  %s%s", a.name.c_str(), n, driven_->size(), c.speed() * 3.6,
+                        c.gear() >= 0 ? "D" : "R", c.brake_pedal() > 0 ? "braking" : "", follow_ ? "" : "  (W/S A/D to drive)");
+        } else if (a.excavator) {
+            const auto& x = *a.excavator;
+            constexpr double DEG = 180 / std::numbers::pi;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  swing %.0f  boom %.0f  stick %.0f  bucket %.0f  load %.2f of %.2f m3%s",
+                        a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.swing.angle * DEG, x.boom_j.angle * DEG,
+                        x.stick_j.angle * DEG, x.bucket_j.angle * DEG, x.load(), x.bucket_capacity(), x.cutting ? "  cutting" : "");
+        }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; the cars and dump trucks drive");
-    ImGui::TextDisabled("W/S throttle  A/D steer  I/K tip  V/Tab next machine  Mouse drag orbit  wheel zoom  C contours  F1 overlay  F2 vsync  Esc quit");
+    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; the excavator, dump trucks and cars drive");
+    ImGui::TextDisabled("W/S throttle  A/D steer  E/Q swing  I/K boom/tip  J/L stick  U/O bucket  V/Tab next machine  Mouse drag orbit  wheel zoom  C contours  F1 overlay  F2 vsync  Esc quit");
     ImGui::End();
 }
 
@@ -651,10 +664,10 @@ void App::smoke_checks() {
     expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
     // --drive: the first machine drove off under its own power, and the camera went with it.
     if (opt_.drive) {
-        expect(driven_ && driven_->size() == 4, std::format("{} driving machines", driven_ ? driven_->size() : 0));
+        expect(driven_ && driven_->size() == 5, std::format("{} driving machines", driven_ ? driven_->size() : 0));
         if (driven_) {
             const double d = machines::Driven::travelled(driven_->active());
-            expect(d > 5, std::format("the {} drove {:.1f} m", driven_->active().name, d));
+            expect(d > (driven_->active().excavator ? 3 : 5), std::format("the {} drove {:.1f} m", driven_->active().name, d));  // tracks: 1.5 m/s at most
             for (const auto& e : driven_->entries())
                 if (&e != &driven_->active())
                     expect(machines::Driven::travelled(e) < 1, std::format("the idle {} moved {:.1f} m", e.name, machines::Driven::travelled(e)));
