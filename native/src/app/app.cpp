@@ -695,7 +695,9 @@ void App::smoke_checks() {
     // The 3D view: mostly ground, some water in and by the trench, grains, and every pixel drawn by something.
     const uint64_t px = uint64_t(swap_->width()) * swap_->height();
     expect(capture_.terrain_pixels > px / 10, std::format("{} ground pixels of {}", capture_.terrain_pixels, px));
-    if (!opt_.look) {  // the trench: water and grains in the picture
+    if (opt_.drive)  // the camera on the driving truck: the machine fills the middle of the picture
+        expect(capture_.machine_pixels > 2000, std::format("{} machine pixels following the truck", capture_.machine_pixels));
+    if (!opt_.look && !opt_.drive) {  // the trench: water and grains in the picture
         expect(capture_.water_pixels > 1000, std::format("{} water pixels in the frame", capture_.water_pixels));
         // A grain is about 0.1 m across: a pixel or two at the camera's distance, so ask for a quarter of a pixel each.
         expect(view_count_ == 0 || (capture_.grain_pixels > 0 && capture_.grain_pixels * 4 >= view_count_),
