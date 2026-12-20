@@ -61,7 +61,7 @@ machines::Input drive(int kind, int s) {
 }  // namespace
 
 /// The app's set-up (machines::Driven on the Fleet's rigs, as app.cpp makes it): the active machine (the
-/// excavator, as in the browser) driven for 5 s at full throttle with a gentle turn, the six others idle; their placements follow.
+/// excavator, as in the browser) driven for 5 s at full throttle with a gentle turn, the nine others idle; their placements follow.
 int app_fleet(core::Jobs& jobs, const std::string& models) {
     auto made = sim::World::create(mapgen::build_map(&jobs), {&jobs, 4, {}});
     if (!made) { std::printf("FATAL world: %s\n", made.error().message.c_str()); return 2; }
@@ -79,7 +79,7 @@ int app_fleet(core::Jobs& jobs, const std::string& models) {
     auto expect = [&](bool ok, const std::string& what) {
         if (!ok) { std::printf("  FAIL %s\n", what.c_str()); ++bad; }
     };
-    expect(driven->size() == 7, "seven driven machines");
+    expect(driven->size() == 10, "ten driven machines");
     machines::Input go;
     go.throttle = 1;
     go.steer = 0.25;

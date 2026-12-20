@@ -18,7 +18,8 @@ Status levels as before: **builds**, **correct** (CI), **faster** (only real-har
 | 6.5b | `native/phase6-driving` | The two cars and the two dump trucks drive: chassis physics bit for bit with the browser, keyboard, follow camera |
 | 6.5c-1 | `native/phase6-dig` | The excavator: crawler tracks, the arm, digging into grains, loading a dump truck, the arm pushing machines; bit for bit with the browser |
 | 6.5c-2 | `native/phase6-dozer` | The two dozers: crawler tracks, the blade cutting and pushing heaps, automatic blade control, stones' bookkeeping, the blade pushing machines; bit for bit with the browser |
-| next | | 6.5c-3 loader, grader, backhoe; 6.5d cranes, transporter, walker; then interface, audio |
+| 6.5c-3 | `native/phase6-loaders` | The wheel loader, the motor grader and the backhoe loader: tyres on soil, buckets and blades digging, the ripper, the backhoe's seat, stabilisers and keep-clear guard, the tools pushing machines; bit for bit with the browser |
+| next | | 6.5d cranes, transporter, walker; then interface, audio |
 
 ## 6.1a Ground colours, bit for bit
 
@@ -571,3 +572,71 @@ was never handed to the grain solver. The grains disagreed from the first clod t
 - Stones as boulders, and boulders and logs pushing back on the blade (`propReaction`): they come with props.
 - The ripper: the browser's dozers have none.
 - Track prints (drawing).
+
+## 6.5c-3 The loaders and the grader
+
+The three remaining digging machines on wheels, each ported step for step from its browser class:
+
+| Browser | Native | What it holds |
+|---|---|---|
+| `loader.ts` | `machines/loader.hpp` (`WheelLoader`) | the articulated WL-19: the front frame and its colliders turned about the hinge, four ray-contact tyres (the rear axle oscillates and shares its load), soil-shear grip with slip damping kept under what the body takes at the contact, a hydrostatic drive; the arm and the bucket held level; the bucket digging into grains, the ground bearing it, rock under the edge, the bucket pushing machines; the arm and load weighing on the front frame |
+| `grader.ts` | `machines/grader.hpp` (`MotorGrader`) | six tyres (tandem rear axles sharing their load, undriven front wheels), the moldboard's lift, bank, circle, side shift and pitch, the blade digging and carrying its windrow, the rear ripper loosening the ground, the blade pushing machines |
+| `backhoe.ts` | `machines/backhoe.hpp` (`BackhoeLoader`) | four-wheel drive and Ackermann front steering; a loader bucket on the front and a backhoe on its swing post, each a tool that digs, pushes machines and has its own kinematic body; the seat turned round (C), the machine braked while facing the backhoe; two stabiliser legs let down until the rear tyres lift, each pad a stiff damped spring holding its spot sideways; the backhoe held off the machine's rear, wheels and legs |
+
+Shared pieces: `machine.hpp` gains a rig node's triangles in its own frame (as the grains' bucket shape
+gathers them) and world position and rotation from a matrix; `tool_push.hpp` gains `contactMass` (the
+mass the body shows at a contact point along a direction, `machineContact.ts`); `chassis.hpp`'s tyre
+ground work becomes a free function the three machines share.
+
+The FFI goes to ABI 7 with two calls the tyres and pads need, both read in the middle of a step, after the
+impulses applied so far, exactly as the browser's Rapier reads them:
+- `dirt_physics_velocity_at_points`: a body's velocity at a batch of points (`velocityAtPoint`);
+- `dirt_physics_read_inv_inertia`: inverse mass and world inverse inertia (`contactMass`'s inputs).
+`ffi` checks both (the velocity at the centre of mass equals the linear velocity bit for bit, a point a
+metre off adds ω × r, bad input refused).
+
+### Bit for bit
+
+Three references run the browser's own modules in node, each machine at its spawn spot on the real map:
+- **Wheel loader** (`make_loader_reference.ts`, a DT-25 parked nearby): lowers its bucket, digs into the
+  meadow, crowds and lifts, backs up turning, drives to the truck, dumps over its side, then drives into
+  the truck so the bucket pushes it. It digs 3.4 m³, puts 1,246 kg in the truck and pushes it 392 steps.
+- **Motor grader** (`make_grader_reference.ts`, a DT-25 ahead): cuts with the blade banked, circled and
+  shifted, carries the windrow, rips, and pushes the truck with the blade. It digs 6.6 m³, rips 0.85 m³
+  and pushes for 215 steps.
+- **Backhoe loader** (`make_backhoe_reference.ts`): digs with the loader bucket, lifts, backs up; turns the
+  seat round, lets the stabilisers down until the rear tyres lift, digs with the backhoe, lifts (held off
+  the machine for 300 steps by the keep-clear guard), swings aside, dumps, swings back, raises the
+  stabilisers, turns back and drives off with the backhoe dragging. 13.5 m³ dug by both buckets.
+
+`loader`, `grader` and `backhoe` replay them natively and compare, each step, the machine's pose,
+velocities, joints, drive command, every tyre's state, the tools' digging state and push totals (and the
+truck's full state where there is one), the grains, and at the end the ground:
+
+| Test | Values | Steps | Differences |
+|---|---|---|---|
+| `loader` | 213,652 | 2,400 | 0 |
+| `grader` | 237,604 | 1,900 | 0 |
+| `backhoe` | 202,489 | 2,200 | 0 |
+
+The comparisons found two summation-order slips: the grader's load (`reduce((s, b) => s + b.load +
+b.dragged)` adds left to right), and the backhoe's dug total (`moved += dl + dh` adds the two first).
+
+### In the app
+
+- The three come in the browser's order (`main.ts`: excavator, loader, backhoe, dozers, grader, trucks,
+  cars): ten machines drive now.
+- New keys, by key position as in the browser (`input.ts`):
+  - T/G (aux 1): the grader's blade pitch, the backhoe's stabilisers;
+  - B/N (aux 2): the grader's ripper;
+  - C: turns the backhoe's seat round. Contours move to X, the browser's key.
+- The overlay shows each machine's joints, load and what it has dug; the backhoe's line says which way
+  the seat faces.
+- `driving`'s app check builds ten machines and checks the nine idle ones stay put; the app's
+  `--drive` smoke run expects ten.
+
+### Not in 6.5c-3
+
+- Boulders and logs pushing back on the buckets and blades, loads pressed into props, moving decks under a
+  tyre: they come with props.
+- Stones unearthed by the buckets (`onNativeCut`), tyre prints (drawing).

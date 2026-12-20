@@ -1,4 +1,5 @@
-// The machines that drive in the app: the excavator (6.5c-1, excavator.hpp), the two dozers (6.5c-2,
+// The machines that drive in the app: the excavator (6.5c-1, excavator.hpp), the wheel loader, the backhoe
+// loader and the motor grader (6.5c-3, loader.hpp, backhoe.hpp, grader.hpp), the two dozers (6.5c-2,
 // dozer.hpp), and the Fleet's two dump trucks and two cars, each on its chassis (6.5b, truck.hpp, car.hpp), at
 // the Fleet's spawn spots and in the browser's order (main.ts), stepped where the browser steps its machines (the active machine takes the
 // player's controls, the others an idle input; the excavator is the active one at the start, as in the
@@ -7,10 +8,13 @@
 // until their own phases (6.5c, 6.5d).
 #pragma once
 
+#include "machines/backhoe.hpp"
 #include "machines/car.hpp"
 #include "machines/dozer.hpp"
 #include "machines/excavator.hpp"
 #include "machines/fleet.hpp"
+#include "machines/grader.hpp"
+#include "machines/loader.hpp"
 #include "machines/truck.hpp"
 #include "sim/world.hpp"
 
@@ -29,7 +33,10 @@ public:
         std::unique_ptr<Machine> machine;
         Chassis* chassis = nullptr;      // a wheeled machine, or
         Excavator* excavator = nullptr;  // the excavator, or
-        Dozer* dozer = nullptr;          // a dozer
+        Dozer* dozer = nullptr;          // a dozer, or
+        WheelLoader* loader = nullptr;   // the wheel loader, or
+        BackhoeLoader* backhoe = nullptr;  // the backhoe loader, or
+        MotorGrader* grader = nullptr;   // the motor grader
         size_t placed = 0;             // index into Fleet::placed
         Vec3 start{};                  // where it began (for the smoke run's check)
     };
@@ -45,10 +52,14 @@ public:
         auto add = [&](const std::string& name, std::unique_ptr<Machine> m) {
             const auto i = index_of(name);
             if (!i) return;
-            Entry e{name, std::move(m), nullptr, nullptr, nullptr, *i, {}};
+            Entry e{name, std::move(m)};
+            e.placed = *i;
             e.chassis = dynamic_cast<Chassis*>(e.machine.get());
             e.excavator = dynamic_cast<Excavator*>(e.machine.get());
             e.dozer = dynamic_cast<Dozer*>(e.machine.get());
+            e.loader = dynamic_cast<WheelLoader*>(e.machine.get());
+            e.backhoe = dynamic_cast<BackhoeLoader*>(e.machine.get());
+            e.grader = dynamic_cast<MotorGrader*>(e.machine.get());
             if (e.chassis) e.chassis->water_at = [&world](double x, double z) { return double(world.depth_at(x, z)); };
             e.machine->pushed = &pushed_;
             const auto t = e.machine->translation();
@@ -57,8 +68,11 @@ public:
         };
         // The browser's spawn spots (main.ts), as the Fleet uses.
         if (fleet.excavator) add("excavator", std::make_unique<Excavator>(world, *fleet.excavator, 4, 6, PI * 0.85));
+        if (fleet.loader) add("loader", std::make_unique<WheelLoader>(world, *fleet.loader, -7, 13, -PI * 0.25));
+        if (fleet.backhoe) add("backhoe", std::make_unique<BackhoeLoader>(world, *fleet.backhoe, 9, 17, PI * 0.4));
         if (fleet.dozer) add("dozer BZ-24", std::make_unique<Dozer>(world, stones_, *fleet.dozer, 30, -1.5, PI * 0.25));
         if (fleet.crawler) add("dozer CZ-7", std::make_unique<Dozer>(world, stones_, *fleet.crawler, 33, -6, PI * 0.25));
+        if (fleet.grader) add("grader", std::make_unique<MotorGrader>(world, *fleet.grader, -16, 2, -PI * 0.5));
         if (fleet.truck) add("truck", std::make_unique<DumpTruck>(world, world.grains(), *fleet.truck, 12, -4, PI * 0.62));
         if (fleet.hauler) add("hauler", std::make_unique<DumpTruck>(world, world.grains(), *fleet.hauler, 19, -11, PI * 0.62));
         if (fleet.car) add("car", std::make_unique<Car>(world, *fleet.car, site_car(), -3, -1, -PI * 0.3));

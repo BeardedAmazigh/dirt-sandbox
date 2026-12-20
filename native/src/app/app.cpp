@@ -321,7 +321,9 @@ int App::run() {
                         driven_->next();  // the browser's machine switch (input.ts: KeyV, Tab)
                         follow_ = true;
                     } else if (e.key.key == SDLK_F2 || (e.key.key == SDLK_V && !driven_)) opt_.vsync = !opt_.vsync;
-                    else if (e.key.key == SDLK_C) contours_ = !contours_;
+                    else if (e.key.scancode == SDL_SCANCODE_X && !e.key.repeat) contours_ = !contours_;  // input.ts: KeyX
+                    else if (e.key.scancode == SDL_SCANCODE_C && driven_ && driven_->active().backhoe)
+                        driven_->active().backhoe->toggle_seat();  // input.ts: KeyC turns the seat round
                     break;
                 default: break;
             }
@@ -377,8 +379,10 @@ void App::read_controls() {
     controls_.boom = axis(SDL_SCANCODE_K, SDL_SCANCODE_I);
     controls_.stick = axis(SDL_SCANCODE_J, SDL_SCANCODE_L);
     controls_.bucket = axis(SDL_SCANCODE_U, SDL_SCANCODE_O);
+    controls_.aux1 = axis(SDL_SCANCODE_G, SDL_SCANCODE_T);  // input.ts: blade push, stabilisers
+    controls_.aux2 = axis(SDL_SCANCODE_N, SDL_SCANCODE_B);  // input.ts: ripper
     if (controls_.throttle != 0 || controls_.steer != 0 || controls_.swing != 0 || controls_.boom != 0 || controls_.stick != 0 ||
-        controls_.bucket != 0)
+        controls_.bucket != 0 || controls_.aux1 != 0 || controls_.aux2 != 0)
         follow_ = true;
 }
 
@@ -654,11 +658,35 @@ void App::world_overlay() {
             ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  blade lift %.0f  pitch %.0f  tilt %.0f  heap %.1f of %.1f m3  dug %.1f m3%s",
                         a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.j[0] * DEG, x.j[1] * DEG, x.j[2] * DEG, x.load,
                         x.bucket_capacity(), x.moved, x.cutting ? "  cutting" : "");
+        } else if (a.loader) {
+            const auto& x = *a.loader;
+            constexpr double DEG = 180 / std::numbers::pi;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  steer %.0f  arm %.0f  bucket %.0f  load %.2f of %.2f m3  dug %.1f m3", a.name.c_str(), n,
+                        driven_->size(), x.speed() * 3.6, x.steer * DEG, x.arm * DEG, x.tilt * DEG, x.load(), x.bucket_capacity(), x.moved);
+        } else if (a.backhoe) {
+            const auto& x = *a.backhoe;
+            constexpr double DEG = 180 / std::numbers::pi;
+            if (x.seat == machines::BackhoeLoader::Seat::loader)
+                ImGui::Text("Driving: %s (%zu of %zu)  facing the loader (C turns round)  %.1f km/h  arm %.0f  bucket %.0f  load %.2f of %.2f m3%s",
+                            a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.arm * DEG, x.tilt() * DEG, x.load(), x.bucket_capacity(),
+                            x.cutting() ? "  cutting" : "");
+            else
+                ImGui::Text("Driving: %s (%zu of %zu)  facing the backhoe, braked (C turns round)  swing %.0f  boom %.0f  dipper %.0f  bucket %.0f  "
+                            "stabilisers %.2f/%.2f m (T/G)  load %.2f of %.2f m3%s",
+                            a.name.c_str(), n, driven_->size(), x.swing * DEG, x.boom * DEG, x.dipper * DEG, x.bucket * DEG, x.stab[0], x.stab[1],
+                            x.load(), x.bucket_capacity(), x.cutting() ? "  cutting" : "");
+        } else if (a.grader) {
+            const auto& x = *a.grader;
+            constexpr double DEG = 180 / std::numbers::pi;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  blade lift %.2f  bank %.0f  circle %.0f  shift %.2f  push %.0f (T/G)  ripper %.0f (B/N)  "
+                        "dug %.1f m3",
+                        a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.j[0], x.j[1] * DEG, x.j[2] * DEG, x.j[3], x.j[4] * DEG, x.j[5] * DEG,
+                        x.moved);
         }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; the excavator, dozers, dump trucks and cars drive");
-    ImGui::TextDisabled("W/S throttle  A/D steer  E/Q swing/tilt  I/K boom/blade/tip  J/L stick  U/O bucket/pitch  V/Tab next machine  Mouse drag orbit  wheel zoom  C contours  F1 overlay  F2 vsync  Esc quit");
+    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; the excavator, loaders, dozers, grader, dump trucks and cars drive");
+    ImGui::TextDisabled("W/S throttle  A/D steer  E/Q swing/tilt  I/K boom/blade/tip  J/L stick  U/O bucket/pitch  T/G push/stabilisers  B/N ripper  C seat  V/Tab next machine  Mouse drag orbit  wheel zoom  X contours  F1 overlay  F2 vsync  Esc quit");
     ImGui::End();
 }
 
@@ -670,7 +698,7 @@ void App::smoke_checks() {
     expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
     // --drive: the first machine drove off under its own power, and the camera went with it.
     if (opt_.drive) {
-        expect(driven_ && driven_->size() == 7, std::format("{} driving machines", driven_ ? driven_->size() : 0));
+        expect(driven_ && driven_->size() == 10, std::format("{} driving machines", driven_ ? driven_->size() : 0));
         if (driven_) {
             const double d = machines::Driven::travelled(driven_->active());
             expect(d > (driven_->active().excavator ? 3 : 5), std::format("the {} drove {:.1f} m", driven_->active().name, d));  // tracks: 1.5 m/s at most
