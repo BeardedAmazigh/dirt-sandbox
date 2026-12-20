@@ -490,6 +490,19 @@ stay put.
 - The overlay shows its speed, joint angles, load and whether it is cutting.
 - `--drive` now drives the excavator. `app_smoke_drive` expects more than 3 m for a tracked machine.
 
+### CI results
+
+![The excavator driving itself on the CI runner (software GPU), frame 300 of the --drive smoke run](images/native_phase65c_excavator.png)
+
+**Tests:** on commit `427b716`, **32 of 32 tests pass on Windows** (MSVC), including the new `excavator`,
+and **21 of 21 on Linux** (GCC).
+
+**Bit-exact under both compilers:** `excavator` gives 551,156 values and 0 differences on both, and
+`driving` still gives 195,840 values and 0 differences.
+
+**Smoke run:** `app_smoke_drive` passes. After 300 frames of `--drive`, the camera is on the excavator, and
+its tracks have pressed two ruts into the meadow behind it.
+
 ### Not in 6.5c-1
 
 - Props and boulders pushing back on the bucket (`propReaction`), and stones unearthed by the bucket (`stones.ts`). These come with props and stones.
