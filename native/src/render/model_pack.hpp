@@ -31,6 +31,19 @@ struct ModelPack {
 /// Loads a pack; the error says why it could not.
 std::optional<ModelPack> load_model_pack(const std::string& path, std::string* error = nullptr);
 
+/// A mesh of a machine model file as GLTFLoader gives it, before the rig loader works on it: its name (the
+/// node's, as three.js names it), its triangles unshared (positions, and colours when the file has them:
+/// the first three components), its node's world matrix (column-major) and its material.
+struct RawPart {
+    std::string name;
+    std::vector<float> position, colour;
+    std::array<double, 16> world{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    std::string material;
+    std::array<double, 4> base_colour{1, 1, 1, 1};  // the material's base colour factor (linear)
+};
+/// Every mesh of a model file, in the order three.js traverses the scene.
+std::optional<std::vector<RawPart>> load_parts(const std::string& path, std::string* error = nullptr);
+
 /// three.js BufferGeometry.computeVertexNormals on unshared triangles, then normalizeNormals.
 void face_normals(const std::vector<float>& position, std::vector<float>& normal);
 

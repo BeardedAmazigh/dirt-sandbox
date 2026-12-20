@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace three {
 
@@ -52,7 +53,20 @@ struct Mat4;
 struct Vec3 {
     double x = 0, y = 0, z = 0;
     Vec3& set(double a, double b, double c) { x = a; y = b; z = c; return *this; }
+    Vec3& add(const Vec3& v) { x += v.x; y += v.y; z += v.z; return *this; }
     Vec3& sub(const Vec3& v) { x -= v.x; y -= v.y; z -= v.z; return *this; }
+    Vec3& sub_vectors(const Vec3& a, const Vec3& b) { x = a.x - b.x; y = a.y - b.y; z = a.z - b.z; return *this; }
+    double dot(const Vec3& v) const { return x * v.x + y * v.y + z * v.z; }
+    Vec3& cross_vectors(const Vec3& a, const Vec3& b) {
+        const double ax = a.x, ay = a.y, az = a.z, bx = b.x, by = b.y, bz = b.z;
+        x = ay * bz - az * by; y = az * bx - ax * bz; z = ax * by - ay * bx;
+        return *this;
+    }
+    Vec3& cross(const Vec3& v) { return cross_vectors(*this, v); }
+    double distance_to(const Vec3& v) const {
+        const double dx = x - v.x, dy = y - v.y, dz = z - v.z;
+        return std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
     Vec3& multiply_scalar(double s) { x *= s; y *= s; z *= s; return *this; }
     Vec3& divide_scalar(double s) { return multiply_scalar(1 / s); }
     double length() const { return std::sqrt(x * x + y * y + z * z); }
@@ -103,6 +117,42 @@ struct Quat {
         return *this;
     }
     Quat& slerp_quaternions(const Quat& a, const Quat& b, double t) { *this = a; return slerp(b, t); }
+    /// setFromEuler, order XYZ (three.js's default).
+    Quat& set_from_euler(double ex, double ey, double ez) {
+        const double c1 = js::cos(ex / 2), c2 = js::cos(ey / 2), c3 = js::cos(ez / 2);
+        const double s1 = js::sin(ex / 2), s2 = js::sin(ey / 2), s3 = js::sin(ez / 2);
+        x = s1 * c2 * c3 + c1 * s2 * s3;
+        y = c1 * s2 * c3 - s1 * c2 * s3;
+        z = c1 * c2 * s3 + s1 * s2 * c3;
+        w = c1 * c2 * c3 - s1 * s2 * s3;
+        return *this;
+    }
+    /// setFromUnitVectors: the rotation taking unit `from` to unit `to`.
+    Quat& set_from_unit_vectors(const Vec3& from, const Vec3& to) {
+        double r = from.dot(to) + 1;
+        if (r < 2.220446049250313e-16) {  // Number.EPSILON
+            r = 0;
+            if (std::fabs(from.x) > std::fabs(from.z)) { x = -from.y; y = from.x; z = 0; w = r; }
+            else { x = 0; y = -from.z; z = from.y; w = r; }
+        } else {
+            x = from.y * to.z - from.z * to.y;
+            y = from.z * to.x - from.x * to.z;
+            z = from.x * to.y - from.y * to.x;
+            w = r;
+        }
+        return normalize();
+    }
+    /// this = a * b
+    Quat& multiply_quaternions(const Quat& a, const Quat& b) {
+        const double qax = a.x, qay = a.y, qaz = a.z, qaw = a.w, qbx = b.x, qby = b.y, qbz = b.z, qbw = b.w;
+        x = qax * qbw + qaw * qbx + qay * qbz - qaz * qby;
+        y = qay * qbw + qaw * qby + qaz * qbx - qax * qbz;
+        z = qaz * qbw + qaw * qbz + qax * qby - qay * qbx;
+        w = qaw * qbw - qax * qbx - qay * qby - qaz * qbz;
+        return *this;
+    }
+    Quat& multiply(const Quat& q) { return multiply_quaternions(*this, q); }
+    Quat& premultiply(const Quat& q) { return multiply_quaternions(q, *this); }
     inline Quat& set_from_rotation_matrix(const Mat4& m);
 };
 
@@ -110,6 +160,27 @@ struct Mat4 {
     std::array<double, 16> e{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
     Mat4& identity() { e = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; return *this; }
+    // Matrix4.set takes rows; elements are columns.
+    Mat4& set(double n11, double n12, double n13, double n14, double n21, double n22, double n23, double n24, double n31,
+              double n32, double n33, double n34, double n41, double n42, double n43, double n44) {
+        e = {n11, n21, n31, n41, n12, n22, n32, n42, n13, n23, n33, n43, n14, n24, n34, n44};
+        return *this;
+    }
+    Mat4& make_translation(double x, double y, double z) { return set(1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1); }
+    Mat4& make_scale(double x, double y, double z) { return set(x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1); }
+    Mat4& make_rotation_x(double t) {
+        const double c = js::cos(t), s = js::sin(t);
+        return set(1, 0, 0, 0, 0, c, -s, 0, 0, s, c, 0, 0, 0, 0, 1);
+    }
+    Mat4& make_rotation_y(double t) {
+        const double c = js::cos(t), s = js::sin(t);
+        return set(c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0, 0, 0, 0, 1);
+    }
+    Mat4& make_rotation_z(double t) {
+        const double c = js::cos(t), s = js::sin(t);
+        return set(c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+    }
+    inline Mat4& make_rotation_from_quaternion(const Quat& q);
     Mat4& compose(const Vec3& p, const Quat& q, const Vec3& s) {
         const double x = q.x, y = q.y, z = q.z, w = q.w;
         const double x2 = x + x, y2 = y + y, z2 = z + z;
@@ -198,6 +269,51 @@ struct Mat4 {
         return *this;
     }
 };
+
+inline Mat4& Mat4::make_rotation_from_quaternion(const Quat& q) { return compose(Vec3{0, 0, 0}, q, Vec3{1, 1, 1}); }
+
+/// Matrix3: only the normal matrix (inverse transpose of a Matrix4's upper 3 x 3) and applying it.
+struct Mat3 {
+    std::array<double, 9> e{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    Mat3& set_from_matrix4(const Mat4& m) {
+        const auto& me = m.e;
+        e = {me[0], me[1], me[2], me[4], me[5], me[6], me[8], me[9], me[10]};
+        return *this;
+    }
+    Mat3& invert() {
+        const double n11 = e[0], n21 = e[1], n31 = e[2], n12 = e[3], n22 = e[4], n32 = e[5], n13 = e[6], n23 = e[7], n33 = e[8];
+        const double t11 = n33 * n22 - n32 * n23, t12 = n32 * n13 - n33 * n12, t13 = n23 * n12 - n22 * n13;
+        const double det = n11 * t11 + n21 * t12 + n31 * t13;
+        if (det == 0) { e.fill(0); return *this; }
+        const double d = 1 / det;
+        e[0] = t11 * d;
+        e[1] = (n31 * n23 - n33 * n21) * d;
+        e[2] = (n32 * n21 - n31 * n22) * d;
+        e[3] = t12 * d;
+        e[4] = (n33 * n11 - n31 * n13) * d;
+        e[5] = (n31 * n12 - n32 * n11) * d;
+        e[6] = t13 * d;
+        e[7] = (n21 * n13 - n23 * n11) * d;
+        e[8] = (n22 * n11 - n21 * n12) * d;
+        return *this;
+    }
+    Mat3& transpose() {
+        std::swap(e[1], e[3]);
+        std::swap(e[2], e[6]);
+        std::swap(e[5], e[7]);
+        return *this;
+    }
+    Mat3& get_normal_matrix(const Mat4& m) { return set_from_matrix4(m).invert().transpose(); }
+};
+/// Vector3.applyNormalMatrix: applyMatrix3, then normalize.
+inline Vec3& apply_normal_matrix(Vec3& v, const Mat3& m) {
+    const double x = v.x, y = v.y, z = v.z;
+    const auto& e = m.e;
+    v.x = e[0] * x + e[3] * y + e[6] * z;
+    v.y = e[1] * x + e[4] * y + e[7] * z;
+    v.z = e[2] * x + e[5] * y + e[8] * z;
+    return v.normalize();
+}
 
 inline Vec3& Vec3::apply_matrix4(const Mat4& m) {
     const double px = x, py = y, pz = z;
