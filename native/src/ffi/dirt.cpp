@@ -156,6 +156,11 @@ Result<> Physics::remove_joint(DirtJoint joint, bool wake) { return ok(dirt_phys
 Result<> Physics::set_joint_anchors(DirtJoint joint, const float* anchor1, const float* anchor2) {
     return ok(dirt_physics_set_joint_anchors(raw(), joint, anchor1, anchor2));
 }
+Result<> Physics::collider_info(std::span<const DirtCollider> colliders, std::span<DirtColliderInfo> out) {
+    if (out.size() < colliders.size()) return std::unexpected(Error{DIRT_ERR_INVALID, "collider_info: out too small"});
+    return ok(dirt_physics_collider_info(raw(), colliders.data(), colliders.size(), out.data()));
+}
+
 Result<> Physics::wake_up(std::span<const DirtBody> bodies, bool only_sleeping) {
     return ok(dirt_physics_wake_up(raw(), bodies.data(), bodies.size(), only_sleeping ? 1 : 0));
 }

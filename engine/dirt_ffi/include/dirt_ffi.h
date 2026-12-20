@@ -169,6 +169,13 @@ DirtStatus dirt_physics_set_joint_anchors(DirtPhysics *w, DirtJoint joint, const
 DirtStatus dirt_physics_set_poses(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n, uint8_t wake_up);
 /* body.wakeUp() on each body; with only_sleeping, only on those asleep. (ABI 8) */
 DirtStatus dirt_physics_wake_up(DirtPhysics *w, const DirtBody *bodies, size_t n, uint8_t only_sleeping);
+/* What a collider is part of: its body (0: none), whether that is dynamic, its collision groups. (ABI 8) */
+typedef struct DirtColliderInfo {
+    uint64_t body;
+    uint8_t dynamic;
+    uint32_t groups;
+} DirtColliderInfo;
+DirtStatus dirt_physics_collider_info(DirtPhysics *w, const DirtCollider *colliders, size_t n, DirtColliderInfo *out);
 /* ABI 8. The colliders of dynamic bodies a ball meets, in world.intersectionsWithShape's order (every group),
    less those of the bodies in skip; each with collider.projectPoint(centre, true), its body's mass and world
    centre of mass. *n_out receives how many; the first cap are written. */

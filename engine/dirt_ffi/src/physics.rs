@@ -739,6 +739,36 @@ pub unsafe extern "C" fn dirt_physics_wake_up(w: *mut DirtPhysics, bodies: *cons
     })
 }
 
+/// What a collider is part of, as `collider.parent()`, `parent.isDynamic()` and `collider.collisionGroups()` read it.
+#[repr(C)]
+pub struct DirtColliderInfo {
+    /// Its body (0 when it has none).
+    pub body: u64,
+    /// 1 when that body is dynamic.
+    pub dynamic: u8,
+    /// Its collision groups (membership << 16 | filter).
+    pub groups: u32,
+}
+
+/// Reads what each of `n` colliders is part of (propLoad.ts surfaceVel and onDeck). (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_collider_info(w: *mut DirtPhysics, colliders: *const u64, n: usize, out: *mut DirtColliderInfo) -> DirtStatus {
+    with_world!(w, |s| {
+        let cs = slice(colliders, n, "colliders")?;
+        let o = slice_mut(out, n, "out")?;
+        for (k, &c) in cs.iter().enumerate() {
+            let h = ColliderHandle::from_raw_parts(c as u32, (c >> 32) as u32);
+            let co = s.colliders.get(h).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no collider {c:#x}")))?;
+            let (body, dynamic) = match co.parent() {
+                Some(bh) => (body_u64(bh), s.bodies.get(bh).map_or(false, |b| b.is_dynamic())),
+                None => (0, false),
+            };
+            o[k] = DirtColliderInfo { body, dynamic: dynamic as u8, groups: co.collision_groups().memberships.bits() << 16 | co.collision_groups().filter.bits() };
+        }
+        Ok(())
+    })
+}
+
 /// One dynamic body a ball meets, and the point on its collider nearest the ball's centre.
 #[repr(C)]
 pub struct DirtBallHit {

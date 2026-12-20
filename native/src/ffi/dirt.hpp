@@ -100,6 +100,8 @@ public:
     Result<> set_poses(std::span<const DirtBody> bodies, std::span<const float> data, bool wake = true);
     /// body.wakeUp() on each body; with `only_sleeping`, only on those asleep.
     Result<> wake_up(std::span<const DirtBody> bodies, bool only_sleeping = false);
+    /// What each collider is part of: body, whether it is dynamic, collision groups.
+    Result<> collider_info(std::span<const DirtCollider> colliders, std::span<DirtColliderInfo> out);
     /// The dynamic bodies' colliders a ball meets, less the skipped bodies', with the point on each nearest the centre. (ABI 8)
     Result<std::vector<DirtBallHit>> ball_bodies(const float centre[3], float radius, std::span<const DirtBody> skip);
     Result<std::vector<DirtShapeHit>> shape_contacts(const DirtQueryShape& shape, uint32_t groups, std::span<const DirtBody> own);

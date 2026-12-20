@@ -618,6 +618,17 @@ void test_joint_calls() {
     CHECK(bool(w.wake_up(std::span(&ground, 0), true)), "an empty list is fine");
     const DirtBody gone = 0xdeadbeefull;
     CHECK(!w.wake_up(std::span(&gone, 1), false));
+    // What a collider is part of (surfaceVel, onDeck): the slab on its dynamic body, the floor on its fixed one.
+    const DirtCollider slab_c = MUST(w.add_collider(sleeper, slab));
+    const uint32_t deck_groups = (64u << 16) | 2u;
+    MUST(w.set_collider_groups(slab_c, deck_groups));
+    DirtColliderInfo info[2]{};
+    const DirtCollider both[2] = {slab_c, MUST(w.add_collider(ground, fl))};
+    MUST(w.collider_info(both, info));
+    CHECK(info[0].body == sleeper && info[0].dynamic == 1 && info[0].groups == deck_groups, "slab {} {} {}", info[0].body, info[0].dynamic, info[0].groups);
+    CHECK(info[1].body == ground && info[1].dynamic == 0, "floor {} {}", info[1].body, info[1].dynamic);
+    const DirtCollider no_c = 0xdeadbeefull;
+    CHECK(!w.collider_info(std::span(&no_c, 1), std::span(info, 1)));
 }
 
 int main(int argc, char** argv) {
