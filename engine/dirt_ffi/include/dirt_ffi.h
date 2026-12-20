@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define DIRT_FFI_ABI_VERSION 3u
+#define DIRT_FFI_ABI_VERSION 4u
 
 typedef enum DirtStatus {
     DIRT_OK = 0,
@@ -63,15 +63,24 @@ typedef struct DirtBodyDesc {
     uint8_t can_sleep;
 } DirtBodyDesc;
 
-typedef enum DirtShapeKind { DIRT_SHAPE_BALL = 0, DIRT_SHAPE_CUBOID = 1 } DirtShapeKind;
+typedef enum DirtShapeKind { DIRT_SHAPE_BALL = 0, DIRT_SHAPE_CUBOID = 1, DIRT_SHAPE_CYLINDER = 2, DIRT_SHAPE_CONVEX_HULL = 3 } DirtShapeKind;
+typedef enum DirtMassMode { DIRT_MASS_FROM_DENSITY = 0, DIRT_MASS_GIVEN = 1 } DirtMassMode;
+/* As RAPIER.ColliderDesc. The fields after restitution came in ABI 4: left zero, the collider gets
+   its mass from its density and meets every group, as in ABI 3. */
 typedef struct DirtColliderDesc {
     uint32_t shape;    /* DirtShapeKind */
-    float half[3];     /* ball: half[0] is the radius; cuboid: half extents */
+    float half[3];     /* ball: half[0] radius; cuboid: half extents; cylinder (along y): half[0] half height, half[1] radius */
     float position[3]; /* relative to the body */
     float rotation[4];
     float density;
     float friction;
     float restitution;
+    uint32_t mass_mode;    /* DirtMassMode: setDensity(density) or setMass(mass) */
+    float mass;
+    uint32_t has_groups;   /* non-zero: collision groups are `groups` (packed as groups.ts); zero: every group */
+    uint32_t groups;
+    const float *points;   /* convex hull: npoints points, 3 floats each (copied) */
+    uint32_t npoints;
 } DirtColliderDesc;
 
 /* A world with gravity[3] (m/s^2) and a fixed step dt (s), as `new RAPIER.World(g); world.timestep = dt`. */
@@ -104,6 +113,23 @@ DirtStatus dirt_physics_read_poses(DirtPhysics *w, const DirtBody *bodies, size_
 /* n rays (6 floats each: origin, direction) against all colliders, solid; out_toi[n] receives the
    time of impact or -1; out_collider[n] (may be NULL) the collider hit or UINT64_MAX. */
 DirtStatus dirt_physics_cast_rays(DirtPhysics *w, const float *rays, size_t n, float max_toi, float *out_toi, DirtCollider *out_collider);
+/* n rays, 7 floats each (origin, direction, max time of impact), as world.castRay(ray, maxToi, solid,
+   undefined, groups, undefined, excludeBody): groups (packed) filter the colliders when has_groups is
+   non-zero; colliders on exclude_body (DIRT_NONE for none) are skipped. out_toi[n] receives the time
+   of impact or -1; out_collider[n] (may be NULL) the collider hit or DIRT_NONE. (ABI 4) */
+DirtStatus dirt_physics_cast_rays_filtered(DirtPhysics *w, const float *rays, size_t n, uint8_t solid, uint8_t has_groups,
+                                           uint32_t groups, DirtBody exclude_body, float *out_toi, DirtCollider *out_collider);
+/* Moves a collider on its body: translation[3] as collider.setTranslationWrtParent, then rotation[4]
+   (x, y, z, w) as collider.setRotationWrtParent (normalised; a zero quaternion is ignored). Either may
+   be NULL. (ABI 4) */
+DirtStatus dirt_physics_set_collider_local(DirtPhysics *w, DirtCollider collider, const float *translation, const float *rotation);
+/* collider.setMass(mass). (ABI 4) */
+DirtStatus dirt_physics_set_collider_mass(DirtPhysics *w, DirtCollider collider, float mass);
+/* Velocities of n bodies, 6 floats each into out: linear x, y, z, angular x, y, z. (ABI 4) */
+DirtStatus dirt_physics_read_velocities(DirtPhysics *w, const DirtBody *bodies, size_t n, float *out);
+/* n impulses in order, as body.applyImpulseAtPoint(impulse, point, wake): bodies[k] takes the impulse
+   data[6k..6k+3] at the world point data[6k+3..6k+6]. (ABI 4) */
+DirtStatus dirt_physics_apply_impulses(DirtPhysics *w, const DirtBody *bodies, const float *data, size_t n, uint8_t wake);
 /* out[3]: bodies, colliders, dynamic bodies awake. */
 DirtStatus dirt_physics_counts(DirtPhysics *w, uint32_t *out);
 

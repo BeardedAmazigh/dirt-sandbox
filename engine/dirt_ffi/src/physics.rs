@@ -45,11 +45,13 @@ pub struct DirtBodyDesc {
 }
 
 
-/// A collider to attach: shape (ball: `half[0]` is the radius; cuboid: half extents), pose relative
-/// to its body, and material.
+/// A collider to attach: shape, pose relative to its body, mass, material and collision groups, as
+/// `RAPIER.ColliderDesc` builds one. The fields after `restitution` were added in ABI 4; all zero
+/// gives what ABI 3 gave (mass from density, every group).
 #[repr(C)]
 pub struct DirtColliderDesc {
-    /// 0 ball, 1 cuboid.
+    /// 0 ball (`half[0]` radius), 1 cuboid (half extents), 2 cylinder along y (`half[0]` half
+    /// height, `half[1]` radius), 3 convex hull of `points`.
     pub shape: u32,
     pub half: [f32; 3],
     pub position: [f32; 3],
@@ -57,6 +59,15 @@ pub struct DirtColliderDesc {
     pub density: f32,
     pub friction: f32,
     pub restitution: f32,
+    /// 0: mass from `density` (`setDensity`); 1: the collider weighs `mass` (`setMass`).
+    pub mass_mode: u32,
+    pub mass: f32,
+    /// Non-zero: `groups` holds collision groups packed as groups.ts; zero: every group.
+    pub has_groups: u32,
+    pub groups: u32,
+    /// Convex hull points, 3 floats each (copied), and how many points.
+    pub points: *const f32,
+    pub npoints: u32,
 }
 
 fn v3(a: [f32; 3]) -> Vector { Vector::new(a[0], a[1], a[2]) }
@@ -148,7 +159,7 @@ pub unsafe extern "C" fn dirt_physics_add_body(w: *mut DirtPhysics, d: *const Di
     })
 }
 
-/// Attaches a ball or box collider to a body. `out` receives the collider's handle.
+/// Attaches a collider to a body, as `world.createCollider(desc, body)`. `out` receives its handle.
 #[no_mangle]
 pub unsafe extern "C" fn dirt_physics_add_collider(w: *mut DirtPhysics, body: u64, d: *const DirtColliderDesc, out: *mut u64) -> DirtStatus {
     with_world!(w, |s| {
@@ -158,12 +169,103 @@ pub unsafe extern "C" fn dirt_physics_add_collider(w: *mut DirtPhysics, body: u6
         let parent = body_handle(body);
         if s.bodies.get(parent).is_none() { return Err(Fail(DirtStatus::ErrNotFound, format!("no body {body:#x}"))); }
         finite(&d.half, "half")?; finite(&d.position, "position")?;
-        let sizes = match d.shape { 0 => 1, 1 => 3, k => return Err(invalid(format!("no shape kind {k}"))) };
+        let sizes = match d.shape { 0 => 1, 1 => 3, 2 => 2, 3 => 0, k => return Err(invalid(format!("no shape kind {k}"))) };
         if d.half.iter().take(sizes).any(|h| *h <= 0.0) { return Err(invalid("shape sizes must be positive")); }
-        let b = if d.shape == 0 { ColliderBuilder::ball(d.half[0]) } else { ColliderBuilder::cuboid(d.half[0], d.half[1], d.half[2]) };
-        let c = b.position(Pose::from_parts(v3(d.position), quat(d.rotation)?))
-            .density(d.density).friction(d.friction).restitution(d.restitution).build();
-        *out = coll_u64(s.colliders.insert_with_parent(c, parent, &mut s.bodies));
+        let shape = match d.shape {
+            0 => SharedShape::ball(d.half[0]),
+            1 => SharedShape::cuboid(d.half[0], d.half[1], d.half[2]),
+            2 => SharedShape::cylinder(d.half[0], d.half[1]),
+            _ => {
+                let p = slice(d.points, d.npoints as usize * 3, "points")?;
+                finite(p, "points")?;
+                // As rapier.js's `RawShape.convexHull`: None (a degenerate hull) is refused.
+                let pts: Vec<_> = p.chunks(3).map(|v| Vector::new(v[0], v[1], v[2])).collect();
+                SharedShape::convex_hull(&pts).ok_or_else(|| invalid("the points make no convex hull"))?
+            }
+        };
+        let mut b = ColliderBuilder::new(shape)
+            .position(Pose::from_parts(v3(d.position), quat(d.rotation)?))
+            .friction(d.friction).restitution(d.restitution);
+        if d.has_groups != 0 { b = b.collision_groups(groups(d.groups)); }
+        b = match d.mass_mode {
+            0 => b.density(d.density),
+            1 => { if !d.mass.is_finite() { return Err(invalid("mass is not finite")); } b.mass(d.mass) }
+            k => return Err(invalid(format!("no mass mode {k}"))),
+        };
+        *out = coll_u64(s.colliders.insert_with_parent(b.build(), parent, &mut s.bodies));
+        Ok(())
+    })
+}
+
+fn collider_mut<'a>(s: &'a mut DirtPhysics, c: u64) -> Result<&'a mut Collider, Fail> {
+    let h = ColliderHandle::from_raw_parts(c as u32, (c >> 32) as u32);
+    s.colliders.get_mut(h).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no collider {c:#x}")))
+}
+
+/// Moves a collider on its body: `translation` (3 floats, may be null) as
+/// `collider.setTranslationWrtParent`, then `rotation` (x, y, z, w, may be null) as
+/// `collider.setRotationWrtParent`, which normalises it and ignores a zero quaternion. (ABI 4)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_set_collider_local(w: *mut DirtPhysics, c: u64, translation: *const f32, rotation: *const f32) -> DirtStatus {
+    with_world!(w, |s| {
+        let co = collider_mut(s, c)?;
+        if !translation.is_null() {
+            let t = slice(translation, 3, "translation")?;
+            finite(t, "translation")?;
+            co.set_translation_wrt_parent(Vector::new(t[0], t[1], t[2]));
+        }
+        if !rotation.is_null() {
+            let r = slice(rotation, 4, "rotation")?;
+            finite(r, "rotation")?;
+            let q = Rotation::from_xyzw(r[0], r[1], r[2], r[3]);
+            if q.length_squared() != 0.0 {
+                let q = q.normalize();
+                co.set_rotation_wrt_parent(q.to_scaled_axis());
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Sets a collider's mass, as `collider.setMass(m)`. (ABI 4)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_set_collider_mass(w: *mut DirtPhysics, c: u64, mass: f32) -> DirtStatus {
+    with_world!(w, |s| {
+        if !mass.is_finite() { return Err(invalid("mass is not finite")); }
+        collider_mut(s, c)?.set_mass(mass);
+        Ok(())
+    })
+}
+
+/// Reads the velocities of `n` bodies in one call: 6 floats each into `out` (linear x, y, z,
+/// angular x, y, z). (ABI 4)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_read_velocities(w: *mut DirtPhysics, bodies: *const u64, n: usize, out: *mut f32) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let o = slice_mut(out, n * 6, "out")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let b = s.bodies.get(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            let (l, a) = (b.linvel(), b.angvel());
+            o[k * 6..k * 6 + 6].copy_from_slice(&[l.x, l.y, l.z, a.x, a.y, a.z]);
+        }
+        Ok(())
+    })
+}
+
+/// Applies `n` impulses in order, as `body.applyImpulseAtPoint(impulse, point, wake)` each:
+/// `bodies[k]` takes the impulse `data[6k..6k+3]` at the world point `data[6k+3..6k+6]`. (ABI 4)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_apply_impulses(w: *mut DirtPhysics, bodies: *const u64, data: *const f32, n: usize, wake: u8) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(bodies, n, "bodies")?;
+        let d = slice(data, n * 6, "data")?;
+        finite(d, "data")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let b = s.bodies.get_mut(body_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no body {h:#x}")))?;
+            let a = &d[k * 6..k * 6 + 6];
+            b.apply_impulse_at_point(Vector::new(a[0], a[1], a[2]), Vector::new(a[3], a[4], a[5]), wake != 0);
+        }
         Ok(())
     })
 }
@@ -237,9 +339,7 @@ pub unsafe extern "C" fn dirt_physics_set_heightfield(
 #[no_mangle]
 pub unsafe extern "C" fn dirt_physics_set_collider_groups(w: *mut DirtPhysics, collider: u64, groups_packed: u32) -> DirtStatus {
     with_world!(w, |s| {
-        let h = ColliderHandle::from_raw_parts(collider as u32, (collider >> 32) as u32);
-        let c = s.colliders.get_mut(h).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no collider {collider:#x}")))?;
-        c.set_collision_groups(groups(groups_packed));
+        collider_mut(s, collider)?.set_collision_groups(groups(groups_packed));
         Ok(())
     })
 }
@@ -295,6 +395,40 @@ pub unsafe extern "C" fn dirt_physics_cast_rays(w: *mut DirtPhysics, rays: *cons
             let a = &r[k * 6..k * 6 + 6];
             let ray = Ray::new(Vector::new(a[0], a[1], a[2]), Vector::new(a[3], a[4], a[5]));
             let hit = q.cast_ray(&ray, max_toi, true);
+            toi[k] = hit.map_or(-1.0, |(_, t)| t);
+            if let Some(c) = coll.as_deref_mut() { c[k] = hit.map_or(u64::MAX, |(h, _)| coll_u64(h)); }
+        }
+        Ok(())
+    })
+}
+
+/// Casts `n` rays in one call as `world.castRay(ray, maxToi, solid, undefined, groups, undefined,
+/// excludeBody)`: `rays` holds 7 floats per ray (origin, direction, max time of impact); the query
+/// keeps colliders whose groups pass `groups` (packed, as groups.ts; with `has_groups` zero, all)
+/// and skips those on `exclude_body` (DIRT_NONE for none). `out_toi` receives the time of impact or
+/// -1; `out_collider` (may be null) the collider hit or DIRT_NONE. (ABI 4)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_cast_rays_filtered(
+    w: *mut DirtPhysics, rays: *const f32, n: usize, solid: u8, has_groups: u8, groups_packed: u32, exclude_body: u64,
+    out_toi: *mut f32, out_collider: *mut u64,
+) -> DirtStatus {
+    with_world!(w, |s| {
+        let r = slice(rays, n * 7, "rays")?;
+        let toi = slice_mut(out_toi, n, "out_toi")?;
+        let mut coll = if out_collider.is_null() { None } else { Some(slice_mut(out_collider, n, "out_collider")?) };
+        finite(r, "rays")?;
+        let filter = QueryFilter {
+            flags: QueryFilterFlags::empty(),
+            groups: if has_groups != 0 { Some(groups(groups_packed)) } else { None },
+            exclude_collider: None,
+            exclude_rigid_body: if exclude_body == u64::MAX { None } else { Some(body_handle(exclude_body)) },
+            predicate: None,
+        };
+        let q = s.broad_phase.as_query_pipeline(s.narrow_phase.query_dispatcher(), &s.bodies, &s.colliders, filter);
+        for k in 0..n {
+            let a = &r[k * 7..k * 7 + 7];
+            let ray = Ray::new(Vector::new(a[0], a[1], a[2]), Vector::new(a[3], a[4], a[5]));
+            let hit = q.cast_ray(&ray, a[6], solid != 0);
             toi[k] = hit.map_or(-1.0, |(_, t)| t);
             if let Some(c) = coll.as_deref_mut() { c[k] = hit.map_or(u64::MAX, |(h, _)| coll_u64(h)); }
         }

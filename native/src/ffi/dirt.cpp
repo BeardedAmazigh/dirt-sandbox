@@ -89,6 +89,26 @@ Result<> Physics::cast_rays(std::span<const float> rays, float max_toi, std::spa
         return std::unexpected(Error{DIRT_ERR_INVALID, "rays must be 6 floats each, with an output per ray"});
     return ok(dirt_physics_cast_rays(raw(), rays.data(), n, max_toi, toi.data(), hit.empty() ? nullptr : hit.data()));
 }
+Result<> Physics::cast_rays_filtered(std::span<const float> rays, bool solid, std::optional<uint32_t> groups,
+                                     DirtBody exclude, std::span<float> toi, std::span<DirtCollider> hit) {
+    const size_t n = rays.size() / 7;
+    if (rays.size() % 7 || toi.size() < n || (!hit.empty() && hit.size() < n))
+        return std::unexpected(Error{DIRT_ERR_INVALID, "rays must be 7 floats each, with an output per ray"});
+    return ok(dirt_physics_cast_rays_filtered(raw(), rays.data(), n, solid ? 1 : 0, groups ? 1 : 0, groups.value_or(0),
+                                              exclude, toi.data(), hit.empty() ? nullptr : hit.data()));
+}
+Result<> Physics::set_collider_local(DirtCollider c, const float* t, const float* q) {
+    return ok(dirt_physics_set_collider_local(raw(), c, t, q));
+}
+Result<> Physics::set_collider_mass(DirtCollider c, float mass) { return ok(dirt_physics_set_collider_mass(raw(), c, mass)); }
+Result<> Physics::read_velocities(std::span<const DirtBody> bodies, std::span<float> out) {
+    if (out.size() < bodies.size() * 6) return std::unexpected(Error{DIRT_ERR_INVALID, "out holds fewer than 6 floats per body"});
+    return ok(dirt_physics_read_velocities(raw(), bodies.data(), bodies.size(), out.data()));
+}
+Result<> Physics::apply_impulses(std::span<const DirtBody> bodies, std::span<const float> data, bool wake) {
+    if (data.size() != bodies.size() * 6) return std::unexpected(Error{DIRT_ERR_INVALID, "6 floats per impulse"});
+    return ok(dirt_physics_apply_impulses(raw(), bodies.data(), data.data(), bodies.size(), wake ? 1 : 0));
+}
 Result<PhysicsCounts> Physics::counts() {
     uint32_t c[3] = {};
     if (auto r = ok(dirt_physics_counts(raw(), c)); !r) return std::unexpected(r.error());

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -63,6 +64,17 @@ public:
     Result<> read_poses(std::span<const DirtBody> bodies, std::span<float> out);
     /// Many rays in one call: 6 floats per ray; toi -1 for no hit.
     Result<> cast_rays(std::span<const float> rays, float max_toi, std::span<float> toi, std::span<DirtCollider> hit = {});
+    /// Rays of 7 floats (origin, direction, max toi), filtered as world.castRay(ray, toi, solid,
+    /// undefined, groups, undefined, exclude); groups nullopt: all. toi -1 for no hit.
+    Result<> cast_rays_filtered(std::span<const float> rays, bool solid, std::optional<uint32_t> groups,
+                                DirtBody exclude, std::span<float> toi, std::span<DirtCollider> hit = {});
+    /// collider.setTranslationWrtParent / setRotationWrtParent (either may be null).
+    Result<> set_collider_local(DirtCollider c, const float* translation, const float* rotation);
+    Result<> set_collider_mass(DirtCollider c, float mass);
+    /// Velocities of many bodies: 6 floats per body (linear, angular).
+    Result<> read_velocities(std::span<const DirtBody> bodies, std::span<float> out);
+    /// Impulses applied in order: 6 floats each (impulse, world point).
+    Result<> apply_impulses(std::span<const DirtBody> bodies, std::span<const float> data, bool wake);
     Result<PhysicsCounts> counts();
     DirtPhysics* raw() const { return p_.get(); }
 

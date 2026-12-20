@@ -82,7 +82,7 @@ void test_errors() {
     d.position[1] = NAN;
     CHECK(!w.add_body(d));
     auto b = MUST(w.add_body(kDynamic));
-    DirtColliderDesc c{DIRT_SHAPE_BALL, {-1, 0, 0}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0};
+    DirtColliderDesc c{DIRT_SHAPE_BALL, {-1, 0, 0}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, 0, 0, 0, 0, nullptr, 0};
     CHECK(!w.add_collider(b, c));  // negative radius
     c.half[0] = 0.5f;
     CHECK(!w.add_collider(0xdeadbeefull, c) && dirt::last_error(DIRT_ERR_NOT_FOUND).status == DIRT_ERR_NOT_FOUND);
@@ -99,6 +99,67 @@ void test_errors() {
     CHECK(dirt_physics_new(nullptr, 1, &none) == DIRT_ERR_NULL && none == nullptr);
     std::thread([] { const float g[3] = {0, 0, 0}; DirtPhysics* p = nullptr; dirt_physics_new(g, -1, &p); }).join();
     CHECK(dirt::last_error(DIRT_ERR_NULL).message.find("gravity") != std::string::npos);
+}
+
+void test_vehicle_calls() {
+    // ABI 4: what a wheeled machine needs (chassis.ts): a hull with a given mass, massless tyre
+    // cylinders in their own groups, rays that skip the machine itself and pass a groups filter,
+    // impulses at points, colliders moved on their body, a collider's mass changed.
+    auto w = MUST(dirt::Physics::create({0, -9.81f, 0}, 1 / 60.f));
+    DirtColliderDesc ground{DIRT_SHAPE_CUBOID, {20, 0.5f, 20}, {0, -0.5f, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, 0, 0, 0, 0, nullptr, 0};
+    ground.has_groups = 1;
+    ground.groups = (1u << 16) | 0xffff;  // terrain
+    DirtBodyDesc fixed = kDynamic;
+    fixed.kind = DIRT_BODY_FIXED;
+    auto g = MUST(w.add_body(fixed));
+    auto gc = MUST(w.add_collider(g, ground));
+    DirtBodyDesc car = kDynamic;
+    car.position[1] = 2;
+    car.can_sleep = 0;
+    auto b = MUST(w.add_body(car));
+    const float hull[] = {-1, 0, -2, 1, 0, -2, -1, 0, 2, 1, 0, 2, -1, 1, -2, 1, 1, -2, -1, 1, 2, 1, 1, 2};
+    DirtColliderDesc h{DIRT_SHAPE_CONVEX_HULL, {}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.35f, 0, DIRT_MASS_GIVEN, 2300, 1,
+                       (2u << 16) | 0x4f, hull, 8};
+    MUST(w.add_collider(b, h));
+    h.npoints = 2;  // two points make no hull
+    CHECK(!w.add_collider(b, h));
+    h.npoints = 8;
+    h.mass_mode = 5;
+    CHECK(!w.add_collider(b, h));
+    DirtColliderDesc tyre{DIRT_SHAPE_CYLINDER, {0.15f, 0.35f, 0}, {0.8f, 0, 1.5f}, {0, 0, 0.70710677f, 0.70710677f}, 0, 0.8f, 0, 0, 0, 0, 0, nullptr, 0};
+    tyre.has_groups = 1;
+    tyre.groups = (2u << 16) | (8 | 2);
+    auto tc = MUST(w.add_collider(b, tyre));
+    const float t2[3] = {0.7f, 0, 1.4f}, q0[4] = {0, 0, 0, 0}, q1[4] = {0, 0.3826834f, 0, 0.9238795f};
+    MUST(w.set_collider_local(tc, t2, q0));  // a zero quaternion is ignored
+    MUST(w.set_collider_local(tc, nullptr, q1));
+    CHECK(!w.set_collider_local(0xdeadbeefull, t2, nullptr));
+    MUST(w.step());  // colliders join the query tree in a step (as in the browser)
+    // Down from 5 m over the car: unfiltered, it hits the car's roof (at y 3); excluding the car, the
+    // ground (5 m); filtered to props only, nothing.
+    const float rays[] = {0, 5, 0, 0, -1, 0, 10, 0, 5, 0, 0, -1, 0, 10, 0, 5, 0, 0, -1, 0, 10};
+    float toi[3];
+    DirtCollider hit[3];
+    MUST(w.cast_rays_filtered(std::span(rays, 7), true, std::nullopt, DIRT_NONE, std::span(toi, 1), std::span(hit, 1)));
+    CHECK(std::abs(toi[0] - 2) < 0.01f && hit[0] != gc, "{}", toi[0]);
+    MUST(w.cast_rays_filtered(rays, true, (2u << 16) | (1 | 8 | 64), b, toi, hit));
+    CHECK(std::abs(toi[0] - 5) < 1e-4f && hit[0] == gc, "{}", toi[0]);
+    MUST(w.cast_rays_filtered(std::span(rays, 7), true, (2u << 16) | 8, DIRT_NONE, std::span(toi, 1)));
+    CHECK(toi[0] == -1.0f);
+    // An impulse of 2300 N·s up through the centre lifts the 2.3 t car at 1 m/s; the tyre adds nothing.
+    const float imp[6] = {0, 2300, 0, 0, 2.5f, 0};
+    float v0[6], v[6];
+    MUST(w.read_velocities(std::span(&b, 1), v0));
+    MUST(w.apply_impulses(std::span(&b, 1), imp, true));
+    MUST(w.read_velocities(std::span(&b, 1), v));
+    CHECK(std::abs(v[1] - v0[1] - 1) < 1e-3f && std::abs(v[0]) < 1e-6f, "vy {} -> {}", v0[1], v[1]);
+    MUST(w.set_collider_mass(tc, 2300));  // now the car weighs twice as much
+    MUST(w.step());
+    MUST(w.apply_impulses(std::span(&b, 1), imp, true));
+    float v2[6];
+    MUST(w.read_velocities(std::span(&b, 1), v2));
+    CHECK(std::abs((v2[1] - v[1] + 9.81f / 60) - 0.5f) < 0.02f, "after doubling the mass: {} -> {}", v[1], v2[1]);
+    CHECK(!w.set_collider_mass(tc, NAN));
 }
 
 void test_panic() {
@@ -156,7 +217,7 @@ RapierScene build_rapier(Reader& r) {
         DirtBodyDesc d = kDynamic;
         std::copy_n(pos, 3, d.position); std::copy_n(q, 4, d.rotation); std::copy_n(vel, 3, d.linvel);
         auto b = MUST(w.add_body(d));
-        DirtColliderDesc c{box ? uint32_t(DIRT_SHAPE_CUBOID) : uint32_t(DIRT_SHAPE_BALL), {half[0], half[1], half[2]}, {0, 0, 0}, {0, 0, 0, 1}, density, friction, restitution};
+        DirtColliderDesc c{box ? uint32_t(DIRT_SHAPE_CUBOID) : uint32_t(DIRT_SHAPE_BALL), {half[0], half[1], half[2]}, {0, 0, 0}, {0, 0, 0, 1}, density, friction, restitution, 0, 0, 0, 0, nullptr, 0};
         MUST(w.add_collider(b, c));
         bodies.push_back(b);
     }
@@ -365,7 +426,7 @@ int main(int argc, char** argv) {
     data_dir = argc > 1 ? argv[1] : "tests/data";
     std::printf("dirt_ffi tests: %s\n", std::string(dirt::versions()).c_str());
     const std::pair<const char*, void (*)()> tests[] = {
-        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"views", test_views},
+        {"abi", test_abi}, {"errors", test_errors}, {"panic", test_panic}, {"vehicle calls", test_vehicle_calls}, {"views", test_views},
         {"rapier matches browser", test_rapier_matches_browser}, {"grain solver matches browser", test_slab_matches_browser},
         {"coordinator", test_coordinator}, {"threads", test_threads},
     };

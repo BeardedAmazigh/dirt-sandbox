@@ -58,7 +58,7 @@ dirt::Result<> DiagWorld::drop_bodies() {
         if (!b) return std::unexpected(b.error());
         const bool box = i % 2;
         DirtColliderDesc c{box ? uint32_t(DIRT_SHAPE_CUBOID) : uint32_t(DIRT_SHAPE_BALL),
-                           {box ? 0.3f : 0.2f, 0.2f, 0.25f}, {0, 0, 0}, {0, 0, 0, 1}, 1 + 0.1f * i, 0.6f, 0.1f};
+                           {box ? 0.3f : 0.2f, 0.2f, 0.25f}, {0, 0, 0}, {0, 0, 0, 1}, 1 + 0.1f * i, 0.6f, 0.1f, 0, 0, 0, 0, nullptr, 0};
         if (auto r = phys_.add_collider(*b, c); !r) return std::unexpected(r.error());
         bodies_.push_back(*b);
         sizes_.push_back(box ? -0.3f : 0.2f);
