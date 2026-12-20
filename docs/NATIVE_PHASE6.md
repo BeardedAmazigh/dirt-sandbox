@@ -146,3 +146,74 @@ constants.
 **WARP timing, last frame:** scene 664 ms (100 ms before 6.2), composite 14 ms. The ground's detail
 shader and the 9 shadow taps on every pixel are costly when rasterised in software. Performance
 conclusions wait for real hardware.
+
+## 6.3 Trees and ink outlines
+
+Branch `native/phase6-models`.
+
+**Tree placement, bit for bit** (`src/scenery/forest.hpp`, a port of the `Forest` constructor in
+`trees.ts`):
+- the same random generator (`noise.ts` `rng`, seed 42);
+- the same density field, fertility, species, sizes, yaws and tints, read from the map before any play.
+- The test `forest` checks all 6,493 trees against the browser's own (2,774 on the map, the rest beyond
+  the mountains). They are equal field by field.
+
+**Model packs** (`src/render/model_pack.cpp`, read with cgltf, a port of `loadModelPack`):
+- the nodes of `vegetation.glb` and `rocks.glb` with their triangles unshared and their vertex colours;
+- the face normals three.js computes, rounded the same way;
+- the measured tree sizes.
+- The test compares every node (vertex count, hashes of positions, colours and normals) and the sizes
+  with the browser's: all equal.
+
+**Drawing:**
+- **One instanced draw per species, variant and tier**, from one vertex buffer of the pack's tree
+  meshes.
+- **Colour and material:** vertex colour times the tree's tint, standard material at roughness 0.85.
+- **Tiers** round the camera's target, as `Forest.relod` sets them:
+  - within 48 m: detailed, casting shadows;
+  - within 80 m: detailed;
+  - within 160 m: the far model;
+  - beyond that: the coarsest model, which takes no shadow.
+- **Clear view:** crowns between the camera and its target are left out (`Forest.unblock`).
+- **Culling:** trees outside the picture are skipped, and those outside the sun's box stay out of the
+  shadow map.
+- **Not yet:** the trees beyond the mountains, which wait for the far terrain. Felling, colliders and
+  wood chips come with the machines.
+
+**Ink outlines** (`render.ts`):
+- **The normal and flag target:** beside the colour, the scene writes each pixel's normal and a flag:
+  0.5 for the ground, 1 for outlined objects (trees now, machines and rocks later). The water is
+  masked out, as it is in the browser's outline pass.
+- **Edge detection:** the composite reads that target and the scene's depth, and marks an edge where an
+  outlined object is the nearer side and the depth jumps by 3.5 %, the normal turns, or the flag
+  changes.
+- **The line:** it darkens the colour to 8 % at 85 % strength, fading between 60 and 220 m.
+
+**Packaging:** the packs and their credits are copied beside the program (`models/`) and into the
+preview zip.
+
+### CI results
+
+![The smoke run's last frame with the trees and outlines, on the CI runner (software GPU)](images/native_phase63_frame.png)
+
+These numbers come from a Windows runner with WARP, a software GPU. On commit `354ce3c`, **24 of 24 tests
+pass**, including the new `forest` (Linux 15 of 15).
+
+**Trees:** 2,774 on the map. Drawn this frame by tier: 4, 19, 28 and 870 (the coarsest). 36 cast
+shadows, in 30 draw calls.
+
+**Pixels:** trees 55,855, ground 689,234, water 176,493, drawn by nothing 0.
+
+**GPU memory:** the view now holds 71.1 MB (tree meshes and instances, plus the normal and flag
+target).
+
+**WARP timing, last frame:** scene 588 ms, composite 34 ms (outlines included). Again, speed has to be
+measured on real hardware.
+
+**The first trees frame showed every near tree as the same pine and the distant ones as bare trunks.**
+`SV_VertexID` does not count the draw's start vertex on every device (WARP here), so every draw read
+the first model. Each mesh's first vertex now comes in the draw constants.
+
+**One CI attempt failed in `gpu_grains`.** That is the GPU grain solver's closed-loop comparison, and
+this phase doesn't touch it. Every single-step comparison was exact. One statistic over the 10-second
+chaotic run (the lowest grain) fell just outside its tolerance. A re-run of the same commit passed.
