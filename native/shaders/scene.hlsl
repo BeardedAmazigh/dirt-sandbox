@@ -11,7 +11,11 @@
 // (sky 0, ground 1, water 2, grain 3) for the smoke checks.
 #include "common.hlsli"
 
-#define RS "CBV(b0), RootConstants(num32BitConstants=4, b1), SRV(t0), SRV(t1), SRV(t2), SRV(t3), SRV(t4), SRV(t5), SRV(t6)"
+#define RS "CBV(b0), RootConstants(num32BitConstants=4, b1), SRV(t0), SRV(t1), SRV(t2), SRV(t3), SRV(t4), SRV(t5), SRV(t6), " \
+           "DescriptorTable(SRV(t7), visibility=SHADER_VISIBILITY_PIXEL), " \
+           "StaticSampler(s0, filter=FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, addressU=TEXTURE_ADDRESS_BORDER, " \
+           "addressV=TEXTURE_ADDRESS_BORDER, borderColor=STATIC_BORDER_COLOR_OPAQUE_WHITE, comparisonFunc=COMPARISON_LESS_EQUAL, " \
+           "visibility=SHADER_VISIBILITY_PIXEL)"
 
 cbuffer Frame : register(b0) {
     row_major float4x4 view_proj;
@@ -27,6 +31,8 @@ cbuffer Frame : register(b0) {
     float3 hemi_ground;    uint verts;
     float3 sun_colour;     float grain_r;
     uint chunks;           uint n_grains;       float contour_on;   float contour_step;
+    row_major float4x4 light_view_proj;  // the sun's shadow camera (scenery.ts: 45 m either side, 1 .. 220 m)
+    float shadow_on;       float shadow_texel;  float2 pad2;
 };
 cbuffer Draw : register(b1) {
     uint first;  // this draw's first entry in the chunk list
@@ -41,6 +47,8 @@ StructuredBuffer<uint2> colours : register(t3);
 StructuredBuffer<float2> water : register(t4);   // per fine water cell: wet, depth
 StructuredBuffer<uint> chunk_list : register(t5);
 StructuredBuffer<float4> grains : register(t6);   // x, y, z, unused
+Texture2D<float> shadow_map : register(t7);
+SamplerComparisonState shadow_cmp : register(s0);
 
 static const float PI = 3.14159265358979;
 
@@ -54,10 +62,25 @@ float height(uint ix, uint iz) {
     return rock[i] + soil[i] + loose[i];
 }
 
+// The sun's shadow at a point (1 lit, 0 in shadow): three.js's DirectionalLightShadow with bias -0.0004 and
+// normal bias 0.04 (scenery.ts), filtered over 3 x 3 bilinear comparisons (PCFSoftShadowMap). Outside the
+// shadow camera's box, lit.
+float sun_shadow(float3 world, float3 normal) {
+    if (shadow_on < 0.5) return 1;
+    float4 p = mul(float4(world + normal * 0.04, 1), light_view_proj);
+    float2 uv = p.xy * float2(0.5, -0.5) + 0.5;
+    float z = p.z - 0.0004;
+    if (any(uv < 0) || any(uv > 1) || z > 1) return 1;
+    float s = 0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) s += shadow_map.SampleCmpLevelZero(shadow_cmp, uv + float2(x, y) * shadow_texel, z);
+    return s / 9;
+}
+
 // three.js: irradiance from the hemisphere and the sun, times the Lambert BRDF (albedo / pi).
-float3 lit(float3 albedo, float3 n) {
+float3 lit(float3 albedo, float3 n, float shadow) {
     float3 hemi = lerp(hemi_ground, hemi_sky, 0.5 * n.y + 0.5) * hemi_intensity;
-    float3 sun = sun_colour * sun_intensity * saturate(dot(n, sun_dir));
+    float3 sun = sun_colour * sun_intensity * saturate(dot(n, sun_dir)) * shadow;
     return albedo / PI * (hemi + sun);
 }
 // three.js Fog: linear in view depth, with a smoothstep.
@@ -226,7 +249,7 @@ float wet_at(float2 xz) {
 }
 // three.js MeshStandardMaterial, direct light: Lambert plus GGX (Smith-correlated visibility, Schlick
 // Fresnel from 0.04); the hemisphere adds diffuse only (no environment map, so no indirect specular).
-float3 lit_standard(float3 albedo, float3 n, float roughness, float3 world) {
+float3 lit_standard(float3 albedo, float3 n, float roughness, float3 world, float shadow) {
     float3 v = normalize(eye - world);
     float3 l = sun_dir, h = normalize(l + v);
     float nl = saturate(dot(n, l)), nv = saturate(abs(dot(n, v)) + 1e-5), nh = saturate(dot(n, h)), vh = saturate(dot(v, h));
@@ -240,7 +263,7 @@ float3 lit_standard(float3 albedo, float3 n, float roughness, float3 world) {
     float fres = exp2((-5.55473 * vh - 6.98316) * vh);
     float3 F = 0.04 * (1 - fres) + fres;
     float3 hemi = lerp(hemi_ground, hemi_sky, 0.5 * n.y + 0.5) * hemi_intensity;
-    float3 sun = sun_colour * sun_intensity * nl;
+    float3 sun = sun_colour * sun_intensity * nl * shadow;
     return albedo / PI * (hemi + sun) + F * (Vis * D) * sun;
 }
 
@@ -317,9 +340,10 @@ Targets ground_ps(GroundOut i) {
         colour = lerp(colour, inkC, ink * (1.0 - bareK * 0.4));
     }
     float roughness = lerp(0.95, 0.42, gWet * 0.8);
+    float shadow = sun_shadow(wp, normalize(i.normal));
     if (gDirt > 0.0) n = normalize(n + gBump);
     Targets o;
-    o.colour = float4(fogged(lit_standard(colour, n, roughness, wp), wp), 1);
+    o.colour = float4(fogged(lit_standard(colour, n, roughness, wp, shadow), wp), 1);
     o.what = 1;
     return o;
 }
@@ -370,7 +394,7 @@ Targets water_ps(WaterOut i) {
     float3 v = normalize(eye - i.world);
     float fresnel = 0.02 + 0.98 * pow(1 - saturate(dot(n, v)), 5);
     float3 body = lerp(float3(0.06, 0.18, 0.17), float3(0.015, 0.06, 0.07), saturate(i.depth * 0.8));
-    float3 col = lerp(lit(body, n), lerp(sky_horizon, sky_top, 0.35), fresnel);
+    float3 col = lerp(lit(body, n, 1), lerp(sky_horizon, sky_top, 0.35), fresnel);
     Targets o;
     o.colour = float4(fogged(col, i.world), lerp(0.55, 0.9, saturate(i.depth * 1.2)));
     o.what = 2;
@@ -408,7 +432,7 @@ Targets grains_ps(GrainOut i) {
     float3 n = normalize(cross(ddy(i.world), ddx(i.world)));
     if (dot(n, eye - i.world) < 0) n = -n;
     Targets o;
-    o.colour = float4(fogged(lit(i.tint, n), i.world), 1);
+    o.colour = float4(fogged(lit(i.tint, n, sun_shadow(i.world, n)), i.world), 1);
     o.what = 3;
     return o;
 }

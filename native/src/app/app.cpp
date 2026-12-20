@@ -549,8 +549,8 @@ void App::world_overlay() {
     ImGui::Text("Trench water depth: %.2f m", double(sim_->depth_at(demo_.x, demo_.z + demo_.dir * 5)));
     {
         const auto& r = renderer_->stats();
-        ImGui::Text("View: chunks %u / %u / %u / %u by detail, %u outside the picture; %.2f M ground triangles",
-                    r.chunks[0], r.chunks[1], r.chunks[2], r.chunks[3], r.culled, r.triangles / 1e6);
+        ImGui::Text("View: chunks %u / %u / %u / %u by detail, %u outside the picture; %.2f M ground triangles; %u chunks cast shadows",
+                    r.chunks[0], r.chunks[1], r.chunks[2], r.chunks[3], r.culled, r.triangles / 1e6, r.shadow_chunks);
         ImGui::Text("  ground colours: whole map in %.0f ms at start; %.2f ms this frame; %.1f M vertices recoloured, %.1f MB up",
                     r.startup_colour_ms, r.colour_ms, r.recoloured / 1e6, r.uploaded_bytes / 1048576.0);
     }
@@ -609,6 +609,7 @@ void App::smoke_checks() {
     const auto& rs = renderer_->stats();
     expect(rs.chunks[0] > 0 && rs.culled > 0, std::format("chunks {} {} {} {}, {} culled", rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled));
     expect(rs.recoloured > 0, "the ground was never recoloured");
+    expect(rs.shadow_chunks > 0, "no chunk was drawn into the shadow map");
 }
 
 gpu::Result<> App::capture_check() {
@@ -805,7 +806,7 @@ void App::write_report(int exit_code) {
         const auto& rs = renderer_->stats();
         scene = std::format(
             R"J("scene": "phase 6 view of the world (scripted river-bank trench)",
-  "view": {{"chunks_by_detail": [{}, {}, {}, {}], "chunks_culled": {}, "ground_triangles": {}, "startup_colour_ms": {:.1f},
+  "view": {{"chunks_by_detail": [{}, {}, {}, {}], "chunks_culled": {}, "shadow_chunks": {}, "ground_triangles": {}, "startup_colour_ms": {:.1f},
             "recoloured_vertices": {}, "colour_uploaded_mb": {:.3f}, "camera": [{:.2f}, {:.2f}, {:.2f}]}},
   "world": {{"steps": {}, "frames": {}, "collider_tiles_rebuilt": {}, "rapier_bodies": {}, "rapier_colliders": {},
             "last_step_ms": {{"scene": {:.4f}, "grains": {:.4f}, "rapier": {:.4f}, "slumping": {:.4f}}}, "colliders_ms": {:.4f}}},
@@ -813,7 +814,7 @@ void App::write_report(int exit_code) {
   "water": {{"ticks": {}, "bands": {}, "ground_uploads": {}, "ground_uploaded_mb": {:.3f}, "trench_depth_m": {:.3f},
             "gpu_mb": {:.1f}, "tiles_worked": {}, "tiles_total": {}}},
   "gpu_memory_mb": {{"water": {:.1f}, "ground_mirror": {:.1f}, "grains": {:.1f}, "view": {:.1f}, "tracked_total": {:.1f}}},)J",
-            rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled, rs.triangles, rs.startup_colour_ms, rs.recoloured,
+            rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled, rs.shadow_chunks, rs.triangles, rs.startup_colour_ms, rs.recoloured,
             rs.uploaded_bytes / 1048576.0, cam_.target.x, cam_.target.y, cam_.target.z,
             s.steps, s.frames, s.tiles_rebuilt, rc ? rc->bodies : 0, rc ? rc->colliders : 0, s.actors_ms, s.grains_ms,
             s.rapier_ms, s.relax_ms, s.colliders_ms, gpu_grains_ ? "gpu" : "cpu", sim_->grains().count(), demo_.spilled,

@@ -11,9 +11,12 @@ namespace {
 using terrain::colour::hex;
 constexpr uint32_t kFrames = gpu::FrameRing::kFrames;
 constexpr int kChunks = Renderer::Terrain::N / render::kChunkCells;  // 32 a side
-constexpr uint32_t kConstBytes = 256;                                 // FrameConstants: one CBV block
+constexpr uint32_t kConstBytes = 512;                                 // FrameConstants, in 256-byte CBV blocks
 constexpr uint32_t kListBytes = kChunks * kChunks * 4;
-constexpr uint32_t kSlotBytes = kConstBytes + kListBytes;             // a multiple of 256
+// Per frame in flight: the main constants, the shadow pass's (the same with the sun's matrix as view_proj),
+// the main chunk list, the shadow chunk list.
+constexpr uint32_t kLightAt = kConstBytes, kListAt = 2 * kConstBytes, kShadowListAt = kListAt + kListBytes;
+constexpr uint32_t kSlotBytes = kShadowListAt + kListBytes;
 static_assert(kSlotBytes % 256 == 0);
 
 // scene.hlsl's cbuffer Frame.
@@ -35,8 +38,13 @@ struct FrameConstants {
     F3 sun_colour;     float grain_r;
     uint32_t chunks, n_grains;
     float contour_on, contour_step;
+    float light_view_proj[16];
+    float shadow_on, shadow_texel, pad2[2];
 };
-static_assert(sizeof(FrameConstants) == 256 && sizeof(FrameConstants) <= kConstBytes);
+static_assert(sizeof(FrameConstants) == 336 && sizeof(FrameConstants) <= kConstBytes);
+
+// scenery.ts: the sun's shadow camera, 45 m either side of the camera's target, from 1 to 220 m.
+constexpr double kShadowHalf = 45, kShadowNear = 1, kShadowFar = 220;
 F3 f3(const render::Vec3& v) { return {float(v.x), float(v.y), float(v.z)}; }
 F3 f3(const terrain::Rgb& c) { return {float(c.r), float(c.g), float(c.b)}; }
 
@@ -45,7 +53,7 @@ struct DrawConstants {
 };
 
 // Root parameters of scene.hlsl: CBV b0, 4 constants b1, SRVs t0..t6.
-enum : uint32_t { kCbv = 0, kDraw = 1, kRock = 2, kSoil, kLoose, kColours, kWater, kList, kGrains };
+enum : uint32_t { kCbv = 0, kDraw = 1, kRock = 2, kSoil, kLoose, kColours, kWater, kList, kGrains, kShadowMap };
 }  // namespace
 
 gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
@@ -138,6 +146,21 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         auto water = gpu::graphics_pipeline(dv, g, L"water");
         if (!water) return std::unexpected(water.error());
         r->water_ = std::move(*water);
+        // Into the shadow map: depth only, nearer wins (not reversed), no pixel shader.
+        gpu::GraphicsDesc s;
+        s.root = g.root;
+        s.targets = 0;
+        s.depth_format = kDepth;
+        s.depth_test = s.depth_write = true;
+        s.depth_func = D3D12_COMPARISON_FUNC_LESS;
+        s.vs = gpu::shaders::scene_ground_vs();
+        auto gs = gpu::graphics_pipeline(dv, s, L"ground shadow");
+        if (!gs) return std::unexpected(gs.error());
+        r->ground_shadow_ = std::move(*gs);
+        s.vs = gpu::shaders::scene_grains_vs();
+        auto ss = gpu::graphics_pipeline(dv, s, L"grains shadow");
+        if (!ss) return std::unexpected(ss.error());
+        r->grains_shadow_ = std::move(*ss);
         auto comp = gpu::compute_pipeline(dv, gpu::shaders::composite_cs(), L"composite");
         if (!comp) return std::unexpected(comp.error());
         r->composite_ = std::move(*comp);
@@ -145,16 +168,35 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
 
     // ---- Targets and their descriptors.
     auto rtv = gpu::DescriptorHeap::create(dv, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2, false);
-    auto dsv = gpu::DescriptorHeap::create(dv, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
+    auto dsv = gpu::DescriptorHeap::create(dv, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2, false);
     if (!rtv) return std::unexpected(rtv.error());
     if (!dsv) return std::unexpected(dsv.error());
     r->rtv_.emplace(std::move(*rtv));
     r->dsv_.emplace(std::move(*dsv));
-    auto a = r->rtv_->alloc(), b2 = r->rtv_->alloc(), c = r->dsv_->alloc();
-    auto s0 = srv.alloc(), s1 = srv.alloc();
-    if (!a || !b2 || !c || !s0 || !s1) return std::unexpected(gpu::Error{E_OUTOFMEMORY, "scene descriptors"});
+    auto a = r->rtv_->alloc(), b2 = r->rtv_->alloc(), c = r->dsv_->alloc(), c2 = r->dsv_->alloc();
+    auto s0 = srv.alloc(), s1 = srv.alloc(), s2 = srv.alloc();
+    if (!a || !b2 || !c || !c2 || !s0 || !s1 || !s2) return std::unexpected(gpu::Error{E_OUTOFMEMORY, "scene descriptors"});
     r->hdr_srv_ = *s0;
     r->what_srv_ = *s1;
+    r->shadow_srv_ = *s2;
+
+    // ---- The shadow map: written as depth, read as a float texture.
+    {
+        auto sm = d.texture2d(kShadowSize, kShadowSize, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"sun shadow map");
+        if (!sm) return std::unexpected(sm.error());
+        r->shadow_ = std::move(*sm);
+        D3D12_DEPTH_STENCIL_VIEW_DESC dd{};
+        dd.Format = DXGI_FORMAT_D32_FLOAT;
+        dd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+        dv->CreateDepthStencilView(r->shadow_.get(), &dd, r->dsv_->at(1).cpu);
+        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = DXGI_FORMAT_R32_FLOAT;
+        sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sd.Texture2D.MipLevels = 1;
+        dv->CreateShaderResourceView(r->shadow_.get(), &sd, r->shadow_srv_.cpu);
+    }
     if (auto e = r->create_targets(w, h); !e) return std::unexpected(e.error());
     return r;
 }
@@ -165,6 +207,7 @@ Renderer::~Renderer() {
     if (frame_map_) frame_buf_.res->Unmap(0, nullptr);
     if (srv_ && hdr_srv_.index != UINT32_MAX) srv_->free(hdr_srv_.index);
     if (srv_ && what_srv_.index != UINT32_MAX) srv_->free(what_srv_.index);
+    if (srv_ && shadow_srv_.index != UINT32_MAX) srv_->free(shadow_srv_.index);
 }
 
 gpu::Result<> Renderer::create_targets(uint32_t w, uint32_t h) {
@@ -277,8 +320,10 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     uint8_t* region = frame_map_ + size_t(slot) * kSlotBytes;
     const auto& c = v.camera;
     const auto m = c.view_proj();
+    const render::Vec3 sun_offset{-55, 48, 38};  // SUN_OFFSET (main.ts): the sun follows the camera's target
+    const auto lm = render::light_view_proj(v.lod_centre + sun_offset, v.lod_centre, kShadowHalf, kShadowNear, kShadowFar);
     {
-        const auto sun = render::normalize({-55, 48, 38});  // SUN_OFFSET (main.ts), and the sky's sunDir
+        const auto sun = render::normalize(sun_offset);  // and the sky's sunDir
         FrameConstants k{};
         std::memcpy(k.view_proj, m.m.data(), sizeof k.view_proj);
         k.eye = f3(c.eye);
@@ -307,12 +352,17 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         k.n_grains = v.n_grains;
         k.contour_on = v.contours ? 1.f : 0.f;
         k.contour_step = 1.f;  // the browser's default spacing (1 m)
+        std::memcpy(k.light_view_proj, lm.m.data(), sizeof k.light_view_proj);
+        k.shadow_on = v.shadows ? 1.f : 0.f;
+        k.shadow_texel = 1.f / float(kShadowSize);
         std::memcpy(region, &k, sizeof k);
+        std::memcpy(k.view_proj, lm.m.data(), sizeof k.view_proj);  // the shadow pass draws from the sun
+        std::memcpy(region + kLightAt, &k, sizeof k);
     }
-    std::array<uint32_t, 4> first{};
+    std::array<uint32_t, 4> first{}, shadow_first{}, shadow_count{};
     {
-        std::array<std::vector<uint32_t>, 4> by_lod;
-        const render::Frustum fr(m);
+        std::array<std::vector<uint32_t>, 4> by_lod, shadow_lod;
+        const render::Frustum fr(m), lfr(lm);
         const double span = render::kChunkCells * T::CELL;
         stats_.culled = 0;
         for (int cz = 0; cz < kChunks; ++cz)
@@ -321,13 +371,25 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
                 // Skirts hang up to 7.8 m below; water stands a few metres above at most.
                 const render::Vec3 lo{-T::HALF + cx * span, double(y[0]) - 8, -T::HALF + cz * span};
                 const render::Vec3 hi{lo.x + span, double(y[1]) + 4, lo.z + span};
+                // Casters at the main view's level of detail, so the ground shades itself as it is drawn.
+                const auto lod = size_t(render::chunk_lod(cx, cz, v.lod_centre.x, v.lod_centre.z, T::CELL, T::HALF));
+                if (v.shadows && lfr.overlaps(lo, hi)) shadow_lod[lod].push_back(uint32_t(cz * kChunks + cx));
                 if (!fr.overlaps(lo, hi)) {
                     ++stats_.culled;
                     continue;
                 }
-                by_lod[size_t(render::chunk_lod(cx, cz, v.lod_centre.x, v.lod_centre.z, T::CELL, T::HALF))].push_back(uint32_t(cz * kChunks + cx));
+                by_lod[lod].push_back(uint32_t(cz * kChunks + cx));
             }
-        auto* list = reinterpret_cast<uint32_t*>(region + kConstBytes);
+        auto* slist = reinterpret_cast<uint32_t*>(region + kShadowListAt);
+        uint32_t sat = 0;
+        for (size_t lod = 0; lod < 4; ++lod) {
+            shadow_first[lod] = sat;
+            shadow_count[lod] = uint32_t(shadow_lod[lod].size());
+            std::memcpy(slist + sat, shadow_lod[lod].data(), shadow_lod[lod].size() * 4);
+            sat += shadow_count[lod];
+        }
+        stats_.shadow_chunks = sat;
+        auto* list = reinterpret_cast<uint32_t*>(region + kListAt);
         uint32_t at = 0;
         stats_.triangles = 0;
         for (size_t lod = 0; lod < 4; ++lod) {
@@ -351,6 +413,51 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         reads[k]->transition(cl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     colours_.transition(cl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cl->SetGraphicsRootSignature(sky_.root.Get());
+    cl->SetGraphicsRootShaderResourceView(kRock, gr.rock->res->GetGPUVirtualAddress());
+    cl->SetGraphicsRootShaderResourceView(kSoil, gr.soil->res->GetGPUVirtualAddress());
+    cl->SetGraphicsRootShaderResourceView(kLoose, gr.loose->res->GetGPUVirtualAddress());
+    cl->SetGraphicsRootShaderResourceView(kColours, colours_.res->GetGPUVirtualAddress());
+    cl->SetGraphicsRootShaderResourceView(kWater, wg.water().state().res->GetGPUVirtualAddress());
+    // With no grains, any valid address will do: the grain pass draws nothing.
+    cl->SetGraphicsRootShaderResourceView(kGrains, v.grains ? v.grains : base);
+    auto chunks = [&](const gpu::Pipeline& p, uint32_t kind, const std::array<uint32_t, 4>& at, const std::array<uint32_t, 4>& n) {
+        cl->SetPipelineState(p.pso.Get());
+        for (size_t lod = 0; lod < 4; ++lod) {
+            if (!n[lod]) continue;
+            const uint32_t step = uint32_t(render::kLodSteps[lod]);
+            const DrawConstants dc{at[lod], step, uint32_t(render::kChunkCells) / step, kind};
+            cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
+            D3D12_INDEX_BUFFER_VIEW ib{index_[lod].res->GetGPUVirtualAddress(), index_count_[lod] * 2, DXGI_FORMAT_R16_UINT};
+            cl->IASetIndexBuffer(&ib);
+            cl->DrawIndexedInstanced(index_count_[lod], n[lod], 0, 0, 0);
+        }
+    };
+
+    // ---- The sun's shadow map: the ground's chunks and the grains, as depth seen from the sun.
+    {
+        gpu::Marker ms(cl, L"Shadow map");
+        shadow_.transition(cl, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        const auto sdsv = dsv_->at(1).cpu;
+        cl->OMSetRenderTargets(0, nullptr, FALSE, &sdsv);
+        cl->ClearDepthStencilView(sdsv, D3D12_CLEAR_FLAG_DEPTH, 1.f, 0, 0, nullptr);
+        if (v.shadows) {
+            D3D12_VIEWPORT svp{0, 0, float(kShadowSize), float(kShadowSize), 0, 1};
+            D3D12_RECT ssc{0, 0, LONG(kShadowSize), LONG(kShadowSize)};
+            cl->RSSetViewports(1, &svp);
+            cl->RSSetScissorRects(1, &ssc);
+            cl->SetGraphicsRootConstantBufferView(kCbv, base + kLightAt);
+            cl->SetGraphicsRootShaderResourceView(kList, base + kShadowListAt);
+            chunks(ground_shadow_, 1, shadow_first, shadow_count);
+            if (v.n_grains) {
+                cl->SetPipelineState(grains_shadow_.pso.Get());
+                cl->DrawInstanced(24, v.n_grains, 0, 0);
+            }
+        }
+        shadow_.transition(cl, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
+
     hdr_.transition(cl, D3D12_RESOURCE_STATE_RENDER_TARGET);
     what_.transition(cl, D3D12_RESOURCE_STATE_RENDER_TARGET);
     const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[2] = {rtv_->at(0).cpu, rtv_->at(1).cpu};
@@ -361,41 +468,21 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     D3D12_RECT sc{0, 0, LONG(w_), LONG(h_)};
     cl->RSSetViewports(1, &vp);
     cl->RSSetScissorRects(1, &sc);
-    cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    cl->SetGraphicsRootSignature(sky_.root.Get());
     cl->SetGraphicsRootConstantBufferView(kCbv, base);
-    cl->SetGraphicsRootShaderResourceView(kRock, gr.rock->res->GetGPUVirtualAddress());
-    cl->SetGraphicsRootShaderResourceView(kSoil, gr.soil->res->GetGPUVirtualAddress());
-    cl->SetGraphicsRootShaderResourceView(kLoose, gr.loose->res->GetGPUVirtualAddress());
-    cl->SetGraphicsRootShaderResourceView(kColours, colours_.res->GetGPUVirtualAddress());
-    cl->SetGraphicsRootShaderResourceView(kWater, wg.water().state().res->GetGPUVirtualAddress());
-    cl->SetGraphicsRootShaderResourceView(kList, base + kConstBytes);
-    // With no grains, any valid address will do: the grain pass draws nothing.
-    cl->SetGraphicsRootShaderResourceView(kGrains, v.grains ? v.grains : base);
+    cl->SetGraphicsRootShaderResourceView(kList, base + kListAt);
+    cl->SetGraphicsRootDescriptorTable(kShadowMap, shadow_srv_.gpu);
     DrawConstants none{0, 1, 1, 0};
     cl->SetGraphicsRoot32BitConstants(kDraw, 4, &none, 0);
 
     cl->SetPipelineState(sky_.pso.Get());
     cl->DrawInstanced(3, 1, 0, 0);
 
-    auto chunks = [&](const gpu::Pipeline& p, uint32_t kind) {
-        cl->SetPipelineState(p.pso.Get());
-        for (size_t lod = 0; lod < 4; ++lod) {
-            if (!stats_.chunks[lod]) continue;
-            const uint32_t step = uint32_t(render::kLodSteps[lod]);
-            const DrawConstants dc{first[lod], step, uint32_t(render::kChunkCells) / step, kind};
-            cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
-            D3D12_INDEX_BUFFER_VIEW ib{index_[lod].res->GetGPUVirtualAddress(), index_count_[lod] * 2, DXGI_FORMAT_R16_UINT};
-            cl->IASetIndexBuffer(&ib);
-            cl->DrawIndexedInstanced(index_count_[lod], stats_.chunks[lod], 0, 0, 0);
-        }
-    };
-    chunks(ground_, 1);
+    chunks(ground_, 1, first, stats_.chunks);
     if (v.n_grains) {
         cl->SetPipelineState(grains_.pso.Get());
         cl->DrawInstanced(24, v.n_grains, 0, 0);
     }
-    chunks(water_, 2);
+    chunks(water_, 2, first, stats_.chunks);
     for (int k = 0; k < 4; ++k) reads[k]->transition(cl, was[k]);
     timer.end(cl, slot);
 
@@ -425,7 +512,7 @@ uint64_t Renderer::bytes() const {
         const auto desc = r.res->GetDesc();
         return dev_->raw()->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
     };
-    uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(frame_buf_);
+    uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(shadow_) + alloc(frame_buf_);
     for (const auto& i : index_) b += alloc(i);
     for (auto s : up_size_) b += s;
     return b;

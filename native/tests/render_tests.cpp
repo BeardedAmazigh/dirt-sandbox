@@ -89,6 +89,23 @@ int main() {
         expect(!fr.overlaps(aside - render::Vec3{1, 1, 1}, aside + render::Vec3{1, 1, 1}), "nor one far to the side");
         expect(fr.overlaps(eye - render::Vec3{1, 1, 1}, eye + render::Vec3{1, 1, 1}), "a box round the eye is");
 
+        // The sun's shadow camera: the target in the middle at its distance, the box's edges at +-1.
+        {
+            const render::Vec3 sun_eye = target + render::Vec3{-55, 48, 38};
+            const auto L = render::light_view_proj(sun_eye, target, 45, 1, 220);
+            const auto lt = L.apply(target);
+            const double dist = std::sqrt(55.0 * 55 + 48 * 48 + 38 * 38);
+            expect(std::fabs(lt[0]) < 1e-5 && std::fabs(lt[1]) < 1e-5 && std::fabs(lt[3] - 1) < 1e-9, "light: target in the middle");
+            expect(std::fabs(lt[2] - (dist - 1) / 219) < 1e-6, std::format("light depth {}", lt[2]));
+            const auto lc = render::Camera::look_at(sun_eye, target, 1);
+            const auto edge = L.apply(target + lc.right * 45 + lc.up * 45);
+            expect(std::fabs(edge[0] - 1) < 1e-5 && std::fabs(edge[1] - 1) < 1e-5, "light: box edges");
+            const render::Frustum lf(L);
+            expect(lf.overlaps(target - render::Vec3{1, 1, 1}, target + render::Vec3{1, 1, 1}), "light: target in its box");
+            const auto far_side = target + lc.right * 60;
+            expect(!lf.overlaps(far_side - render::Vec3{1, 1, 1}, far_side + render::Vec3{1, 1, 1}), "light: outside its box");
+        }
+
         render::OrbitCamera o;
         o.target = {1, 2, 3};
         const auto e = o.eye([](double, double) { return -1e9; });

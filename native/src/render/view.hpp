@@ -80,6 +80,27 @@ struct Camera {
     }
 };
 
+/// A directional light's shadow camera (three.js OrthographicCamera, as DirectionalLightShadow uses it): from
+/// `eye` towards `target`, a box `half` metres either side, depth 0 at `near_m` to 1 at `far_m` (not reversed).
+inline Mat4 light_view_proj(const Vec3& eye, const Vec3& target, double half, double near_m, double far_m) {
+    const Camera c = Camera::look_at(eye, target, 1);
+    auto k = [](const Vec3& v, int r) { return r == 0 ? v.x : r == 1 ? v.y : v.z; };
+    const double s = 1 / half, a = 1 / (far_m - near_m);
+    Mat4 m;
+    // view: v = (dot(p - eye, right), dot(p - eye, up), dot(p - eye, forward) = distance); clip = (v.x s, v.y s, (d - near) a, 1).
+    for (int r = 0; r < 3; ++r) {
+        m.at(r, 0) = float(s * k(c.right, r));
+        m.at(r, 1) = float(s * k(c.up, r));
+        m.at(r, 2) = float(a * k(c.forward, r));
+        m.at(r, 3) = 0;
+    }
+    m.at(3, 0) = float(-s * dot(eye, c.right));
+    m.at(3, 1) = float(-s * dot(eye, c.up));
+    m.at(3, 2) = float(a * (-dot(eye, c.forward) - near_m));
+    m.at(3, 3) = 1;
+    return m;
+}
+
 /// The six planes of a view_proj matrix (reversed depth), to skip boxes wholly outside the picture.
 struct Frustum {
     std::array<std::array<double, 4>, 6> planes{};  // a x + b y + c z + d >= 0 inside

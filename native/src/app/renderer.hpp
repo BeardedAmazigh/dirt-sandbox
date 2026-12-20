@@ -6,8 +6,8 @@
 //     colorFor, bit for bit, packed), rebuilt on the CPU over each frame's changed rectangle and uploaded;
 //   - into a linear HDR target with reversed depth, then the browser's composite (ACES, grade, vignette,
 //     sRGB) into the app's frame texture, which the app blits and draws its overlay over.
-// Not yet (later Phase 6 steps): the ground's detail shader (groundMaterial), shadows, ink outlines,
-// watershade, models.
+// Phase 6.2: the ground's detail shader (groundMaterial) and the sun's shadows (a 2048 x 2048 depth map from
+// the sun, as scenery.ts sets it up). Not yet: ink outlines, watershade, models.
 #pragma once
 
 #include "core/jobs.hpp"
@@ -29,6 +29,7 @@ class Renderer {
 public:
     using Terrain = sim::World::Terrain;
     static constexpr DXGI_FORMAT kHdr = DXGI_FORMAT_R16G16B16A16_FLOAT, kWhat = DXGI_FORMAT_R8_UINT, kDepth = DXGI_FORMAT_D32_FLOAT;
+    static constexpr uint32_t kShadowSize = 2048;  // scenery.ts: shadow.mapSize 2048
 
     /// Colours the whole map, uploads it, builds the pipelines and targets. `srv` is the app's shader-visible heap.
     static gpu::Result<std::unique_ptr<Renderer>> create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
@@ -43,6 +44,7 @@ public:
         uint32_t n_grains = 0;
         float grain_r = 0.05f;
         bool contours = true;                 // the browser's topographic lines (on by default, C toggles)
+        bool shadows = true;                  // the sun's shadows
     };
     /// Records the frame: the colours of `changed` (a vertex rectangle, inclusive) rebuilt and uploaded, the
     /// scene drawn, and the composite written to `out` (left in UNORDERED_ACCESS).
@@ -53,6 +55,7 @@ public:
     struct Stats {
         std::array<uint32_t, 4> chunks{};      // drawn this frame, by level of detail
         uint32_t culled = 0;                   // outside the picture
+        uint32_t shadow_chunks = 0;            // drawn into the shadow map this frame
         uint64_t triangles = 0;                // ground, this frame (water draws as many again)
         uint64_t recoloured = 0, uploaded_bytes = 0;  // vertices and bytes, all frames
         double colour_ms = 0;                  // CPU, this frame
@@ -83,10 +86,10 @@ private:
     uint8_t* frame_map_ = nullptr;
     std::array<gpu::Resource, 4> index_;
     std::array<uint32_t, 4> index_count_{};
-    gpu::Pipeline sky_, ground_, water_, grains_, composite_;
-    gpu::Resource hdr_, what_, depth_;
+    gpu::Pipeline sky_, ground_, water_, grains_, composite_, ground_shadow_, grains_shadow_;
+    gpu::Resource hdr_, what_, depth_, shadow_;
     std::optional<gpu::DescriptorHeap> rtv_, dsv_;
-    gpu::DescriptorHeap::Slot hdr_srv_, what_srv_;
+    gpu::DescriptorHeap::Slot hdr_srv_, what_srv_, shadow_srv_;
     uint32_t w_ = 0, h_ = 0;
     std::vector<std::array<float, 2>> chunk_y_;  // lowest and highest ground of each chunk
     Stats stats_;
