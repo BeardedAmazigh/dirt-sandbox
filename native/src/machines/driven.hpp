@@ -80,6 +80,7 @@ public:
             if (e.recovery)
                 for (size_t h = 0; h < e.recovery->hooks.size() && h < 2; ++h) part(h == 0 ? "recovery hook L" : "recovery hook R", &e.recovery->hooks[h].world);
             if (e.transporter) part("transporter trailer", &e.transporter->trailer_world);
+            if (e.dozer) e.dozer->prop_relief = 0.45;  // the game's dozers: rocks piled at the blade push back less
             static const Mat4 world_origin{};  // the ropes are posed in world space
             if (e.crane || e.recovery) part(name + " ropes", &world_origin);
             if (e.chassis) e.chassis->water_at = [&world](double x, double z) { return double(world.depth_at(x, z)); };
@@ -89,7 +90,11 @@ public:
             list_.push_back(std::move(e));
         };
         // The browser's spawn spots (main.ts), as the Fleet uses.
-        if (fleet.excavator) add("excavator", std::make_unique<Excavator>(world, *fleet.excavator, 4, 6, PI * 0.85));
+        if (fleet.excavator) {
+            ExcavatorSpec game;
+            game.travel_scale = 1.3;  // the game's excavator travels and turns 30 % faster than the browser's
+            add("excavator", std::make_unique<Excavator>(world, *fleet.excavator, 4, 6, PI * 0.85, game));
+        }
         if (fleet.loader) add("loader", std::make_unique<WheelLoader>(world, *fleet.loader, -7, 13, -PI * 0.25));
         if (fleet.backhoe) add("backhoe", std::make_unique<BackhoeLoader>(world, *fleet.backhoe, 9, 17, PI * 0.4));
         if (fleet.dozer) add("dozer BZ-24", std::make_unique<Dozer>(world, stones_, *fleet.dozer, 30, -1.5, PI * 0.25));

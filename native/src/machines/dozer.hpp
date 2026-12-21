@@ -111,6 +111,10 @@ public:
     Rig& model() override { return rig.rig; }
     double bucket_capacity() const { return spec.capacity; }
     const ToolPush* push() const { return push_ ? &*push_ : nullptr; }
+    /// Share of the boulders' and stones' push-back on the blade that reaches the machine: 1 in the parity tests
+    /// (the browser's); the native game's dozers take 0.45, so a pile of rocks in front of the blade no longer
+    /// stalls them (a tuning the player asked for).
+    double prop_relief = 1;
 
     void step(double dt, const Input& in) override {
         must(read_body());
@@ -400,6 +404,7 @@ inline bool Dozer::prop_reaction(double dt) {
         ++n;
     }
     if (imp.length_sq() < 1e-6 || !n) return false;
+    imp.multiply_scalar(prop_relief);
     return tool_reaction(imp.divide_scalar(three::jmax(dt, 1e-4)), at.divide_scalar(n), dt);
 }
 

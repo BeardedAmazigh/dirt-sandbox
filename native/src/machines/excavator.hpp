@@ -46,6 +46,9 @@ struct ExcavatorSpec {
     std::string name = "EXCAVATOR", model = "EX-22";
     double mass = 22000, arm_mass = 2600, arm_force = 150000, swing_torque = 70000;
     std::optional<double> bucket_open;  // deg past the stick line
+    /// Travel and turning speed (and the ramp and power that reach them) over the browser's: 1 in the parity
+    /// tests; the native game's excavator runs at 1.3 (a tuning the player asked for).
+    double travel_scale = 1;
 };
 
 namespace excavator_detail {
@@ -506,9 +509,10 @@ private:
 
 inline void Excavator::tracks(double dt, const Input& in) {
     using namespace excavator_detail;
-    const auto& target = belt_targets(in, TRAVEL.max_speed, TRAVEL.turn_speed, belt_target_);
+    const double travel_k = spec.travel_scale;
+    const auto& target = belt_targets(in, TRAVEL.max_speed * travel_k, TRAVEL.turn_speed * travel_k, belt_target_);
     const bool travelling = std::fabs(in.throttle) > 0.02 || std::fabs(in.steer) > 0.02;
-    ramp_belts(target, belt_cmd_, belt, TRAVEL.ramp, TRAVEL.decel, dt);
+    ramp_belts(target, belt_cmd_, belt, TRAVEL.ramp * travel_k, TRAVEL.decel, dt);
     const Vec3 pos{pose_[0], pose_[1], pose_[2]};
     const Quat rot = rotation();
     Vec3 up{0, 1, 0}, fwd{0, 0, 1}, right{-1, 0, 0};
@@ -627,7 +631,7 @@ inline void Excavator::tracks(double dt, const Input& in) {
         for (int si = 0; si < 2; ++si) {
             const double v = belt[si];
             const double f_max =
-                travelling ? three::jmin(TRAVEL.motor_force, TRAVEL.power / three::jmax(std::fabs(v), 0.4)) : TRAVEL.brake_force;
+                travelling ? three::jmin(TRAVEL.motor_force, TRAVEL.power * travel_k / three::jmax(std::fabs(v), 0.4)) : TRAVEL.brake_force;
             const double e = belt_cmd_[si] - v;
             belt_hold_[si] = three::clamp(belt_hold_[si] + e * h, -f_max / TRAVEL.hold, f_max / TRAVEL.hold);
             const double motor = three::clamp(TRAVEL.stiffness * e + TRAVEL.hold * belt_hold_[si], -f_max, f_max);

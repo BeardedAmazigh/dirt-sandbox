@@ -28,7 +28,7 @@ Info info_of(Driven::Entry& e) {
         i.load = x->load();
         i.capacity = x->bucket_capacity();
         i.moved = x->moved;
-        i.top_speed = x->legs ? machines::Legs::top_speed() : machines::excavator_detail::TRAVEL.max_speed;
+        i.top_speed = x->legs ? machines::Legs::top_speed() : machines::excavator_detail::TRAVEL.max_speed * x->spec.travel_scale;
     } else if (auto* x = e.loader) {
         i.name = "WHEEL LOADER";
         i.model = "WL-19";
