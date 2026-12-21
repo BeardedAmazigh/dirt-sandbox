@@ -102,6 +102,7 @@ public:
         float grain_r = 0.05f;
         bool contours = true;                 // the browser's topographic lines (on by default, C toggles)
         bool shadows = true;                  // the sun's shadows
+        double contour_step = 1;              // m between the contour lines (the menu's spacing)
         bool outlines = true;                 // the ink outlines round trees (and later machines and rocks)
     };
     /// Records the frame: the colours of `changed` (a vertex rectangle, inclusive) rebuilt and uploaded, the

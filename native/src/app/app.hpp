@@ -8,6 +8,8 @@
 #include "app/renderer.hpp"
 #include "app/gpu_usage.hpp"
 #include "app/hud.hpp"
+#include "app/screens.hpp"
+#include "app/settings.hpp"
 #include "core/jobs.hpp"
 #include "core/metrics.hpp"
 #include "gpu/grains_gpu.hpp"
@@ -107,12 +109,29 @@ private:
     void draw_hud();
     hud::Fonts fonts_;
     std::vector<hud::Gear> gears_;  // each machine's (main.ts gearOf)
-    bool help_ = true, muted_ = false;
+    bool help_ = true;
+    // Phase 6.8b: the settings, the pause menu, the garage and the machines' pictures.
+    Settings settings_;
+    screens::Menu menu_;
+    screens::Garage garage_;
+    std::vector<screens::Card> cards_;
+    size_t driving_ = 0;            // the machine being driven (Esc in the garage goes back to it)
+    gpu::Resource thumbs_;          // the pictures, one under another (312 x 192 each)
+    bool shooting_ = false;
+    size_t next_shot_ = 0;
+    std::vector<double> radii_;     // each machine's size (half its box's diagonal), once measured
+    bool loading() const { return shooting_ && driven_ && next_shot_ < driven_->size(); }
+    void escape();
+    void drive_selected();
+    void apply_settings();
+    void settings_changed();
+    void draw_screens();
+    std::pair<render::Vec3, double> bounds_of(size_t i);
+    double radius_of(size_t i);
     gpu::Resource ui_rb_;           // the smoke run's last frame with the HUD (readback)
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT ui_fp_{};
     render::OrbitCamera cam_;
     double view_time_ = 0;
-    bool contours_ = true;  // the browser's topographic lines (C)
     gpu::Resource view_grains_buf_;  // upload: the grains' positions, a region per frame in flight
     float* view_grains_map_ = nullptr;
     uint32_t view_count_ = 0;        // grains drawn this frame

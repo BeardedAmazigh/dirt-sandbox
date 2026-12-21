@@ -98,7 +98,7 @@ target_link_libraries(dirt_gpu_world PUBLIC dirt_gpu dirt_sim)
 # ---- The application
 target_compile_definitions(dirt_world PUBLIC DIRT_HAS_TRACY)
 target_link_libraries(dirt_world PUBLIC Tracy::TracyClient)
-add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp)
+add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/screens.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp)
 target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models dirt_imgui SDL3::SDL3-static Tracy::TracyClient pdh)
 # The model packs and machine models the 3D view draws (and their credits), beside the program: models/.
 set(DIRT_MODEL_FILES vegetation.glb rocks.glb excavator.glb loader.glb grader.glb truck.glb truck2.glb car.glb wagon.glb crane.glb
@@ -149,4 +149,6 @@ add_test(NAME app_smoke_machines COMMAND dirt_native --smoke 120 --warp --look 1
 # Phase 6.5b/c: the active machine (the excavator, as in the browser) drives itself (--drive), the camera on it;
 # it must get somewhere, the others stay put.
 add_test(NAME app_smoke_drive COMMAND dirt_native --smoke 300 --warp --drive --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_drive.json)
+# Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.
+add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 --warp --garage --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_garage.json)
 add_test(NAME app_smoke_diag COMMAND dirt_native --diag --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report_diag.json)

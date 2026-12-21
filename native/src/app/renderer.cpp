@@ -981,7 +981,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         k.chunks = uint32_t(kChunks);
         k.n_grains = v.n_grains;
         k.contour_on = v.contours ? 1.f : 0.f;
-        k.contour_step = 1.f;  // the browser's default spacing (1 m)
+        k.contour_step = float(v.contour_step);  // the menu's spacing (1 m by default)
         std::memcpy(k.light_view_proj, lm.m.data(), sizeof k.light_view_proj);
         k.shadow_on = v.shadows ? 1.f : 0.f;
         k.shadow_texel = 1.f / float(kShadowSize);

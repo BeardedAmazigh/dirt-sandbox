@@ -22,6 +22,7 @@ struct Options {
     std::string trace;          // --trace FILE: one CSV row per measured frame
     std::optional<std::pair<double, double>> look;  // --look X Z: the camera's target there (default: the trench)
     bool drive = false;         // --drive: the first machine drives itself (full throttle, a gentle turn), the camera on it
+    bool garage = false;        // --garage: in a smoke run, the loading screen and the garage as at a normal start
 };
 
 /// Parses argv; on a bad argument returns nullopt and sets `error`.

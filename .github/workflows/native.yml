@@ -37,7 +37,7 @@ jobs:
       - name: Smoke report
         if: always()
         shell: bash
-        run: cat native/build/smoke_report.json native/build/smoke_machines.json native/build/smoke_drive.json native/build/slump_bench.json native/build/water_bench.json || true
+        run: cat native/build/smoke_report.json native/build/smoke_machines.json native/build/smoke_drive.json native/build/smoke_garage.json native/build/slump_bench.json native/build/water_bench.json || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -51,6 +51,8 @@ jobs:
             native/build/smoke_drive.json
             native/build/smoke_drive.bmp
             native/build/smoke_drive_ui.bmp
+            native/build/smoke_garage.json
+            native/build/smoke_garage_ui.bmp
             native/build/smoke_trace.csv
             native/build/slump_bench.json
             native/build/water_bench.json
@@ -69,6 +71,7 @@ jobs:
           cp native/build/smoke_machines.bmp ci_machines_frame.bmp
           cp native/build/smoke_drive.bmp ci_driving_frame.bmp
           cp native/build/smoke_drive_ui.bmp ci_driving_ui.bmp
+          cp native/build/smoke_garage_ui.bmp ci_garage_ui.bmp
           cp native/build/Release/dirt_slump_bench.exe preview/
           cp native/build/Release/dirt_water_bench.exe preview/
           cat > preview/README.txt <<'TXT'
@@ -113,10 +116,10 @@ jobs:
           tag=native-preview
           notes="Native engine preview from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}: the game's world and 3D view, the excavator, loaders, dozers, grader, dump trucks and cars driving (docs/NATIVE_PHASE6.md). ci_smoke_frame.bmp, ci_machines_frame.bmp and ci_driving_frame.bmp are the CI smoke runs' last frames (software GPU). Download dirt-native-windows.zip, unzip, run dirt_native.exe."
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp --clobber
+            gh release upload "$tag" dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_garage_ui.bmp --clobber
             gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"
           else
-            gh release create "$tag" dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp --prerelease --target "$GITHUB_SHA" \
+            gh release create "$tag" dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_garage_ui.bmp --prerelease --target "$GITHUB_SHA" \
               --title "Native engine preview (Windows)" --notes "$notes"
           fi
 

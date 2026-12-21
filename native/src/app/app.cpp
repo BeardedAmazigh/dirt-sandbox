@@ -1,5 +1,6 @@
 #include "app/app.hpp"
 #include "app/hud.hpp"
+#include "app/screens.hpp"
 
 #include "profile.hpp"
 #include "terrain/mapgen.hpp"
@@ -310,6 +311,43 @@ std::expected<void, std::string> App::init_world() {
     follow_ = opt_.drive && driven_;
     if (driven_) gears_.assign(driven_->size(), {});
     show_overlay_ = !driven_;  // the engine's diagnostics on F1 once there is a game HUD
+    // The player's settings (smoke runs keep the defaults, and save nothing).
+    if (!opt_.smoke_frames) settings_ = Settings::load();
+    apply_settings();
+    // The garage at the start, behind the loading screen while the machines' pictures are taken (not in smoke
+    // runs, unless --garage).
+    if (driven_ && (!opt_.smoke_frames || opt_.garage)) {
+        for (size_t i = 0; i < driven_->size(); ++i) {
+            auto& e = driven_->at(i);
+            screens::Card c;
+            c.info = hud::info_of(e);
+            if (auto mp = sim_->physics().read_mass_props(e.machine->body)) c.mass_t = (*mp)[0] / 1000.0;
+            cards_.push_back(c);
+        }
+        constexpr uint32_t kW = 156 * 2, kH = 96 * 2;
+        auto t = d.texture2d(kW, kH * uint32_t(cards_.size()), DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE,
+                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"machine pictures");
+        auto slot = srv_->alloc();
+        if (t && slot && swap_->width() >= kW && swap_->height() >= kH) {
+            thumbs_ = std::move(*t);
+            D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+            sv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            // The view's alpha says what each pixel shows (scene.hlsl): the pictures are opaque.
+            sv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(0, 1, 2, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1);
+            sv.Texture2D.MipLevels = 1;
+            d.raw()->CreateShaderResourceView(thumbs_.get(), &sv, slot->cpu);
+            for (size_t i = 0; i < cards_.size(); ++i) {
+                cards_[i].picture = ImTextureID(slot->gpu.ptr);
+                cards_[i].uv0 = {0, float(i) / float(cards_.size())};
+                cards_[i].uv1 = {1, float(i + 1) / float(cards_.size())};
+            }
+            shooting_ = true;
+        }
+        garage_.open = true;
+        garage_.selected = driven_->active_index();
+        radii_.assign(driven_->size(), 0);
+    }
     // The camera starts on the demo's trench, as the browser's starts on the excavator (--look: elsewhere, from
     // farther away).
     if (opt_.look) cam_.dist = 28;
@@ -395,21 +433,37 @@ int App::run() {
                 case SDL_EVENT_MOUSE_MOTION:
                     // Orbit with either button held, as the browser (input.ts).
                     if ((e.motion.state & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK)) && !ImGui::GetIO().WantCaptureMouse)
-                        cam_.orbit(e.motion.xrel, e.motion.yrel, 0);
+                        cam_.orbit(e.motion.xrel * settings_.sensitivity,
+                                   e.motion.yrel * settings_.sensitivity * (settings_.invert_y ? -1 : 1), 0);
                     break;
                 case SDL_EVENT_MOUSE_WHEEL:
                     // A wheel notch is about 100 pixels of the browser's deltaY (positive away from the user).
                     if (!ImGui::GetIO().WantCaptureMouse) cam_.orbit(0, 0, -e.wheel.y * 100.0);
                     break;
                 case SDL_EVENT_KEY_DOWN:
-                    if (e.key.key == SDLK_ESCAPE) quit_ = true;
+                    if (e.key.key == SDLK_ESCAPE) escape();
                     else if (e.key.key == SDLK_F1) show_overlay_ = !show_overlay_;
+                    else if (driven_ && !world_ && (loading() || menu_.open)) {
+                        // The menu takes its own keys; the loading screen none.
+                    } else if (driven_ && !world_ && garage_.open) {
+                        // welcome.ts: arrows browse the fleet, Enter drives the one chosen.
+                        const auto sc = e.key.scancode;
+                        const size_t n = cards_.size();
+                        if ((sc == SDL_SCANCODE_RIGHT || sc == SDL_SCANCODE_LEFT) && n) {
+                            garage_.selected = (garage_.selected + (sc == SDL_SCANCODE_RIGHT ? 1 : n - 1)) % n;
+                            garage_.scroll = true;
+                            driven_->select(garage_.selected);
+                        } else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER) drive_selected();
+                    }
                     else if (e.key.key == SDLK_R && world_) (void)world_->reset();
                     else if ((e.key.scancode == SDL_SCANCODE_V || e.key.scancode == SDL_SCANCODE_TAB) && driven_) {
                         driven_->next();  // the browser's machine switch (input.ts: KeyV, Tab)
                         follow_ = true;
                     } else if (e.key.key == SDLK_F2 || (e.key.key == SDLK_V && !driven_)) opt_.vsync = !opt_.vsync;
-                    else if (e.key.scancode == SDL_SCANCODE_X && !e.key.repeat) contours_ = !contours_;  // input.ts: KeyX
+                    else if (e.key.scancode == SDL_SCANCODE_X && !e.key.repeat) {  // input.ts: KeyX
+                        settings_.contours = !settings_.contours;
+                        settings_changed();
+                    }
                     else if (e.key.scancode == SDL_SCANCODE_C && driven_ && driven_->active().backhoe)
                         driven_->active().backhoe->toggle_seat();  // input.ts: KeyC turns the seat round
                     else if (driven_ && !e.key.repeat) {
@@ -420,7 +474,10 @@ int App::run() {
                         else if (sc == SDL_SCANCODE_F) g.cruise = !g.cruise;
                         else if (sc == SDL_SCANCODE_R) hud::reset_machine(*sim_, driven_->active());
                         else if (sc == SDL_SCANCODE_H) help_ = !help_;
-                        else if (sc == SDL_SCANCODE_M) muted_ = !muted_;
+                        else if (sc == SDL_SCANCODE_M) {
+                            settings_.muted = !settings_.muted;
+                            settings_changed();
+                        }
                     }
                     break;
                 default: break;
@@ -433,7 +490,8 @@ int App::run() {
         }
         const uint64_t now = SDL_GetPerformanceCounter();
         const double wall_ms = double(now - last) * 1000.0 / freq;                // measured, in every mode
-        const double dt = opt_.smoke_frames ? kStep : double(now - last) / freq;  // smoke runs are deterministic
+        // Smoke runs are deterministic; the menu holds the game still (main.ts: nothing simulated, still drawn).
+        const double dt = menu_.open ? 0.0 : opt_.smoke_frames ? kStep : double(now - last) / freq;
         last = now;
         const uint64_t steps_before = steps_;
         if (auto r = frame(dt); !r) {
@@ -463,6 +521,8 @@ void App::read_controls() {
     // the bucket, by key position (event.code), so the same keys on AZERTY. With --drive, the first machine drives itself.
     controls_ = {};
     if (!driven_) return;
+    // In the garage and while loading the machines stand idle (main.ts: idle input while not playing).
+    if (garage_.open || loading()) return;
     read_keys();
     // main.ts applyGear: the active machine's gear and cruise control.
     hud::apply_gear(driven_->active(), gears_[driven_->active_index()], controls_);
@@ -572,7 +632,7 @@ gpu::Result<> App::frame(double dt) {
     ImGui_ImplDX12_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
-    if (!world_ && driven_) draw_hud();
+    if (!world_ && driven_) draw_screens();
     if (show_overlay_) {
         if (world_) overlay();
         else world_overlay();
@@ -688,6 +748,14 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     };
     const auto [ax, az] = look_at_xz();
     render::Vec3 aim{ax, ground(ax, az) + 2.2, az};
+    if (garage_.open && driven_) {
+        // welcome.ts: in the garage the camera circles the chosen machine slowly.
+        const double k = 1 - std::exp(-dt * 1.5);
+        cam_.yaw += dt * 0.12;
+        cam_.dist += (std::clamp(radius_of(driven_->active_index()) * 2.3, 9.0, 45.0) - cam_.dist) * k;
+        cam_.pitch += (0.3 - cam_.pitch) * k;
+        follow_ = true;
+    }
     if (follow_ && driven_) {
         const auto p = driven_->active().machine->translation();
         aim = {p[0], p[1] + 2.2, p[2]};
@@ -701,8 +769,57 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     v.grains = view_count_ ? view_grains_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * kMaxViewGrains * 16 : 0;
     v.n_grains = view_count_;
     v.grain_r = float(sim::grain::R);
-    v.contours = contours_;
-    return renderer_->record(cl, slot, *timer_, *wgpu_, surface, v, scene_, scene_uav_.gpu);
+    v.contours = settings_.contours;
+    v.contour_step = settings_.contour_step;
+    v.shadows = settings_.shadows;
+    // A machine's picture for the garage (main.ts shoot): this frame drawn from its front quarter with the other
+    // machines out of sight, the middle of it kept (the loading screen covers the frame).
+    std::vector<std::pair<size_t, machines::Mat4>> hidden;
+    std::optional<size_t> shot;
+    auto* fleet = renderer_->fleet();
+    if (shooting_ && fleet && frames_ >= 20 && next_shot_ < driven_->size()) {
+        shot = next_shot_;
+        auto& e = driven_->at(*shot);
+        std::vector<bool> mine(fleet->placed.size(), false);
+        mine[e.placed] = true;
+        for (const auto& [k, w] : e.parts) mine[k] = true;
+        for (size_t k = 0; k < fleet->placed.size(); ++k)
+            if (!mine[k]) {
+                hidden.push_back({k, fleet->placed[k].root});
+                fleet->placed[k].root.e[13] -= 10000;
+            }
+        renderer_->machines_moved();
+        const auto [c, r] = bounds_of(*shot);
+        const auto q = machines::world_quat(e.machine->root);
+        const double yaw = std::atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y)) + 0.75, pitch = 0.42;
+        const double half_v = 13 * std::numbers::pi / 180, dist = r * 0.72 / std::sin(half_v);
+        const render::Vec3 eye{c.x + std::sin(yaw) * std::cos(pitch) * dist, c.y + std::sin(pitch) * dist, c.z + std::cos(yaw) * std::cos(pitch) * dist};
+        v.camera = render::Camera::look_at(eye, c, double(swap_->width()) / double(std::max(swap_->height(), 1u)));
+        // The picture's height spans the snapshot camera's 26 degrees.
+        v.camera.fov_y = 2 * std::atan(std::tan(half_v) * double(swap_->height()) / 192.0);
+        v.lod_centre = c;
+    }
+    auto rec = renderer_->record(cl, slot, *timer_, *wgpu_, surface, v, scene_, scene_uav_.gpu);
+    for (const auto& [k, m] : hidden) fleet->placed[k].root = m;
+    if (shot) {
+        renderer_->machines_moved();
+        if (rec) {
+            const uint32_t w = swap_->width(), h = swap_->height(), x0 = (w - 312) / 2, y0 = (h - 192) / 2;
+            scene_.transition(cl, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            thumbs_.transition(cl, D3D12_RESOURCE_STATE_COPY_DEST);
+            D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+            dst.pResource = thumbs_.get();
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            src.pResource = scene_.get();
+            src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            const D3D12_BOX box{x0, y0, 0, x0 + 312, y0 + 192, 1};
+            cl->CopyTextureRegion(&dst, 0, UINT(*shot) * 192, 0, &src, &box);
+            thumbs_.transition(cl, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            scene_.transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
+        ++next_shot_;
+    }
+    return rec;
 }
 
 void App::overlay() {
@@ -926,7 +1043,13 @@ void App::smoke_checks() {
     expect(capture_.terrain_pixels > px / 10, std::format("{} ground pixels of {}", capture_.terrain_pixels, px));
     if (opt_.drive)  // the camera on the driving truck: the machine fills the middle of the picture
         expect(capture_.machine_pixels > 2000, std::format("{} machine pixels following the truck", capture_.machine_pixels));
-    if (!opt_.look && !opt_.drive) {  // the trench: water and grains in the picture
+    if (opt_.garage) {  // the garage: every machine's picture taken behind the loading screen, the garage open
+        expect(shooting_ && driven_ && next_shot_ == driven_->size(),
+               std::format("{} of {} machine pictures taken", next_shot_, driven_ ? driven_->size() : 0));
+        expect(garage_.open && !loading(), "the garage is not open");
+        expect(capture_.machine_pixels > 2000, std::format("{} machine pixels in the garage", capture_.machine_pixels));
+    }
+    if (!opt_.look && !opt_.drive && !opt_.garage) {  // the trench: water and grains in the picture
         expect(capture_.water_pixels > 1000, std::format("{} water pixels in the frame", capture_.water_pixels));
         // A grain is about 0.1 m across: a pixel or two at the camera's distance, so ask for a quarter of a pixel each.
         expect(view_count_ == 0 || (capture_.grain_pixels > 0 && capture_.grain_pixels * 4 >= view_count_),
@@ -1051,6 +1174,95 @@ gpu::Result<> App::capture_check() {
     return {};
 }
 
+void App::escape() {
+    // menu.ts / welcome.ts Esc: in the menu back a page, then resume; in the garage (once driving) back to the
+    // machine being driven; while driving, the menu. Without the game's screens (--diag, no machines): quit.
+    if (world_ || !driven_) {
+        quit_ = true;
+        return;
+    }
+    if (loading()) return;
+    if (menu_.open) menu_.escape();
+    else if (garage_.open) {
+        if (garage_.started) {
+            garage_.open = false;
+            driven_->select(driving_);
+        }
+    } else menu_.show();
+}
+
+void App::drive_selected() {
+    garage_.started = true;
+    garage_.open = false;
+    driving_ = garage_.selected;
+    driven_->select(driving_);
+    follow_ = true;
+}
+
+void App::apply_settings() {
+    hud::set_layout(settings_.layout);
+}
+
+void App::settings_changed() {
+    apply_settings();
+    if (!opt_.smoke_frames) settings_.save();
+}
+
+std::pair<render::Vec3, double> App::bounds_of(size_t i) {
+    // Box3().setFromObject(root): the world box of the model as posed; its centre and half its diagonal.
+    auto& e = driven_->at(i);
+    auto& rig = e.machine->model();
+    const auto tris = machines::subtree_tris(rig, 0);
+    const auto& w = rig.at(0).world.e;
+    double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+    for (size_t k = 0; k + 2 < tris.size(); k += 3) {
+        const double x = tris[k], y = tris[k + 1], z = tris[k + 2];
+        const double p[3] = {w[0] * x + w[4] * y + w[8] * z + w[12], w[1] * x + w[5] * y + w[9] * z + w[13], w[2] * x + w[6] * y + w[10] * z + w[14]};
+        for (int a = 0; a < 3; ++a) {
+            lo[a] = std::min(lo[a], p[a]);
+            hi[a] = std::max(hi[a], p[a]);
+        }
+    }
+    if (lo[0] > hi[0]) {
+        const auto t = e.machine->translation();
+        return {render::Vec3{t[0], t[1], t[2]}, 4.0};
+    }
+    const double dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
+    return {render::Vec3{(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2}, std::sqrt(dx * dx + dy * dy + dz * dz) / 2};
+}
+
+double App::radius_of(size_t i) {
+    if (i >= radii_.size()) radii_.resize(i + 1, 0);
+    if (radii_[i] == 0) radii_[i] = bounds_of(i).second;
+    return radii_[i];
+}
+
+void App::draw_screens() {
+    if (loading()) {
+        screens::draw_loading(fonts_, next_shot_, driven_->size());
+        return;
+    }
+    if (garage_.open) {
+        auto r = screens::draw_garage(fonts_, garage_, cards_, settings_);
+        if (r.select >= 0) driven_->select(size_t(r.select));
+        if (r.layout) settings_changed();
+        if (r.drive) drive_selected();
+    } else {
+        draw_hud();
+    }
+    if (menu_.open) {
+        bool changed = false;
+        const auto act = screens::draw_menu(fonts_, menu_, settings_, changed, hud::info_of(driven_->active()).name);
+        if (changed) settings_changed();
+        if (act == screens::Action::garage) {
+            garage_.open = true;
+            garage_.selected = driven_->active_index();
+            garage_.scroll = true;
+        } else if (act == screens::Action::reset) hud::reset_machine(*sim_, driven_->active());
+        else if (act == screens::Action::quit) quit_ = true;
+    }
+}
+
 void App::draw_hud() {
     auto& e = driven_->active();
     hud::Frame fr;
@@ -1059,15 +1271,23 @@ void App::draw_hud() {
     fr.fps = frame_ms_ > 0 ? 1000.0 / frame_ms_ : 0.0;
     fr.grains = sim_->grains().count();
     fr.sim = std::format("soil {} \xC2\xB7 water GPU", gpu_grains_ ? std::string("GPU") : std::format("CPU {} threads", jobs_ ? jobs_->threads() : 1u));
-    fr.muted = muted_;
+    fr.muted = settings_.muted;
     fr.help = help_;
+    fr.stats = settings_.stats;
     fr.active = driven_->active_index();
     for (size_t i = 0; i < driven_->size(); ++i) {
         const auto in = hud::info_of(driven_->at(i));
-        fr.fleet.push_back({in.name, in.model, in.special});
+        hud::Frame::Pick pk{in.name, in.model, in.special};
+        if (i < cards_.size() && next_shot_ > i) {
+            pk.picture = static_cast<unsigned long long>(cards_[i].picture);
+            pk.v0 = cards_[i].uv0.y;
+            pk.v1 = cards_[i].uv1.y;
+        }
+        fr.fleet.push_back(pk);
     }
     if (const int pick = hud::draw(fonts_, fr); pick >= 0) {
         driven_->select(size_t(pick));
+        driving_ = size_t(pick);
         follow_ = true;
     }
 }

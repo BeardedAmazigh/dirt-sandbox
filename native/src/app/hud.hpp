@@ -49,12 +49,17 @@ struct HelpRow {
     const char* text;
 };
 std::span<const HelpRow> help_for(const std::string& name);
+/// The keys every machine shares.
+std::span<const HelpRow> common_help();
 /// The letter printed on the key at this US position on the player's keyboard (keys.ts keyLabel).
 std::string key_label(char us);
+/// The menu's keyboard choice: "auto" (the system's layout), "qwerty" or "azerty".
+void set_layout(const std::string& l);
 
 struct Fonts {
     ImFont* regular = nullptr;
     ImFont* bold = nullptr;
+    ImFont* black = nullptr;  // the heaviest weight (the titles' 900)
 };
 /// The browser's type is the system's UI face (Inter is not shipped): Segoe UI on Windows. ImGui's own if absent.
 Fonts load_fonts();
@@ -68,8 +73,14 @@ struct Frame {
     std::string sim;   // "soil GPU · water GPU"
     bool muted = false;
     bool help = true;  // the controls panel (H)
+    bool stats = true; // the frame-rate line (settings)
     /// The machine bar: each machine's name and model, and which is driven.
-    struct Pick { std::string name, model; bool special; };
+    struct Pick {
+        std::string name, model;
+        bool special = false;
+        unsigned long long picture = 0;  // ImTextureID of its picture (0: its model code instead)
+        float v0 = 0, v1 = 1;            // the picture's rows in the atlas
+    };
     std::vector<Pick> fleet;
     size_t active = 0;
 };
