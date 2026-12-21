@@ -739,3 +739,90 @@ Targets machines_ps(MachineOut i, bool front : SV_IsFrontFace) {
     o.normal = outline_normal(n, 1);
     return o;
 }
+
+// ---------------------------------------------------------------- tyre and track prints (traces.ts)
+// Each kind's strip is a ring of segments, 6 vertices each (two rows of three across the print) in
+// model_vertices from `first`: the position, then (u, v, birth time) in the colour. Its tread textures (64 x 64
+// and their mip levels, colour in linear then the normal map) are in `instances`, from kind * 2 * TREAD_TEXELS,
+// sampled here with trilinear filtering and up to 4 samples along the footprint (three.js: anisotropy 4).
+// `lod_cells` holds the prints' clock (as a float): a print fades from 200 s to 360 s after it was laid.
+static const uint TREAD_TEXELS = 5461;
+static const uint TREAD_LEVEL[7] = {0, 4096, 5120, 5376, 5440, 5456, 5460};
+
+struct PrintOut {
+    float4 pos : SV_Position;
+    float3 world : WORLD;
+    float3 uvb : UVB;
+};
+
+[RootSignature(RS)]
+PrintOut prints_vs(uint id : SV_VertexID) {
+    // Two quads across a segment, each as two triangles wound to face up (traces.ts Strip).
+    static const uint CORNER[6] = {0, 1, 3, 1, 4, 3};
+    uint seg = id / 12, t = id % 12;
+    ModelVertex v = model_vertices[first + seg * 6 + CORNER[t % 6] + t / 6];
+    PrintOut o;
+    o.world = v.p;
+    o.uvb = v.c;
+    o.pos = mul(float4(v.p, 1), view_proj);
+    if (v.c.z < -1e8) o.pos = float4(0, 0, 0, 1);  // gone: no area
+    return o;
+}
+
+float4 tread_texel(uint base, uint level, int2 xy) {
+    int s = int(64u >> level);
+    xy.x = clamp(xy.x, 0, s - 1);  // ClampToEdge across the print
+    xy.y = ((xy.y % s) + s) % s;   // Repeat along it
+    return instances[base + TREAD_LEVEL[level] + uint(xy.y * s + xy.x)];
+}
+float4 tread_bilinear(uint base, uint level, float2 uv) {
+    float2 p = uv * float(64u >> level) - 0.5;
+    float2 f = frac(p);
+    int2 i = int2(floor(p));
+    return lerp(lerp(tread_texel(base, level, i), tread_texel(base, level, i + int2(1, 0)), f.x),
+                lerp(tread_texel(base, level, i + int2(0, 1)), tread_texel(base, level, i + int2(1, 1)), f.x), f.y);
+}
+float4 tread_trilinear(uint base, float2 uv, float lod) {
+    lod = clamp(lod, 0, 6);
+    uint l0 = uint(floor(lod)), l1 = min(l0 + 1, 6u);
+    return lerp(tread_bilinear(base, l0, uv), tread_bilinear(base, l1, uv), lod - float(l0));
+}
+float4 tread_sample(uint base, float2 uv, float2 dx, float2 dy) {
+    float lx = length(dx * 64), ly = length(dy * 64);
+    float major = max(lx, ly), minor = max(min(lx, ly), 1e-6);
+    float n = clamp(ceil(major / minor), 1, 4);
+    float lod = log2(max(major / n, 1e-6));
+    float2 axis = lx > ly ? dx : dy;
+    float4 s = 0;
+    for (int k = 0; k < 4; ++k) {
+        if (float(k) >= n) break;
+        s += tread_trilinear(base, uv + axis * ((k + 0.5) / n - 0.5), lod);
+    }
+    return s / n;
+}
+
+[RootSignature(RS)]
+Targets prints_ps(PrintOut i) {
+    float2 uv = i.uvb.xy, dx = ddx(uv), dy = ddy(uv);
+    // three.js's tangent frame from the derivatives (getTangentFrame), with screen y up as in GLSL.
+    float3 q0 = ddx(i.world), q1 = -ddy(i.world);
+    float2 st0 = dx, st1 = -dy;
+    uint base = kind * 2 * TREAD_TEXELS;
+    float4 col = tread_sample(base, uv, dx, dy);
+    float4 nm = tread_sample(base + TREAD_TEXELS, uv, dx, dy);
+    float3 N = float3(0, 1, 0);  // the strip's normal attribute
+    float3 mapN = nm.xyz * 2 - 1;
+    mapN.xy *= 2;  // normalScale
+    float3 q1perp = cross(q1, N), q0perp = cross(N, q0);
+    float3 T = q1perp * st0.x + q0perp * st1.x, B = q1perp * st0.y + q0perp * st1.y;
+    float det = max(dot(T, T), dot(B, B));
+    float sc = det == 0 ? 0 : rsqrt(det);
+    float3 n = normalize(T * (mapN.x * sc) + B * (mapN.y * sc) + N * mapN.z);
+    float fade = 1 - smoothstep(200.0, 360.0, asfloat(lod_cells) - i.uvb.z);
+    float shadow = sun_shadow(i.world, N);
+    Targets o;
+    o.colour = float4(fogged(lit_standard(col.rgb, n, 1, i.world, shadow), i.world), col.a * fade);
+    o.what = 0;
+    o.normal = 0;
+    return o;
+}

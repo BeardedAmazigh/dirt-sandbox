@@ -34,6 +34,8 @@ struct GraphicsDesc {
     bool front_ccw = false;  // counter-clockwise on screen is the front (three.js's winding); also SV_IsFrontFace
     bool alpha_blend = false;
     uint8_t write_mask[4] = {0xf, 0xf, 0xf, 0xf};  // per target (D3D12_COLOR_WRITE_ENABLE bits)
+    int depth_bias = 0;       // towards the eye is positive with reversed depth
+    float slope_bias = 0;
 };
 Result<Pipeline> graphics_pipeline(ID3D12Device* d, const GraphicsDesc& g, const wchar_t* name);
 
@@ -55,6 +57,8 @@ Bytecode scene_rocks_vs();
 Bytecode scene_rocks_ps();
 Bytecode scene_machines_vs();
 Bytecode scene_machines_ps();
+Bytecode scene_prints_vs();
+Bytecode scene_prints_ps();
 Bytecode scene_far_vs();
 Bytecode composite_cs();
 Bytecode blit_vs();

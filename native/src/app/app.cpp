@@ -268,6 +268,11 @@ std::expected<void, std::string> App::init_world() {
         }
         if (driven_->empty()) driven_.reset();
     }
+    // The prints (traces.ts): one set on this ground, touched by every machine's tyres and tracks, drawn from now on.
+    traces_.attach([this](double x, double z) { return sim_->terrain().height_at(x, z); });
+    if (driven_)
+        for (const auto& e : driven_->entries()) e.machine->traces = &traces_;
+    if (auto r = renderer_->set_traces(*ring_, traces_); !r) return std::unexpected("prints: " + err(r.error()));
     // The stones the machines turn up come out as boulders; the grains report the native soil buckets cut.
     if (driven_ && boulders_) {
         driven_->stones().spawn_boulder = [this](double x, double y, double z, double s, double vx, double vy, double vz) {
@@ -520,6 +525,7 @@ gpu::Result<> App::frame(double dt) {
         }
         if (props_ && fr->steps > 0)
             if (auto r = update_props(); !r) return std::unexpected(gpu::Error{E_FAIL, r.error()});
+        traces_.update(std::min(0.1, dt));  // per frame, as main.ts (its frame time, at most 0.1 s)
         if (boulders_ && fr->steps > 0) {
             try {
                 renderer_->set_boulders(boulders_->items, boulders_->read_poses());
@@ -842,6 +848,8 @@ void App::smoke_checks() {
                 if (&e != &driven_->active())
                     expect(machines::Driven::travelled(e) < 1, std::format("the idle {} moved {:.1f} m", e.name, machines::Driven::travelled(e)));
         }
+        // Its tyres or tracks printed the ground it drove over (traces.ts).
+        expect(renderer_->stats().print_segments > 0, std::format("{} print segments laid", renderer_->stats().print_segments));
     }
     // The run's measurements were taken (their values are only meaningful on real hardware).
     if (opt_.smoke_frames > opt_.warmup) {

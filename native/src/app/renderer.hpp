@@ -46,6 +46,10 @@ class Props;
 class Crops;
 }
 
+namespace machines {
+class Traces;
+}
+
 namespace app {
 
 class Renderer {
@@ -85,6 +89,9 @@ public:
     void set_prop_poses(const scenery::Props& props, std::span<const float> movers, std::span<const float> loose, std::span<const float> debris);
     /// The crops as they stand (flattened plants left out), from the next record().
     void set_crops(const scenery::Crops& crops);
+    /// The tyre and track prints (Phase 6.7): their tread textures uploaded once; from then on each record()
+    /// takes what changed in `traces` since the last (it clears the strips' changed ranges) and draws the strips.
+    gpu::Result<> set_traces(gpu::FrameRing& ring, machines::Traces& traces);
 
     struct View {
         render::Camera camera;
@@ -117,6 +124,7 @@ public:
         uint32_t machine_draws = 0, machine_shadow_draws = 0;  // draw calls this frame
         uint32_t prop_meshes = 0, prop_instances = 0, crops = 0;  // the props' meshes and placements; crop plants
         uint32_t prop_draws = 0;               // draw calls this frame (props and crops, shadows included)
+        uint32_t print_segments = 0;           // tyre and track print segments laid (both kinds, faded ones too)
         std::string models_error;              // why the trees or rocks are missing, if they are
         uint64_t triangles = 0;                // ground, this frame (water draws as many again)
         uint64_t recoloured = 0, uploaded_bytes = 0;  // vertices and bytes, all frames
@@ -225,6 +233,13 @@ private:
     };
     std::vector<PropSource> prop_sources_;  // in instance order
     std::vector<uint32_t> crop_first_;      // the crops' first instance per mesh (corn, wheat)
+    // The tyre and track prints: each kind's ring of segments as model vertices (position; u, v, birth time) in an
+    // upload heap, a region per frame in flight, rewritten where the strips changed; the tread textures' texels.
+    machines::Traces* traces_ = nullptr;
+    gpu::Resource prints_vb_, tread_texels_;
+    float* prints_map_ = nullptr;
+    std::array<std::array<int, 4>, gpu::FrameRing::kFrames> prints_dirty_{};  // per region: lo, hi per kind
+    gpu::Pipeline prints_;
     // The land beyond the map: vertices (position, colour, normal, rockiness) and 32-bit indices.
     gpu::Resource far_vb_, far_ib_;
     uint32_t far_indices_ = 0;

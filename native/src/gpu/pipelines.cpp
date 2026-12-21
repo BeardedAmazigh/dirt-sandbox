@@ -19,6 +19,8 @@
 #include "g_scene_rocks_ps.h"
 #include "g_scene_machines_vs.h"
 #include "g_scene_machines_ps.h"
+#include "g_scene_prints_vs.h"
+#include "g_scene_prints_ps.h"
 #include "g_scene_far_vs.h"
 #include "g_composite_cs.h"
 #include "g_fill_test_cs.h"
@@ -68,6 +70,8 @@ Bytecode scene_rocks_vs() { return {g_scene_rocks_vs, sizeof g_scene_rocks_vs}; 
 Bytecode scene_rocks_ps() { return {g_scene_rocks_ps, sizeof g_scene_rocks_ps}; }
 Bytecode scene_machines_vs() { return {g_scene_machines_vs, sizeof g_scene_machines_vs}; }
 Bytecode scene_machines_ps() { return {g_scene_machines_ps, sizeof g_scene_machines_ps}; }
+Bytecode scene_prints_vs() { return {g_scene_prints_vs, sizeof g_scene_prints_vs}; }
+Bytecode scene_prints_ps() { return {g_scene_prints_ps, sizeof g_scene_prints_ps}; }
 Bytecode scene_far_vs() { return {g_scene_far_vs, sizeof g_scene_far_vs}; }
 Bytecode composite_cs() { return {g_composite_cs, sizeof g_composite_cs}; }
 Bytecode blit_vs() { return {g_blit_vs, sizeof g_blit_vs}; }
@@ -193,6 +197,8 @@ Result<Pipeline> graphics_pipeline(ID3D12Device* d, const GraphicsDesc& g, const
     pd.RasterizerState.CullMode = g.cull;
     pd.RasterizerState.FrontCounterClockwise = g.front_ccw ? TRUE : FALSE;
     pd.RasterizerState.DepthClipEnable = TRUE;
+    pd.RasterizerState.DepthBias = g.depth_bias;
+    pd.RasterizerState.SlopeScaledDepthBias = g.slope_bias;
     pd.DSVFormat = g.depth_format;
     pd.DepthStencilState.DepthEnable = g.depth_test ? TRUE : FALSE;
     pd.DepthStencilState.DepthWriteMask = g.depth_write ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;

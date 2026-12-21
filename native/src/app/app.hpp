@@ -94,6 +94,7 @@ private:
     std::unique_ptr<scenery::Rocks> rocks_;        // the bedded rocks' colliders
     std::unique_ptr<scenery::Props> props_;        // what people built, as bodies (Phase 6.6c)
     std::unique_ptr<scenery::Crops> crops_;        // the fields' plants (drawn; flattened where driven or dug)
+    machines::Traces traces_;                      // the tyre and track prints, shared by every machine (Phase 6.7)
     std::vector<DirtBody> prop_bodies_;            // scratch: the props' bodies, read each step
     std::vector<float> mover_poses_, loose_poses_, debris_poses_;
     std::expected<void, std::string> update_props();

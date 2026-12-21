@@ -4,6 +4,7 @@
 #include "scenery/crops.hpp"
 #include "scenery/props.hpp"
 #include "scenery/props_geometry.hpp"
+#include "machines/traces.hpp"
 #include "scenery/trees.hpp"
 
 #include <algorithm>
@@ -568,6 +569,22 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
             if (!glass2) return std::unexpected(glass2.error());
             r->glass_double_ = std::move(*glass2);
         }
+        {
+            // The tyre and track prints (traces.ts): blended over the ground, not in the depth buffer, nor in the
+            // outline pass or what-is-where target; pulled towards the eye (polygonOffset -2, -4).
+            gpu::GraphicsDesc gp = g;
+            gp.vs = gpu::shaders::scene_prints_vs();
+            gp.ps = gpu::shaders::scene_prints_ps();
+            gp.depth_write = false;
+            gp.alpha_blend = true;
+            gp.write_mask[1] = gp.write_mask[2] = 0;
+            gp.cull = D3D12_CULL_MODE_NONE;
+            gp.depth_bias = 4;
+            gp.slope_bias = 2;
+            auto prints = gpu::graphics_pipeline(dv, gp, L"prints");
+            if (!prints) return std::unexpected(prints.error());
+            r->prints_ = std::move(*prints);
+        }
         g.front_ccw = false;
         g.vs = gpu::shaders::scene_far_vs();
         g.ps = gpu::shaders::scene_ground_ps();
@@ -887,6 +904,40 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             std::memcpy(set->map + size_t(slot) * set->count * kMachineFloats, set->cpu.data(), set->cpu.size() * 4);
             --set->moved;
         }
+
+    // ---- The prints: what changed in the strips since the last frame, into every region; this frame's into its own.
+    if (traces_ && prints_map_) {
+        ZoneScopedN("Prints");
+        constexpr int CAP = machines::traces_detail::CAP, VPS = machines::traces_detail::VPS;
+        stats_.print_segments = 0;
+        for (int k = 0; k < 2; ++k) {
+            auto& st = traces_->strips[size_t(k)];
+            stats_.print_segments += uint32_t(st.count);
+            if (st.dirty_hi >= 0)
+                for (auto& d : prints_dirty_) {
+                    d[size_t(k) * 2] = std::min(d[size_t(k) * 2], st.dirty_lo);
+                    d[size_t(k) * 2 + 1] = std::max(d[size_t(k) * 2 + 1], st.dirty_hi);
+                }
+            st.dirty_lo = CAP;
+            st.dirty_hi = -1;
+            auto& d = prints_dirty_[slot];
+            const int lo = d[size_t(k) * 2], hi = d[size_t(k) * 2 + 1];
+            for (int s = lo; s <= hi; ++s)
+                for (int j = 0; j < VPS; ++j) {
+                    const size_t vi = size_t(s * VPS + j);
+                    float* o = prints_map_ + ((size_t(slot) * 2 + size_t(k)) * CAP * VPS + vi) * 9;
+                    o[0] = st.pos[vi * 3];
+                    o[1] = st.pos[vi * 3 + 1];
+                    o[2] = st.pos[vi * 3 + 2];
+                    o[3] = st.uv[vi * 2];
+                    o[4] = st.uv[vi * 2 + 1];
+                    o[5] = st.born[vi];
+                    o[6] = o[7] = o[8] = 0;
+                }
+            d[size_t(k) * 2] = CAP;
+            d[size_t(k) * 2 + 1] = -1;
+        }
+    }
 
     // ---- The rocks (the boulders where they are now), into this frame's region.
     if (rocks_moved_ > 0 && rock_map_) {
@@ -1224,6 +1275,24 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         cl->SetPipelineState(grains_.pso.Get());
         cl->DrawInstanced(24, v.n_grains, 0, 0);
     }
+    if (traces_ && prints_map_ && tread_texels_.res) {
+        // The prints, after everything opaque (three.js: transparent, renderOrder 1), before the glass and water.
+        constexpr uint32_t CAP = uint32_t(machines::traces_detail::CAP), VPS = uint32_t(machines::traces_detail::VPS);
+        cl->SetPipelineState(prints_.pso.Get());
+        cl->SetGraphicsRootShaderResourceView(kModel, prints_vb_.res->GetGPUVirtualAddress() + uint64_t(slot) * 2 * CAP * VPS * 36);
+        cl->SetGraphicsRootShaderResourceView(kTrees, tread_texels_.res->GetGPUVirtualAddress());
+        const float clock = float(traces_->now());
+        for (uint32_t k = 0; k < 2; ++k) {
+            const uint32_t n = uint32_t(traces_->strips[k].count);
+            if (!n) continue;
+            uint32_t clock_bits;
+            std::memcpy(&clock_bits, &clock, 4);
+            const DrawConstants dc{k * CAP * VPS, 1, clock_bits, k};
+            cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
+            cl->DrawInstanced(n * 12, 1, 0, 0);
+        }
+        cl->SetGraphicsRootShaderResourceView(kModel, model_vb_.res ? model_vb_.res->GetGPUVirtualAddress() : prints_vb_.res->GetGPUVirtualAddress());
+    }
     draw_machines(false, true);
     chunks(water_, 2, first, stats_.chunks);
     for (int k = 0; k < 6; ++k) reads[k]->transition(cl, was[k]);
@@ -1397,10 +1466,61 @@ uint64_t Renderer::bytes() const {
         return dev_->raw()->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
     };
     uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(shadow_) + alloc(normals_) + alloc(frame_buf_) + alloc(model_vb_) + alloc(tree_inst_) + alloc(machine_inst_) +
-                 alloc(rock_inst_) + alloc(far_vb_) + alloc(far_ib_) + alloc(props_vb_) + alloc(props_set_.buf) + alloc(crops_set_.buf);
+                 alloc(rock_inst_) + alloc(far_vb_) + alloc(far_ib_) + alloc(props_vb_) + alloc(props_set_.buf) + alloc(crops_set_.buf) + alloc(prints_vb_) + alloc(tread_texels_);
     for (const auto& i : index_) b += alloc(i);
     for (auto s : up_size_) b += s;
     return b;
+}
+
+gpu::Result<> Renderer::set_traces(gpu::FrameRing& ring, machines::Traces& traces) {
+    using namespace machines;
+    constexpr int CAP = traces_detail::CAP, VPS = traces_detail::VPS, T = traces_detail::TEX;
+    // The tread textures with their mip levels (2 x 2 means, the colour in linear light), colour then normal map
+    // per kind: float4 texels, as the prints' pixel shader reads them.
+    std::vector<float> texels;
+    const auto srgb = [](uint8_t c) {
+        const double v = c / 255.0;
+        return float(v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4));
+    };
+    for (const TraceKind kind : {TraceKind::Tyre, TraceKind::Track}) {
+        const TreadTexels tt = tread_texels(kind);
+        for (int map = 0; map < 2; ++map) {
+            const auto& b = map == 0 ? tt.colour : tt.normal;
+            std::vector<float> level(size_t(T * T * 4));
+            for (size_t i = 0; i < level.size(); ++i)
+                level[i] = map == 0 && i % 4 != 3 ? srgb(b[i]) : float(b[i]) / 255.f;
+            for (int s = T;;) {
+                texels.insert(texels.end(), level.begin(), level.end());
+                if (s == 1) break;
+                const int h = s / 2;
+                std::vector<float> next(size_t(h * h * 4));
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < h; ++x)
+                        for (int c = 0; c < 4; ++c)
+                            next[size_t((y * h + x) * 4 + c)] = 0.25f * (level[size_t(((2 * y) * s + 2 * x) * 4 + c)] + level[size_t(((2 * y) * s + 2 * x + 1) * 4 + c)] +
+                                                                          level[size_t(((2 * y + 1) * s + 2 * x) * 4 + c)] + level[size_t(((2 * y + 1) * s + 2 * x + 1) * 4 + c)]);
+                level = std::move(next);
+                s = h;
+            }
+        }
+    }
+    if (texels.size() != size_t(2 * 2 * 5461 * 4)) return std::unexpected(gpu::Error{E_FAIL, "tread texels: unexpected size"});
+    auto tb = static_buffer(*dev_, ring, texels.data(), texels.size() * 4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, L"tread texels");
+    if (!tb) return std::unexpected(tb.error());
+    tread_texels_ = std::move(*tb);
+    const uint64_t bytes = uint64_t(gpu::FrameRing::kFrames) * 2 * CAP * VPS * 36;
+    auto b = dev_->buffer(bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, L"prints");
+    if (!b) return std::unexpected(b.error());
+    prints_vb_ = std::move(*b);
+    void* p = nullptr;
+    D3D12_RANGE none{0, 0};
+    if (auto c = gpu::check(prints_vb_.res->Map(0, &none, &p), "Map prints"); !c) return std::unexpected(c.error());
+    prints_map_ = static_cast<float*>(p);
+    std::memset(prints_map_, 0, size_t(bytes));
+    // Every region starts with the whole ring to write (its segments all gone until laid).
+    for (auto& d : prints_dirty_) d = {0, CAP - 1, 0, CAP - 1};
+    traces_ = &traces;
+    return {};
 }
 
 }  // namespace app
