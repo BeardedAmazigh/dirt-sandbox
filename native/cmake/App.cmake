@@ -157,4 +157,8 @@ add_test(NAME app_smoke_machines COMMAND dirt_native --smoke 120 --warp --look 1
 add_test(NAME app_smoke_drive COMMAND dirt_native --smoke 300 --warp --drive --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_drive.json)
 # Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.
 add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 --warp --garage --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_garage.json)
+# Phase 7.2: the benchmark's nine scenarios, shortened (their scripts run and the report is written; WARP timings
+# mean nothing).
+add_test(NAME app_bench COMMAND dirt_native --bench all --bench-scale 0.03 --warp --size 640 360
+  --bench-out ${CMAKE_CURRENT_BINARY_DIR}/bench_native_ci.json)
 add_test(NAME app_smoke_diag COMMAND dirt_native --diag --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report_diag.json)

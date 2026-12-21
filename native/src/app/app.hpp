@@ -3,6 +3,7 @@
 // it (Phase 6, app::Renderer) with the browser's orbit camera, and a Dear ImGui overlay. --diag runs the Phase 2 diagnostic scene instead.
 #pragma once
 
+#include "app/bench.hpp"
 #include "app/diag_world.hpp"
 #include "app/options.hpp"
 #include "app/renderer.hpp"
@@ -106,6 +107,9 @@ private:
     std::vector<float> mover_poses_, loose_poses_, debris_poses_;
     std::expected<void, std::string> update_props();
     std::unique_ptr<machines::Driven> driven_;  // the machines that drive (Phase 6.5b), on the renderer's fleet
+    std::unique_ptr<bench::Bench> bench_;       // --bench: the browser's benchmark scenarios (Phase 7.2)
+    void bench_frame(double wall_ms, double cpu_ms);
+    void bench_panel();
     machines::Input controls_;            // the player's, read each frame (input.ts)
     bool follow_ = false;                 // the camera on the active machine (once the player drives, or --drive)
     void read_controls();

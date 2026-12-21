@@ -76,3 +76,66 @@ Intel) are still to come: they need your PC, your friend's and any other machine
 | GPU | Driver | Result |
 |---|---|---|
 | (to be filled from your reports) | | |
+
+## 7.2 Performance comparison
+
+### The native benchmark: `dirt_native.exe --bench all`
+
+`src/app/bench.hpp` is `src/bench.ts` played in the native game loop:
+
+- **The same nine scenarios, in the same order**, each on the map as the previous one left it: `idle`, `dig`,
+  `dozer`, `haul`, `water`, `grains-3k`, `grains-6k`, `grains-12k`, `grains-24k`, with the same settling and
+  measuring lengths (269 simulated seconds in all, measuring included).
+- **The same scripted controls**, by simulated time (fixed 60 Hz steps), not the clock. They reach the machine
+  through the game's input path, gears included, as `main.ts` passes `overrideInput` through `applyGear`.
+- **The same set-ups**: the excavator (BZ-24 for `dozer`, the transporter with the loader set on its deck for
+  `haul`). The `water` trench is cut south from the river at x = 60, 1.2 m below its surface, 2.5 m wide, reaching
+  30 m past the bank. The pours keep their target in play from a hopper 3–5 m over a 2.5 m square, with the same
+  seeded random numbers (mulberry32, seeded with the target) and at most 160 grains a step.
+- **Real time**, as the browser's default mode: a frame's real duration is simulated, at most two steps a frame.
+  Below real speed the game runs in slow motion, which `simSpeed` reports.
+- **Defaults**: the game's default settings (the player's saved ones are not read), no garage.
+
+`--bench dig,water` runs some of them; `--bench-out FILE` (default `bench_native.json`); `--bench-scale S`
+shortens every scenario (CI: `app_bench`, at 0.03 on WARP, checks the scripts run and the report is written).
+
+The report has `bench.ts`'s form: `results` rows with the same names (`fpsAvg`, `fps1Low`, `simSpeed`,
+`frameMs`, `frameCpuMs`, `stepsPerFrame`, `stepMs`, `gpuMs`, `grains`, `awakeBodies`). `env` names the GPU,
+thread count, grain solver, window size and vsync, and `memory` the working set and video memory. Where the two
+builds measure differently:
+
+| Measure | Browser | Native |
+|---|---|---|
+| `stepMs.total` | input + machines + grains + Rapier + objects + relax + sleeper | machines + grains + Rapier + slumping (the World's own sections) |
+| `frameCpuMs.render` | drawing on the main thread | the frame's CPU time less the world's (drawing, present, UI) |
+| `gpuMs` | WebGL timer query, where the browser exposes it | D3D12 timestamps (water, ground, view, blit + overlay) |
+| Grains | the soil threads (CPU) or WebGPU | the GPU solver by default (`--cpu-grains`: the CPU threads, about 6,000 at most) |
+
+`tests/bench_tests.cpp` (label `bench`) plays all nine headless at a tenth of their length and checks:
+- each scenario's machine drives;
+- the excavator digs and the dozer goes back and forth;
+- the transporter drives with the loader riding on its deck (2 m above the ground, 7.3 m back from the trailer's centre, where `placeOnDeck` sets it);
+- the trench ends below the river's surface;
+- the pours keep grains in play;
+- the report holds nine results.
+
+### Comparing: `bench_compare.html`
+
+A page in the download (and `native/tools/`) that loads both reports in the browser, with nothing sent anywhere.
+It lays each scenario's measures side by side with the ratio ("1.7× better"), and warns when the reports come
+from different GPUs or thread counts, a shortened or software-GPU native run, or a browser run in
+simulation-only mode. It also warns when vsync caps both builds at the screen's refresh rate: then the step and
+main-thread times are the comparison, not the frame rate.
+
+### What is claimed, and what is not (requirement 4)
+
+Nothing yet. CI proves that the benchmark runs and writes its report. The timings it records on WARP say nothing
+about real hardware. The comparison needs both reports from the same PC:
+
+1. `dirt_native.exe --bench all`, with the window in front (about 5 minutes), then once more with `--no-vsync`;
+2. the browser game with `?bench=all` (https://beardedamazigh.github.io/dirt-sandbox/?bench=all), SAVE AS FILE;
+3. `bench_compare.html` on both.
+
+| PC | GPU | Result |
+|---|---|---|
+| (to be filled from your reports) | | |

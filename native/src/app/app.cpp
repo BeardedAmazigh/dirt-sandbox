@@ -15,6 +15,7 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <thread>
 #include <numbers>
 
 namespace app {
@@ -306,9 +307,21 @@ std::expected<void, std::string> App::init_world() {
                                          [m = e.machine.get()] { return m->swing_speed(); }});
     }
     if (forest_) sim_->before_physics = [this](sim::World&) { forest_->before_step(tree_hitters_); };
+    // --bench: the browser's scenarios drive the machines (their controls follow the fixed steps, bench.ts).
+    if (!opt_.bench.empty()) {
+        if (!driven_) return std::unexpected("--bench needs the machines (models/ beside dirt_native.exe)");
+        bench_ = std::make_unique<bench::Bench>(*sim_, *driven_, opt_.bench, opt_.bench_scale);
+        if (!bench_->unknown().empty()) return std::unexpected("--bench: no scenario called " + bench_->unknown()[0]);
+        sim_->after_step = [this](sim::World&) { bench_->after_step(); };
+    }
     sim_->before_step = [this](sim::World& world) {
         // The scripted trench (a test scene, not gameplay) runs only in the smoke runs, which check it.
         if (opt_.smoke_frames) demo_(world, world.stats().steps);
+        if (bench_ && driven_) {
+            // main.ts: the benchmark's controls replace the player's, then the active machine's gear applies.
+            controls_ = bench_->before_step();
+            hud::apply_gear(driven_->active(), gears_[driven_->active_index()], controls_);
+        }
         if (driven_) driven_->step(sim::World::STEP, controls_);
     };
     follow_ = opt_.drive && driven_;
@@ -321,11 +334,11 @@ std::expected<void, std::string> App::init_world() {
     }
     show_overlay_ = !driven_;  // the engine's diagnostics on F1 once there is a game HUD
     // The player's settings (smoke runs keep the defaults, and save nothing).
-    if (!opt_.smoke_frames) settings_ = Settings::load();
+    if (!opt_.smoke_frames && !bench_) settings_ = Settings::load();  // a benchmark runs on the defaults, as every run
     apply_settings();
     // The garage at the start, behind the loading screen while the machines' pictures are taken (not in smoke
     // runs, unless --garage).
-    if (driven_ && (!opt_.smoke_frames || opt_.garage)) {
+    if (driven_ && !bench_ && (!opt_.smoke_frames || opt_.garage)) {
         for (size_t i = 0; i < driven_->size(); ++i) {
             auto& e = driven_->at(i);
             screens::Card c;
@@ -513,6 +526,10 @@ int App::run() {
         cpu_frame_ms_ += (ms - cpu_frame_ms_) * 0.05;
         frame_ms_ += (wall_ms - frame_ms_) * 0.05;
         measure(wall_ms, ms, steps_before);
+        if (bench_) {
+            bench_frame(wall_ms, ms);
+            if (bench_->done()) break;
+        }
         if (opt_.smoke_frames && frames_ >= opt_.smoke_frames) break;
         FrameMark;
     }
@@ -539,6 +556,7 @@ void App::read_controls() {
 }
 
 void App::read_keys() {
+    if (bench_) return;  // the benchmark's controls, set each step
     if (opt_.drive) {
         controls_.throttle = 1;
         controls_.steer = 0.25;  // D a quarter: a gentle turn, clear of the HT-30
@@ -647,6 +665,7 @@ gpu::Result<> App::frame(double dt) {
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
     if (!world_ && driven_) draw_screens();
+    if (bench_) bench_panel();
     if (show_overlay_) {
         if (world_) overlay();
         else world_overlay();
@@ -783,9 +802,13 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
         cam_.pitch += (0.3 - cam_.pitch) * k;
         follow_ = true;
     }
+    if (bench_) follow_ = !bench_->focus();  // bench.ts setFocus: a point, else the machine being driven
     if (follow_ && driven_) {
         const auto p = driven_->active().machine->translation();
         aim = {p[0], p[1] + 2.2, p[2]};
+    } else if (bench_ && bench_->focus()) {
+        const auto& f = *bench_->focus();
+        aim = {f[0], f[1] + 2.2, f[2]};
     }
     cam_.target = cam_.target + (aim - cam_.target) * (1 - std::exp(-dt * 6));
     view_time_ += dt;
@@ -1514,6 +1537,55 @@ void App::write_report(int exit_code) {
         mem.shared_usage / 1048576.0, frames_, steps_, swap_ ? swap_->width() : 0, swap_ ? swap_->height() : 0,
         cpu_frame_ms_, world_ms_, gpu_ms_, spans, run_json(), scene, capture_.done,
         capture_.grain_pixels, capture_.terrain_pixels, capture_.water_pixels, capture_.sky_pixels, capture_.tree_pixels, capture_.rock_pixels, capture_.machine_pixels, capture_.background_pixels);
+}
+
+void App::bench_frame(double wall_ms, double cpu_ms) {
+    bench::FrameSample f;
+    f.wall_ms = wall_ms;
+    f.cpu_ms = cpu_ms;
+    f.world_ms = last_world_ms_;
+    if (timer_ && timer_->total_ms() > 0) f.gpu_ms = timer_->total_ms();
+    bench_->after_frame(f);
+    if (!bench_->done()) return;
+    // The report, in bench.ts's form (its "results" rows have the same names), and a line per scenario.
+    const auto& info = dev_->info();
+    std::map<std::string, std::string> env{
+        {"build", "native"},
+        {"gpu", info.name},
+        {"gpuVendor", std::format("{:04x}", info.vendor_id)},
+        {"softwareGpu", info.software ? "true" : "false"},
+        {"cores", std::to_string(std::thread::hardware_concurrency())},
+        {"grainSolver", gpu_grains_ ? "gpu" : "cpu threads"},
+        {"canvas", std::format("{}x{}", swap_->width(), swap_->height())},
+        {"vsync", opt_.vsync ? "true" : "false"},
+        {"scale", std::format("{}", opt_.bench_scale)},
+        {"versions", versions_},
+        {"mode", opt_.bench_scale < 1 ? "shortened (--bench-scale): timings not comparable" : "real time"},
+    };
+    const auto u = run_.proc.sample();
+    std::map<std::string, double> mem{{"workingSetMB", double(u.working_set) / 1048576.0}, {"peakWorkingSetMB", double(u.peak_working_set) / 1048576.0},
+                                      {"peakVramMB", double(run_.vram_peak) / 1048576.0}};
+    std::ofstream out(opt_.bench_out, std::ios::binary);
+    out << bench_->json(env, mem);
+    SDL_Log("benchmark done: %s", opt_.bench_out.c_str());
+    for (const auto& l : bench_->lines()) SDL_Log("  %s", l.c_str());
+    if (!out) failures_.push_back("could not write " + opt_.bench_out);
+}
+
+void App::bench_panel() {
+    // bench.ts progress(): which scenario, settling or measuring, and how long is left.
+    const auto* s = bench_->current();
+    if (!s) return;
+    ImGui::SetNextWindowPos({12, 12});
+    ImGui::SetNextWindowBgAlpha(0.88f);
+    ImGui::Begin("##bench", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+    ImGui::TextColored({0.91f, 0.69f, 0.29f, 1}, "BENCHMARK %zu/%zu: %s", bench_->index(), bench_->total(), s->name);
+    ImGui::SameLine();
+    ImGui::Text(" - %s - %.0f s of simulation left", bench_->measuring() ? "measuring" : "settling", std::ceil(bench_->seconds_left()));
+    ImGui::TextUnformatted(s->what);
+    ImGui::TextDisabled("Leave the window in front and don't touch the controls.");
+    ImGui::End();
 }
 
 }  // namespace app
