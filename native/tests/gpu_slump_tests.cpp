@@ -40,6 +40,7 @@ void print(const char* who, int steps, const scenes::Metrics& m) {
                 "  centre (%+.3f, %+.3f) m  reach +x %.2f -x %.2f +z %.2f -z %.2f  unstable %u\n",
                 who, steps, m.volume, m.top, m.radius, m.flank_deg, m.steepest_deg, m.cx, m.cz, m.reach[0], m.reach[1],
                 m.reach[2], m.reach[3], m.unstable);
+    if (m.wet_flank_deg > 0) std::printf("    %-5s under water: flank %.1f deg  steepest %.1f deg\n", "", m.wet_flank_deg, m.wet_steepest_deg);
 }
 
 void test_scenes(gpu::Device& d, gpu::FrameRing& ring) {
@@ -81,9 +82,14 @@ void test_scenes(gpu::Device& d, gpu::FrameRing& ring) {
         CHECK(std::abs(mg.flank_deg - mc.flank_deg) < 1.5, "{}: flank {} vs {}", sc.name, mg.flank_deg, mc.flank_deg);
         CHECK(mg.steepest_deg < 38.5 || std::string_view(sc.name) == "pit", "{}: steepest loose slope {}", sc.name, mg.steepest_deg);
         CHECK(std::abs(sg - sc_steps) <= kStepsPerCheck + sc_steps / 5, "{}: steps to settle {} vs {}", sc.name, sg, sc_steps);
+        const std::string rf = scenes::repose_fault(sc, mg);
+        CHECK(rf.empty(), "{}: angle of repose: {}", sc.name, rf);
         const std::string_view name = sc.name;
-        if (name == "dump" || name == "pit" || name == "ridge")
+        if (name == "dump" || name == "pit" || name == "ridge") {
+            // Symmetric scenes: no directional bias on the GPU either (its blocks run in any order).
             CHECK(std::hypot(mg.cx, mg.cz) < 0.01, "{}: centre moved ({}, {})", sc.name, mg.cx, mg.cz);
+            CHECK(std::abs(mg.reach[0] - mg.reach[1]) <= 0.25 && std::abs(mg.reach[2] - mg.reach[3]) <= 0.25, "{}: uneven reach", sc.name);
+        }
         if (name == "mud") CHECK(mg.reach[1] > mg.reach[0] + 0.5, "mud must spread further on the wet side");
         if (name == "slope") CHECK(mg.cx < 0, "the heap must move downhill (-x)");
     }

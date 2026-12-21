@@ -218,7 +218,7 @@ int main(int argc, char** argv) {
     // surface (so the GPU water must run into it: tests/gpu_world_tests.cpp). The terrain keeps its
     // layers in f32, so its own sums drift by rounding over the many slumping moves: the same scene
     // without grains gives that drift, and the grains must add nothing to it.
-    struct Demo { uint32_t spilled, left; double err, lowest, surface; };
+    struct Demo { uint32_t spilled, left; double err, lowest, surface; uint64_t added, baked, bedded; };
     auto run_demo = [&](bool pour) -> Demo {
         auto made2 = sim::World::create(mapgen::build_map(&jobs), {&jobs, 4, {}});
         if (!made2) { fail("demo world: " + made2.error().message); return {}; }
@@ -235,6 +235,10 @@ int main(int argc, char** argv) {
             if (!w2.frame(1.0 / 60)) { fail("demo frame"); break; }
         o.spilled = demo.spilled;
         o.left = w2.grains().count();
+        const auto& ty = w2.grains().tally();
+        o.added = ty.added;
+        o.baked = ty.baked;
+        o.bedded = ty.bedded;
         o.err = (t2.total_material() - v0) + o.left * sim::grain::VOL - o.spilled * sim::grain::VOL;
         o.lowest = 1e9;
         for (double d = 4; d <= 6; d += 0.25) o.lowest = std::min(o.lowest, t2.height_at(demo.x, demo.z + demo.dir * d));
@@ -246,6 +250,12 @@ int main(int argc, char** argv) {
                     " (%.2e without the grains: the terrain's f32 rounding); trench floor %.3f m, river surface %.3f m\n",
                     g.spilled, g.left, g.err, bare.err, g.lowest, g.surface);
         if (g.spilled != sim::RiverbankDemo::GRAINS) fail(std::format("{} grains spilled", g.spilled));
+        // No grain lost or made twice: every grain added is still in play or went into the ground.
+        std::printf("  grain tally: %llu added, %llu baked into the ground, %llu into bodies, %u in play\n",
+                    static_cast<unsigned long long>(g.added), static_cast<unsigned long long>(g.baked),
+                    static_cast<unsigned long long>(g.bedded), g.left);
+        if (g.added != g.spilled) fail(std::format("{} grains added for {} spilled", g.added, g.spilled));
+        if (g.added != g.baked + g.bedded + g.left) fail("grains lost or duplicated");
         if (std::fabs(g.err - bare.err) > 1e-4) fail(std::format("the grains lose {} m3", g.err - bare.err));
         if (std::fabs(bare.err) > 1e-3) fail(std::format("terrain drift {}", bare.err));
         if (g.left >= g.spilled / 10) fail(std::format("{} grains left", g.left));

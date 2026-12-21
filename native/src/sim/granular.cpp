@@ -505,6 +505,7 @@ bool GranularSim<T>::spill(double x, double y, double z, double vx, double vy, d
 template <class T>
 uint32_t GranularSim<T>::add(double x, double y, double z, double vx, double vy, double vz) {
     const uint32_t i = n_++;
+    ++tally_.added;
     const size_t I = size_t(i) * 3;
     x_[I] = float(x); x_[I + 1] = float(y); x_[I + 2] = float(z);
     p_[I] = float(x); p_[I + 1] = float(y); p_[I + 2] = float(z);
@@ -1121,6 +1122,7 @@ bool GranularSim<T>::into_bed(uint32_t i, double dt) {
         still_[i] = js::hypot({vx, vy, vz}) < 0.35 ? float(still_[i] + dt) : 0.f;
         if (still_[i] > 0.15) {
             bed.deposit(loc.x, loc.z, VOL);
+            ++tally_.bedded;
             remove_at(i);
         }
         return true;
@@ -1138,6 +1140,7 @@ void GranularSim<T>::bake(uint32_t i) {
         const double s = size_[i] * (0.8 + r_() * 0.6);
         clods.push_back({gx, gz, s, tint_[i]});
     }
+    ++tally_.baked;
     remove_at(i);
 }
 

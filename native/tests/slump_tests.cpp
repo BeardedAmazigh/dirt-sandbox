@@ -114,6 +114,7 @@ void print(const char* who, int steps, const scenes::Metrics& m) {
                 "  centre (%+.3f, %+.3f) m  reach +x %.2f -x %.2f +z %.2f -z %.2f  unstable %u\n",
                 who, steps, m.volume, m.top, m.radius, m.flank_deg, m.steepest_deg, m.cx, m.cz, m.reach[0], m.reach[1],
                 m.reach[2], m.reach[3], m.unstable);
+    if (m.wet_flank_deg > 0) std::printf("    %-5s under water: flank %.1f deg  steepest %.1f deg\n", "", m.wet_flank_deg, m.wet_steepest_deg);
 }
 
 void test_flux_against_reference() {
@@ -140,6 +141,8 @@ void test_flux_against_reference() {
         CHECK(std::abs(m1.radius - mr.radius) < 0.1 * mr.radius + 0.25, "{}: radius {} vs {}", sc.name, m1.radius, mr.radius);
         CHECK(std::abs(m1.flank_deg - mr.flank_deg) < 3, "{}: flank {} vs {}", sc.name, m1.flank_deg, mr.flank_deg);
         CHECK(m1.steepest_deg < 38.5 || std::string_view(sc.name) == "pit", "{}: steepest loose slope {}", sc.name, m1.steepest_deg);
+        const std::string rf = scenes::repose_fault(sc, m1);
+        CHECK(rf.empty(), "{}: angle of repose: {}", sc.name, rf);
         const std::string_view name = sc.name;
         if (name == "dump" || name == "pit" || name == "ridge") {
             // Symmetric scenes: the heap must stay centred and reach equally far each way.

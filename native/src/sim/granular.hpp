@@ -200,6 +200,10 @@ public:
     GranularSim(Terrain& terrain, std::unique_ptr<GrainBackend> backend);
 
     uint32_t count() const { return n_; }
+    /// Every grain's fate, counted (for the correctness suite; changes nothing): grains in play are always
+    /// added - baked - bedded.
+    struct Tally { uint64_t added = 0, baked = 0, bedded = 0; };
+    const Tally& tally() const { return tally_; }
     /// Most grains in play at once.
     uint32_t limit = grain::MAX;
     double excavated = 0;
@@ -259,6 +263,7 @@ private:
     Terrain& t_;
     std::unique_ptr<GrainBackend> gpu_;
     uint32_t n_ = 0;
+    Tally tally_;
     std::vector<float> x_, p_, v_, still_, scores_, age_, rot_, size_;
     std::vector<uint8_t> in_b_, shield_, tint_;
     grain::Rng r_{29};

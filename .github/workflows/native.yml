@@ -75,6 +75,16 @@ jobs:
           cp native/build/smoke_garage_ui.bmp ci_garage_ui.bmp
           cp native/build/Release/dirt_slump_bench.exe preview/
           cp native/build/Release/dirt_water_bench.exe preview/
+          # The correctness checks for a real graphics card (docs/NATIVE_PHASE7.md): the GPU tests, their data, and
+          # check_this_pc.bat, which runs them on the first hardware GPU and writes checks_report.txt.
+          mkdir -p preview/checks/data
+          for t in gpu gpu_slump gpu_water gpu_grains gpu_world; do cp native/build/Release/dirt_${t}_tests.exe preview/checks/; done
+          for f in water_ref.f32 grains_stream.f32 grains_gpu_ref.f32 world_ref.f64; do cp native/tests/data/$f preview/checks/data/; done
+          cp native/tools/check_this_pc.bat preview/checks/
+          # The packed folder must work on its own: run it as shipped, on the software GPU.
+          (cd preview/checks && cmd //c "check_this_pc.bat --warp") || { cat preview/checks/checks_report.txt; exit 1; }
+          tail -n 8 preview/checks/checks_report.txt
+          rm preview/checks/checks_report.txt
           cat > preview/README.txt <<'TXT'
           Dirt Sandbox native engine - preview (the game's world and 3D view; all 15 machines drive)
 
@@ -107,6 +117,11 @@ jobs:
           then send report.json and trace.csv. They hold FPS (average and 1% low), frame, CPU, GPU and
           per-pass times, CPU and GPU use, RAM and VRAM. Also once with vsync (leave out --no-vsync).
           Other options: --warmup N (frames left out, default 60)  --warp (software GPU)  --size W H
+
+          Correctness checks on your graphics card, about two minutes: open the checks folder and
+          double-click check_this_pc.bat. It runs the same GPU tests CI runs on a software GPU (ground
+          slumping, water, grains, the whole loop) on your real GPU, and writes checks_report.txt:
+          send that file. A friend's PC (other GPU brands) is just as useful.
 
           Ground slumping benchmark (browser method vs new CPU threads vs GPU), takes about a minute:
             dirt_slump_bench.exe --json slump_bench.json

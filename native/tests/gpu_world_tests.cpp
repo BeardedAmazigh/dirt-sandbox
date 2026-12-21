@@ -165,6 +165,12 @@ int main(int argc, char** argv) {
     const double err = (t.total_material() - v0) + left * sim::grain::VOL - spilled * sim::grain::VOL;
     std::printf("  grains: %u spilled, %u still grains; volume unaccounted for %.2e m3\n", spilled, left, err);
     CHECK(spilled == sim::RiverbankDemo::GRAINS, "{} grains spilled", spilled);
+    // No grain lost or made twice: every grain added is still in play or went into the ground or a body.
+    const auto& ty = w.grains().tally();
+    std::printf("  grain tally: %llu added, %llu baked, %llu into bodies, %u in play\n", static_cast<unsigned long long>(ty.added),
+                static_cast<unsigned long long>(ty.baked), static_cast<unsigned long long>(ty.bedded), left);
+    CHECK(ty.added == spilled, "{} grains added for {} spilled", ty.added, spilled);
+    CHECK(ty.added == ty.baked + ty.bedded + left, "grains lost or duplicated");
     // The terrain's f32 layers drift by about 1.7e-4 m3 over this scene's slumping on their own (the same
     // scene without grains, tests/sim_world_tests.cpp; the browser's arrays are f32 too): the grains may add
     // little to that.

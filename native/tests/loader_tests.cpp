@@ -231,6 +231,12 @@ int main(int argc, char** argv) {
         std::printf("loader: truck bed %.2f m3, heap version %u, %zu of %u heap vertices over the floor\n", vol,
                     unsigned(hm.version), above, hm.geo.vertices());
         if (vol > 0.05 && (above == 0 || hm.version == 0)) { std::printf("  the earth in the truck is not drawn\n"); ++bad; }
+        // No grain lost or made twice: each is still in play, baked into the ground or merged into the body.
+        const auto& ty = W.grains().tally();
+        std::printf("loader: grain tally %llu added, %llu baked, %llu into the body, %u in play\n", static_cast<unsigned long long>(ty.added),
+                    static_cast<unsigned long long>(ty.baked), static_cast<unsigned long long>(ty.bedded), W.grains().count());
+        if (ty.added != ty.baked + ty.bedded + W.grains().count()) { std::printf("  grains lost or duplicated\n"); ++bad; }
+        if (vol > 0.05 && ty.bedded == 0) { std::printf("  earth in the body but no grain went in\n"); ++bad; }
     }
     const auto lt = L.translation();
     const auto tt = truck->translation();
