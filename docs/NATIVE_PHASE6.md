@@ -887,3 +887,56 @@ Windows, the app's smoke runs included.
 - The sign lettering is drawn as coloured bands and the fence mesh as thin bars, not textures.
 - Crops are drawn without per-instance culling (about 1.5 million triangles with every plant).
 - No outlines on props.
+
+## 6.7 Tyre and track prints
+
+`src/traces.ts` becomes `native/src/machines/traces.hpp`: each tyre or track bearing on soil lays a strip
+behind it, a segment every 0.3 m. Tyres print a lug tread, tracks their grouser bars. A print fades between
+200 s and 360 s, follows a rut that deepens under it, and disappears where the ground has since moved more
+than 9 cm. The CPU side is a line-for-line port: the emitters, a ring of 6,000 segments per kind (positions,
+texture coordinates and birth times stored as the browser's `Float32Array`s), the check against the ground,
+and the tread textures' texels.
+
+- The machines reach the one shared set through `Machine::traces`, as the browser's machines reach the
+  `traces` singleton. Tyres call it from `tyre_ground` (car, trucks, loader, grader, backhoe, the
+  transporter's trailer); crawler tracks call it from `track_print` (excavator, dozers). Each is keyed by
+  body and wheel or track, as the browser keys them.
+- The prints change nothing in the simulation: each print is touched before the rut under it is pressed, so
+  it reads the same heights as in the browser.
+
+### Bit for bit
+
+The loader, grader, backhoe, transporter and props references now also attach the browser's `traces` to their
+terrain and step it once per physics step (`tests/reference/traces_ref.ts`). Every 60 steps, and at the end,
+they write each kind's count, next, check and the hashes of its arrays. The props reference also writes the
+hashes of the tread textures' bytes. Tracks are covered by the props run (excavator and dozer); tyres by
+all five.
+
+| Test | Values | Prints at the end | Differences |
+|---|---|---|---|
+| `loader` | 214,308 | 313 tyre segments | 0 |
+| `grader` | 238,132 | 395 tyre segments | 0 |
+| `backhoe` | 203,097 | 161 tyre segments | 0 |
+| `transporter` | 703,247 | 2,232 tyre segments | 0 |
+| `props` | 254,806 | 1,503 tyre, 837 track segments; tread textures | 0 |
+
+### In the app
+
+- The app keeps one set of prints on its terrain, gives it to every machine and advances it each frame by the
+  frame time (at most 0.1 s), as `main.ts` does.
+- The renderer copies each kind's segments into an upload heap (one region per frame in flight), rewriting
+  only the segments that changed. It draws them after everything opaque and before the glass and water:
+  alpha-blended, not written to depth, with a depth bias towards the eye (three.js: polygonOffset -2, -4),
+  and not in the outline pass.
+- The tread textures and their mip levels (2 x 2 means, colour in linear light) sit in a buffer. The pixel
+  shader filters them itself: trilinear, with up to 4 samples along the footprint for three.js's
+  anisotropy 4. The normal map is applied in three.js's derivative tangent frame (`getTangentFrame`) with
+  normal scale 2. The prints are lit with the ground's standard material (roughness 1), receive the sun's
+  shadow, and are fogged.
+- The drive smoke run expects the driven machine to lay prints.
+
+### Not in 6.7
+
+- The mip levels and anisotropic filtering approximate the GPU's own; prints far away may look a little
+  sharper or softer than in the browser.
+- The browser sorts transparent objects by distance; native draws the prints before the water.
