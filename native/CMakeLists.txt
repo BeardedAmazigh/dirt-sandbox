@@ -169,6 +169,17 @@ else()
 endif()
 add_test(NAME colliders COMMAND dirt_colliders_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 
+# Sound: the recordings decoded (dr_mp3, pinned) and the browser's sound graph as a software mixer (no audio API).
+FetchContent_Declare(dr_libs GIT_REPOSITORY https://github.com/mackron/dr_libs.git GIT_TAG dfbebc36e7a17a0f9511798c1bd77d96f0e74413
+                      SOURCE_SUBDIR no-cmake)  # headers only: its own CMakeLists (tests) is not built
+FetchContent_MakeAvailable(dr_libs)
+add_library(dirt_audio STATIC src/audio/sound_bank.cpp src/audio/sound_system.cpp)
+target_include_directories(dirt_audio PUBLIC src PRIVATE ${dr_libs_SOURCE_DIR})
+target_compile_features(dirt_audio PUBLIC cxx_std_23)
+add_executable(dirt_audio_tests tests/audio_tests.cpp)
+target_link_libraries(dirt_audio_tests PRIVATE dirt_audio)
+add_test(NAME audio COMMAND dirt_audio_tests ${CMAKE_CURRENT_SOURCE_DIR}/../public/sounds)
+
 # Soil grains: the game side (granular) and the CPU solver on the job pool (dirt_core through the FFI).
 add_library(dirt_sim STATIC src/sim/granular.cpp src/sim/thread_grains.cpp src/sim/grains_mirror.cpp src/sim/world.cpp)
 target_link_libraries(dirt_sim PUBLIC dirt_engine dirt_terrain)

@@ -310,6 +310,12 @@ std::expected<void, std::string> App::init_world() {
     };
     follow_ = opt_.drive && driven_;
     if (driven_) gears_.assign(driven_->size(), {});
+    // The sound: sounds/ beside the program; a device unless this is a smoke run (which renders it into nothing).
+    if (driven_) {
+        const char* sb = SDL_GetBasePath();
+        sound_ = GameSound::create(std::string(sb ? sb : "") + "sounds", *driven_, !opt_.smoke_frames, sound_error_);
+        if (!sound_error_.empty()) SDL_Log("sound: %s", sound_error_.c_str());
+    }
     show_overlay_ = !driven_;  // the engine's diagnostics on F1 once there is a game HUD
     // The player's settings (smoke runs keep the defaults, and save nothing).
     if (!opt_.smoke_frames) settings_ = Settings::load();
@@ -490,6 +496,7 @@ int App::run() {
         }
         const uint64_t now = SDL_GetPerformanceCounter();
         const double wall_ms = double(now - last) * 1000.0 / freq;                // measured, in every mode
+        wall_s_ = wall_ms / 1000.0;
         // Smoke runs are deterministic; the menu holds the game still (main.ts: nothing simulated, still drawn).
         const double dt = menu_.open ? 0.0 : opt_.smoke_frames ? kStep : double(now - last) / freq;
         last = now;
@@ -642,6 +649,19 @@ gpu::Result<> App::frame(double dt) {
     ID3D12DescriptorHeap* heaps[] = {srv_->raw()};
     cl->SetDescriptorHeaps(1, heaps);
     if (auto r = world_ ? diag_view(cl, slot) : world_view(cl, slot, surface, dt); !r) return r;
+    if (sound_ && !world_) {
+        // audio.ts: quiet while the menu holds the game; the camera listens.
+        ZoneScopedN("Sound");
+        sound_->set_paused(menu_.open);
+        GameSound::Listen l;
+        l.dt = dt;
+        l.wall = wall_s_;
+        l.eye[0] = listen_eye_.x; l.eye[1] = listen_eye_.y; l.eye[2] = listen_eye_.z;
+        l.at[0] = listen_at_.x; l.at[1] = listen_at_.y; l.at[2] = listen_at_.z;
+        l.driving = !garage_.open && !loading();
+        l.controls = controls_;
+        sound_->update(*sim_, l);
+    }
 
     const uint32_t w = swap_->width(), h = swap_->height();
     scene_.transition(cl, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -763,7 +783,9 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     cam_.target = cam_.target + (aim - cam_.target) * (1 - std::exp(-dt * 6));
     view_time_ += dt;
     Renderer::View v;
-    v.camera = render::Camera::look_at(cam_.eye(ground), cam_.target, double(swap_->width()) / double(std::max(swap_->height(), 1u)));
+    listen_eye_ = cam_.eye(ground);
+    listen_at_ = cam_.target;
+    v.camera = render::Camera::look_at(listen_eye_, cam_.target, double(swap_->width()) / double(std::max(swap_->height(), 1u)));
     v.lod_centre = cam_.target;
     v.time = view_time_;
     v.grains = view_count_ ? view_grains_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * kMaxViewGrains * 16 : 0;
@@ -1056,6 +1078,13 @@ void App::smoke_checks() {
                std::format("{} grain pixels for {} grains", capture_.grain_pixels, view_count_));
     }
     expect(capture_.background_pixels == 0, std::format("{} pixels drawn by nothing", capture_.background_pixels));
+    if (driven_) {  // the sound: every recording decoded, and what it played finite and in range
+        expect(sound_ && sound_->sounds() == 36, std::format("{} recordings loaded ({})", sound_ ? sound_->sounds() : 0, sound_error_));
+        if (sound_) {
+            expect(!sound_->bad() && sound_->peak() <= 1.0f, std::format("sound peak {:.3f}, finite {}", sound_->peak(), !sound_->bad()));
+            expect(sound_->rendered_s() > 0.5 && sound_->peak() > 0.001f, std::format("{:.2f} s of sound rendered, peak {:.4f}", sound_->rendered_s(), sound_->peak()));
+        }
+    }
     const auto& rs = renderer_->stats();
     expect(rs.chunks[0] > 0 && rs.culled > 0, std::format("chunks {} {} {} {}, {} culled", rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled));
     expect(rs.recoloured > 0, "the ground was never recoloured");
@@ -1201,6 +1230,10 @@ void App::drive_selected() {
 
 void App::apply_settings() {
     hud::set_layout(settings_.layout);
+    if (sound_) {
+        sound_->set_volumes(settings_.master, settings_.machines, settings_.ambience);
+        sound_->set_muted(settings_.muted);
+    }
 }
 
 void App::settings_changed() {
@@ -1421,6 +1454,10 @@ void App::write_report(int exit_code) {
             g.ticks, g.bands, g.uploads, g.uploaded_bytes / 1048576.0, double(sim_->depth_at(demo_.x, demo_.z + demo_.dir * 5)),
             wgpu_->bytes() / 1048576.0, wgpu_->water().active_tiles(), gpu::GpuWater::kTiles, water_b / 1048576.0, mirror_b / 1048576.0, grains_b / 1048576.0, view_b / 1048576.0,
             (water_b + mirror_b + grains_b + view_b) / 1048576.0);
+        if (driven_)
+            scene += std::format("\n  \"sound\": {{\"recordings\": {}, \"device\": {}, \"rendered_s\": {:.2f}, \"peak\": {:.3f}, \"finite\": {}, \"error\": \"{}\"}},",
+                                 sound_ ? sound_->sounds() : 0, sound_ && sound_->has_device(), sound_ ? sound_->rendered_s() : 0.0,
+                                 sound_ ? sound_->peak() : 0.0f, !sound_ || !sound_->bad(), json_escape(sound_error_));
     }
     std::string fails;
     for (auto& f : failures_) fails += std::format("{}\"{}\"", fails.empty() ? "" : ", ", json_escape(f));

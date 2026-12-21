@@ -7,6 +7,7 @@
 #include "app/options.hpp"
 #include "app/renderer.hpp"
 #include "app/gpu_usage.hpp"
+#include "app/game_sound.hpp"
 #include "app/hud.hpp"
 #include "app/screens.hpp"
 #include "app/settings.hpp"
@@ -128,6 +129,11 @@ private:
     void draw_screens();
     std::pair<render::Vec3, double> bounds_of(size_t i);
     double radius_of(size_t i);
+    // Phase 6.8c: the sound (null without recordings), heard from the camera.
+    std::unique_ptr<GameSound> sound_;
+    std::string sound_error_;
+    render::Vec3 listen_eye_{}, listen_at_{};
+    double wall_s_ = 0;             // this frame's real time
     gpu::Resource ui_rb_;           // the smoke run's last frame with the HUD (readback)
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT ui_fp_{};
     render::OrbitCamera cam_;

@@ -98,8 +98,8 @@ target_link_libraries(dirt_gpu_world PUBLIC dirt_gpu dirt_sim)
 # ---- The application
 target_compile_definitions(dirt_world PUBLIC DIRT_HAS_TRACY)
 target_link_libraries(dirt_world PUBLIC Tracy::TracyClient)
-add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/screens.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp)
-target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models dirt_imgui SDL3::SDL3-static Tracy::TracyClient pdh)
+add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/screens.cpp src/app/game_sound.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp)
+target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models dirt_audio dirt_imgui SDL3::SDL3-static Tracy::TracyClient pdh)
 # The model packs and machine models the 3D view draws (and their credits), beside the program: models/.
 set(DIRT_MODEL_FILES vegetation.glb rocks.glb excavator.glb loader.glb grader.glb truck.glb truck2.glb car.glb wagon.glb crane.glb
     crane2.glb backhoe.glb dozer.glb crawler.glb recovery.glb transporter.glb walker.glb CREDITS.txt)
@@ -107,6 +107,12 @@ list(TRANSFORM DIRT_MODEL_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/../public/mo
 add_custom_command(TARGET dirt_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:dirt_native>/models
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DIRT_MODEL_FILES} $<TARGET_FILE_DIR:dirt_native>/models)
+# The sound recordings (and their credits), beside the program: sounds/.
+file(GLOB DIRT_SOUND_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../public/sounds/*.mp3)
+list(APPEND DIRT_SOUND_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../public/sounds/sounds.json ${CMAKE_CURRENT_SOURCE_DIR}/../public/sounds/CREDITS.txt)
+add_custom_command(TARGET dirt_native POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:dirt_native>/sounds
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DIRT_SOUND_FILES} $<TARGET_FILE_DIR:dirt_native>/sounds)
 set_target_properties(dirt_native PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 # ---- GPU tests (WARP in CI; a hardware adapter with --hardware)

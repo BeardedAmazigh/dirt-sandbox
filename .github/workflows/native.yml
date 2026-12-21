@@ -66,6 +66,7 @@ jobs:
           mkdir -p preview
           cp native/build/Release/dirt_native.exe preview/
           cp -r native/build/Release/models preview/
+          cp -r native/build/Release/sounds preview/
           cp native/build/smoke_report.json preview/ci_smoke_report.json
           cp native/build/smoke_report.bmp ci_smoke_frame.bmp
           cp native/build/smoke_machines.bmp ci_machines_frame.bmp
@@ -94,7 +95,10 @@ jobs:
           the truck cranes T/G outriggers (the MC-60 lifts machines, the recovery crane any its limiter
           allows). Transporter: K/I ramps down/up; machines drive up onto the deck and ride along.
           Walking excavator: W/S walk, A/D turn on its four legs; its arm as the excavator's.
-          Mouse: drag to orbit, wheel to zoom. Keys: X contours, F1 overlay, F2 vsync, Esc quit.
+          It opens in the garage (pick a machine, DRIVE); Esc opens the menu (resume, garage, reset,
+          settings, sound, controls, quit). 1-4 gears, F cruise, R reset the machine, H help, M mute.
+          Sound: the browser's field recordings (sounds/: keep it beside dirt_native.exe, credits inside).
+          Mouse: drag to orbit, wheel to zoom. Keys: X contours, F1 overlay, F2 vsync.
           --drive: the excavator drives itself.
           Options: --cpu-grains (grains on the CPU threads), --diag (the earlier Phase 2 test scene).
 

@@ -526,7 +526,8 @@ int draw(const Fonts& F, const Frame& fr) {
             "recovery crane from \xE2\x80\x9CMilitary \"HDTT\" Goliath Transport\xE2\x80\x9D by Lwifff, CC BY 4.0 (repainted) \xC2\xB7 transporter "
             "from \xE2\x80\x9CSTL56_ Trailer\xE2\x80\x9D by ALI1388, CC BY 4.0 (painted) \xC2\xB7 trees and plants from \xE2\x80\x9CLow Poly "
             "Forest\xE2\x80\x9D by mikeW, CC BY 4.0 (recoloured) \xC2\xB7 rocks from \xE2\x80\x9C" "Free Pack - Rocks Stylized\xE2\x80\x9D by PolyOne "
-            "Studio, CC BY 4.0 (recoloured)";
+            "Studio, CC BY 4.0 (recoloured) \xC2\xB7 sounds from CC0 field recordings on Freesound by Ryding, cpark12, C-V, kyles, "
+            "eZZin, MillennialGhost and others (full list in sounds/CREDITS.txt)";
         const float tw = F.regular->CalcTextSizeA(11, FLT_MAX, 0, credit).x;
         ImDrawList* dl = ImGui::GetBackgroundDrawList();
         // Drawn under the panels (they cover it where they overlap, as in the browser's stacking).

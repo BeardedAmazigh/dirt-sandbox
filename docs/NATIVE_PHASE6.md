@@ -948,3 +948,80 @@ varies from run to run on the software GPU, and that test does not include the p
 - The mip levels and anisotropic filtering approximate the GPU's own; prints far away may look a little
   sharper or softer than in the browser.
 - The browser sorts transparent objects by distance; native draws the prints before the water.
+
+## 6.8 Interface, menus and sound
+
+6.8 adds the game around the world. It brings the browser's driving HUD, gears and cruise control, pause
+menu, settings, garage and sound to the native app. It adds no gameplay, materials or simulation. Gears,
+cruise and reset act on a machine as `main.ts` does (`applyGear`, `resetMachine`). The machines' physics are
+unchanged.
+
+### 6.8a Driving HUD and controls (`app/hud.*`, `app/ui_draw.hpp`)
+
+- **Machine panel:** name and model, travel speed, load, gear, and the earth moved, per machine as `hud.ts`
+  shows them.
+- **Panels around it:** the stats chip, the controls help (key caps follow the keyboard layout: QWERTY,
+  AZERTY or the system's), the fleet bar with each machine's picture, and the credits line.
+- **Keys:** 1-4 gears (`GEAR_SHARE`), F cruise, R reset, H help, M mute, X contours, V or Tab next machine.
+- **Type:** Segoe UI (the browser's `system-ui` on Windows), drawn with Dear ImGui.
+
+### 6.8b Menu, settings and garage (`app/screens.*`, `app/settings.hpp`)
+
+- **Pause menu (Esc):** pauses the game: the world gets dt = 0 while it is open, as the browser does.
+  - Pages: Resume, Garage, Reset machine, Settings, Sound, Controls, Quit.
+  - Settings: shadows, FPS line, contour lines and spacing, camera speed, invert camera, keyboard layout.
+  - Sound: on/off, master, machines, river and meadow.
+- **Saved settings:** stored in the user's folder (`SDL_GetPrefPath`), as `key=value` lines. Smoke runs use
+  the defaults and save nothing.
+- **Garage:** the game opens there.
+  - The camera circles the chosen machine (`welcome.ts`).
+  - Each machine has a card with its picture, specs and a short blurb; arrows browse, Enter or DRIVE drives.
+- **Machine pictures:** taken behind the loading screen, one a frame, as `main.ts` `shoot` does.
+  - The camera stands at the machine's front quarter, with the other machines moved out of sight.
+  - The middle of the frame is copied into one picture atlas.
+
+### 6.8c Sound (`audio/`, `app/game_sound.*`)
+
+- **The graph:** `audio::SoundSystem` is `audio.ts` ported to a software mixer. It has the same graph and the
+  same numbers. It is plain C++ with no audio API, so it is tested on Linux.
+  - Each machine has an engine voice (idle and work loops cross-faded, pitch following the revs), pump whine
+    and relief squeal, digging, bites and stones, track clanks, footfalls, tyres, the dump body's pump, the
+    reversing beeper and air brakes.
+  - Around the machines: earth pouring and landing, rubble, splashes, the river (louder near water) and the
+    meadow.
+- **Decoding:** the recordings (the browser's `public/sounds`: 36 CC0 MP3s) are decoded with dr_mp3, pinned
+  to a dr_libs commit. They are copied into `sounds/` beside the program, with their credits.
+- **Web Audio equivalents:**
+  - `setTargetAtTime`: a per-sample one-pole approach to the target.
+  - Panners: 'equalpower' panning with 'inverse' distance, at the camera.
+  - Biquads: the Audio EQ Cookbook, as Web Audio defines them (lowpass Q in dB, lowshelf S = 1).
+  - Machines bus compressor and master limiter: the DynamicsCompressor's settings, a 6 ms look-ahead and
+    Chromium's automatic make-up gain, with a simpler soft knee and envelope. So the loudness of a busy site
+    is close to the browser's, not sample-exact.
+- **Inputs each frame:**
+  - Machines: their poses and motion, the driver's levers, `cutting`, `relief`, the dump bodies' tip speed,
+    the track belts and the walker's feet.
+  - Grains: falling and landing ones, and splashes where they break the water (`water.ts` `plop`, from the
+    native water depths).
+  - River: the distance to water, from `waterNear`'s rings.
+- **Playback:** the main thread renders a little ahead of the device: 60-200 ms queued, more when frames are
+  slow, through an SDL3 audio stream. This needs no locks.
+  - The menu pauses the sound.
+  - The master, machines and ambience volumes, and mute, come from the settings.
+- **Smoke runs:** they open no device and render the same sound into nothing. They check that all 36
+  recordings loaded and that the output is finite and in range.
+
+### CI results
+
+- **6.8a** (`2977236`): Linux and Windows pass. The driving UI frame (`ci_driving_ui.bmp`) shows the HUD.
+- **6.8b** (`9ca66f9`) and **6.8c**: see the next section's update.
+- **Linux:** the new `audio` test passes, so 33 of 33 tests pass.
+  - It decodes every recording and checks its loop points.
+  - It drives a busy site for 6 s: output finite, peak 1.0 or less, one-shots bounded.
+  - It checks left and right placement, mute and pause.
+
+### Not in 6.8
+
+- The browser's splash spray, foam and water particles are not drawn natively. Splashes are only heard.
+- The mixer reaches full scale on a very busy site in the same way the browser does. The limiter's make-up
+  gain keeps rare peaks at or just under 0 dBFS, and they are clipped.
