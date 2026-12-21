@@ -874,7 +874,15 @@ and after building and at the end the crop counts and a hash of their matrices.
 - Crops are one instance set of corn and one of wheat; flattened plants get a zero matrix.
 - The meshes were checked by drawing a dump of every triangle with back faces culled (no missing faces).
 
+### CI results
+
+On commit `c138aa1` (the props' physics): **43 of 43 tests pass on Windows** (MSVC), **32 of 32 on Linux**
+(GCC); `props` gives 0 differences on both. On commit `226ee79` (props and crops drawn): 43 of 43 on
+Windows, the app's smoke runs included.
+
 ### Not in 6.6c
+
+- No smoke run checks the props' draw counts, so their drawing has been checked only by the triangle dump.
 
 - The sign lettering is drawn as coloured bands and the fence mesh as thin bars, not textures.
 - Crops are drawn without per-instance culling (about 1.5 million triangles with every plant).
