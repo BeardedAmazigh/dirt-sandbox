@@ -935,6 +935,14 @@ all five.
   shadow, and are fogged.
 - The drive smoke run expects the driven machine to lay prints.
 
+### CI results
+
+On commit `16a92e3` (the prints' logic): **43 of 43 tests pass on Windows** (MSVC), **32 of 32 on Linux**
+(GCC); every print check gives 0 differences on both. On commit `d029fdf` (the prints drawn): 43 of 43 on
+Windows, the app's smoke runs included. The drive smoke frame shows the excavator's grouser bars behind
+each track. The first attempt failed only `gpu_grains`: its closed-loop statistical check ("lowest y")
+varies from run to run on the software GPU, and that test does not include the prints. The re-run passed.
+
 ### Not in 6.7
 
 - The mip levels and anisotropic filtering approximate the GPU's own; prints far away may look a little
