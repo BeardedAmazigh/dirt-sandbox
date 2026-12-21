@@ -17,6 +17,7 @@
 #include "gpu/world_gpu.hpp"
 #include "machines/driven.hpp"
 #include "scenery/crops.hpp"
+#include "scenery/ground_cover.hpp"
 #include "scenery/props.hpp"
 #include "scenery/trees.hpp"
 #include "sim/riverbank_demo.hpp"
@@ -98,6 +99,8 @@ private:
     std::unique_ptr<scenery::Rocks> rocks_;        // the bedded rocks' colliders
     std::unique_ptr<scenery::Props> props_;        // what people built, as bodies (Phase 6.6c)
     std::unique_ptr<scenery::Crops> crops_;        // the fields' plants (drawn; flattened where driven or dug)
+    std::unique_ptr<scenery::GroundCover> cover_;  // grass, flowers, bushes (drawn; trampled where driven or dug)
+    bool cover_dirty_ = true, cover_grass_ = true;  // to hand the renderer again; the grass setting it last had
     machines::Traces traces_;                      // the tyre and track prints, shared by every machine (Phase 6.7)
     std::vector<DirtBody> prop_bodies_;            // scratch: the props' bodies, read each step
     std::vector<float> mover_poses_, loose_poses_, debris_poses_;

@@ -254,6 +254,8 @@ std::expected<void, std::string> App::init_world() {
         return std::unexpected(std::string("props: ") + e.what());
     }
     if (auto r = renderer_->set_props(*ring_, *props_, *crops_); !r) return std::unexpected("props (meshes): " + err(r.error()));
+    // As main.ts: the grass and flowers round the view, the bushes over the map.
+    cover_ = std::make_unique<scenery::GroundCover>(sim_->terrain());
     if (auto r = update_props(); !r) return std::unexpected(r.error());
     // After each physics step, as main.ts: the boulders surface, then the forest (trees smashed, struck, dug
     // out; logs bent and broken), then the props (what the machines broke).
@@ -602,6 +604,10 @@ gpu::Result<> App::frame(double dt) {
                 return std::unexpected(gpu::Error{E_FAIL, std::string("forest: ") + e.what()});
             }
         }
+        if (cover_ && fr->surface) {
+            const auto& sr = *fr->surface;
+            if (cover_->on_surface_changed(sim_->terrain(), sr[0], sr[1], sr[2], sr[3])) cover_dirty_ = true;
+        }
         if (props_ && fr->surface) {
             try {
                 const auto& sr = *fr->surface;
@@ -783,6 +789,16 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     }
     cam_.target = cam_.target + (aim - cam_.target) * (1 - std::exp(-dt * 6));
     view_time_ += dt;
+    // Grass.update: the tufts re-seeded round the view once it has moved 12 m.
+    if (cover_) {
+        if (cover_->update(sim_->terrain(), cam_.target.x, cam_.target.z)) cover_dirty_ = true;
+        if (cover_grass_ != settings_.grass) cover_dirty_ = true;
+        if (cover_dirty_) {
+            renderer_->set_cover(*cover_, settings_.grass);
+            cover_grass_ = settings_.grass;
+            cover_dirty_ = false;
+        }
+    }
     Renderer::View v;
     listen_eye_ = cam_.eye(ground);
     listen_at_ = cam_.target;
@@ -1092,6 +1108,7 @@ void App::smoke_checks() {
     expect(rs.shadow_chunks > 0, "no chunk was drawn into the shadow map");
     expect(rs.models_error.empty(), "models: " + rs.models_error);
     expect(rs.trees > 1000 && capture_.tree_pixels > 100, std::format("{} trees on the map, {} tree pixels", rs.trees, capture_.tree_pixels));
+    expect(rs.grass > 1000 && rs.flowers > 0 && rs.bushes > 100, std::format("ground cover: {} tufts, {} flowers, {} bushes", rs.grass, rs.flowers, rs.bushes));
     expect(rs.trees_far > 1000, std::format("{} trees beyond the map", rs.trees_far));
     expect(rs.boulders >= 190 && rs.rocks == 85 && rs.rocks_drawn > 0 && capture_.rock_pixels > 50,
            std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));

@@ -44,6 +44,7 @@ namespace scenery {
 class Forest;
 class Props;
 class Crops;
+class GroundCover;
 }
 
 namespace machines {
@@ -89,6 +90,10 @@ public:
     void set_prop_poses(const scenery::Props& props, std::span<const float> movers, std::span<const float> loose, std::span<const float> debris);
     /// The crops as they stand (flattened plants left out), from the next record().
     void set_crops(const scenery::Crops& crops);
+    /// The ground cover (scenery.ts Grass and Bushes): the tufts and flowers in their window and the bushes, those
+    /// trampled left out; the tufts and flowers not at all when `grass` is off (the GRASS & FLOWERS setting).
+    /// Its meshes are made with the props' (set_props), from the vegetation pack; from the next record().
+    void set_cover(const scenery::GroundCover& cover, bool grass);
     /// The tyre and track prints (Phase 6.7): their tread textures uploaded once; from then on each record()
     /// takes what changed in `traces` since the last (it clears the strips' changed ranges) and draws the strips.
     gpu::Result<> set_traces(gpu::FrameRing& ring, machines::Traces& traces);
@@ -125,6 +130,7 @@ public:
         uint32_t machine_draws = 0, machine_shadow_draws = 0;  // draw calls this frame
         uint32_t prop_meshes = 0, prop_instances = 0, crops = 0;  // the props' meshes and placements; crop plants
         uint32_t prop_draws = 0;               // draw calls this frame (props and crops, shadows included)
+        uint32_t grass = 0, flowers = 0, bushes = 0;  // the ground cover drawn: tufts, flowers, bushes
         uint32_t print_segments = 0;           // tyre and track print segments laid (both kinds, faded ones too)
         std::string models_error;              // why the trees or rocks are missing, if they are
         uint64_t triangles = 0;                // ground, this frame (water draws as many again)
@@ -236,7 +242,7 @@ private:
         uint32_t count = 0, moved = 0;
         uint64_t region(uint32_t slot) const { return uint64_t(slot) * count * kMachineFloats * 4; }
     };
-    InstanceSet props_set_, crops_set_;
+    InstanceSet props_set_, crops_set_, cover_set_;  // cover: the grass, flowers and bushes (draws in that order)
     gpu::Resource props_vb_;
     /// What each prop placement shows: a mover, a loose body, a breakable's part, the fixed buildings, a span.
     struct PropSource {

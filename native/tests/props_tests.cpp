@@ -17,6 +17,7 @@
 #include "scenery/boulders.hpp"
 #include "scenery/forest.hpp"
 #include "scenery/crops.hpp"
+#include "scenery/ground_cover.hpp"
 #include "scenery/props.hpp"
 #include "scenery/props_geometry.hpp"
 #include "scenery/trees.hpp"
@@ -93,6 +94,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<machines::Car> car;
     std::unique_ptr<scenery::Props> props;
     std::unique_ptr<scenery::Crops> crops;
+    std::unique_ptr<scenery::GroundCover> cover;
     try {
         // As main.ts: the forest, then the boulders, the stones that come up as boulders, the bedded rocks, the machines.
         forest = std::make_unique<scenery::Forest>(W.physics(), W.terrain(), scenery::place_trees(W.terrain()), *veg, random);
@@ -104,6 +106,8 @@ int main(int argc, char** argv) {
         rocks = std::make_unique<scenery::Rocks>(W.physics(), W.terrain(), shapes);
         props = std::make_unique<scenery::Props>(W.physics(), W.terrain());
         crops = std::make_unique<scenery::Crops>(W.terrain());
+        cover = std::make_unique<scenery::GroundCover>(W.terrain());
+        cover->update(W.terrain(), -25, 32);  // the window round the machines' work
         exc = std::make_unique<machines::Excavator>(W, *erig, -27, 41, PI / 2);
         dozer = std::make_unique<machines::Dozer>(W, stones, *bz, -24, 23.4, -PI / 2);
         truck = std::make_unique<machines::DumpTruck>(W, W.grains(), *trig, -22, 30.2, -PI / 2);
@@ -253,6 +257,7 @@ int main(int argc, char** argv) {
                 forest->on_surface_changed(W.terrain(), r[0], r[1], r[2], r[3]);
                 props->on_surface_changed(W.terrain(), r[0], r[1], r[2], r[3]);
                 crops->on_surface_changed(W.terrain(), r[0], r[1], r[2], r[3]);
+                cover->on_surface_changed(W.terrain(), r[0], r[1], r[2], r[3]);
             }
             for (auto* m : fleet) m->update_visual();
         } catch (const std::exception& e) {
@@ -353,6 +358,19 @@ int main(int argc, char** argv) {
         if (bad_geo) ++bad;
     }
     std::printf("props: %d broken, %zu debris\n", props->broken, props->debris.size());
+    {
+        // The ground cover (scenery.ts Grass, Bushes): a full window of tufts with some flowers, the bushes over
+        // the map, every matrix finite; those where the machines worked trampled.
+        size_t gone = 0, nan = 0;
+        for (const auto* list : {&cover->grass, &cover->flowers, &cover->bushes})
+            for (const auto& it : *list) {
+                gone += it.hidden;
+                for (double e : it.m.e) nan += !std::isfinite(e);
+            }
+        std::printf("ground cover: %zu tufts, %zu flowers, %zu bushes; %zu trampled, %zu not finite\n", cover->grass.size(),
+                    cover->flowers.size(), cover->bushes.size(), gone, nan);
+        if (cover->grass.size() < 2000 || cover->flowers.empty() || cover->bushes.size() < 100 || nan || !gone) ++bad;
+    }
     std::printf("props: %d steps, %ld values compared, %d differ from the browser's\n", step, compared, bad);
     return bad ? 1 : 0;
 }

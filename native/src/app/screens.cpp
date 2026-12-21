@@ -268,6 +268,9 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
             row_begin(F, "SHADOWS", y0);
             changed |= on_off(F, "shadows", s.shadows);
             row_end(y0);
+            row_begin(F, "GRASS & FLOWERS", y0);
+            changed |= on_off(F, "grass", s.grass);
+            row_end(y0);
             row_begin(F, "FPS / SIM LINE", y0);
             changed |= on_off(F, "stats", s.stats);
             row_end(y0);

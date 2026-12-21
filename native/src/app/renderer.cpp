@@ -1,6 +1,7 @@
 #include "app/renderer.hpp"
 
 #include "profile.hpp"
+#include "scenery/ground_cover.hpp"
 #include "scenery/crops.hpp"
 #include "scenery/props.hpp"
 #include "scenery/props_geometry.hpp"
@@ -944,7 +945,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     }
 
     // ---- The props and the crops where they are now, into this frame's regions.
-    for (InstanceSet* set : {&props_set_, &crops_set_})
+    for (InstanceSet* set : {&props_set_, &crops_set_, &cover_set_})
         if (set->moved > 0 && set->map) {
             std::memcpy(set->map + size_t(slot) * set->count * kMachineFloats, set->cpu.data(), set->cpu.size() * 4);
             --set->moved;
@@ -1199,11 +1200,11 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         if (!props_vb_.res) return;
         cl->SetGraphicsRootShaderResourceView(kModel, props_vb_.res->GetGPUVirtualAddress());
         const gpu::Pipeline* set_p = nullptr;
-        for (const InstanceSet* set : {&props_set_, &crops_set_}) {
+        for (const InstanceSet* set : {&props_set_, &crops_set_, &cover_set_}) {
             if (!set->count || !set->buf.res) continue;
             cl->SetGraphicsRootShaderResourceView(kTrees, set->buf.res->GetGPUVirtualAddress() + set->region(slot));
             for (const auto& md : set->draws) {
-                if (shadow && !md.cast) continue;
+                if ((shadow && !md.cast) || !md.count) continue;
                 const gpu::Pipeline* p = shadow ? &machines_shadow_ : md.pass == 0 ? &machines_ : &machines_double_;
                 if (p != set_p) cl->SetPipelineState((set_p = p)->pso.Get());
                 const DrawConstants dc{md.first, md.mesh.first, 1, 0};
@@ -1428,6 +1429,33 @@ gpu::Result<> Renderer::set_props(gpu::FrameRing& ring, const scenery::Props& pr
         if (!crops.matrices[size_t(k)].empty())
             crops_set_.draws.push_back({add_mesh(crop_geo[k]), crop_first_[size_t(k)], uint32_t(crops.matrices[size_t(k)].size()), 1, k == 0});
     stats_.crops = uint32_t(crops.matrices[0].size() + crops.matrices[1].size());
+    // The ground cover (scenery.ts Grass and Bushes) from the vegetation pack: the tuft scaled (1.5, 0.85, 1.5)
+    // with its normals straight up (the blades light like the ground they grow from); the two flowers side by
+    // side; the bush scaled (1.45, 0.8, 1.45). Instances: the tufts, the flowers, the bushes, each at its cap.
+    cover_set_.draws.clear();
+    if (veg_pack_ && veg_pack_->geo.count("grass") && veg_pack_->geo.count("flower0") && veg_pack_->geo.count("flower1") &&
+        veg_pack_->geo.count("bush")) {
+        auto add_lit = [&](const render::PackGeometry& g, double sx, double sy, double sz, double tx, double tz, bool up) {
+            for (uint32_t k = 0; k < g.vertices(); ++k) {
+                verts.push_back(float(g.position[k * 3] * sx + tx));
+                verts.push_back(float(g.position[k * 3 + 1] * sy));
+                verts.push_back(float(g.position[k * 3 + 2] * sz + tz));
+                for (int c = 0; c < 3; ++c) verts.push_back(g.colour.size() == g.position.size() ? g.colour[k * 3 + c] : 1.f);
+                for (int c = 0; c < 3; ++c) verts.push_back(up ? (c == 1 ? 1.f : 0.f) : 0.f);
+            }
+        };
+        using GC = scenery::GroundCover;
+        Mesh m{uint32_t(verts.size() / 9), veg_pack_->geo.at("grass").vertices()};
+        add_lit(veg_pack_->geo.at("grass"), 1.5, 0.85, 1.5, 0, 0, true);
+        cover_set_.draws.push_back({m, 0, 0, 0, false});
+        m = {uint32_t(verts.size() / 9), veg_pack_->geo.at("flower0").vertices() + veg_pack_->geo.at("flower1").vertices()};
+        add_lit(veg_pack_->geo.at("flower0"), 1, 1, 1, 0, 0, false);
+        add_lit(veg_pack_->geo.at("flower1"), 1, 1, 1, 0.16, 0.05, false);
+        cover_set_.draws.push_back({m, uint32_t(GC::CAP), 0, 0, false});
+        m = {uint32_t(verts.size() / 9), veg_pack_->geo.at("bush").vertices()};
+        add_lit(veg_pack_->geo.at("bush"), 1.45, 0.8, 1.45, 0, 0, false);
+        cover_set_.draws.push_back({m, uint32_t(GC::CAP + GC::FLOWER_CAP), 0, 0, true});
+    }
     if (verts.empty()) return {};
     auto vb = static_buffer(*dev_, ring, verts.data(), verts.size() * 4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, L"prop vertices");
     if (!vb) return std::unexpected(vb.error());
@@ -1449,6 +1477,11 @@ gpu::Result<> Renderer::set_props(gpu::FrameRing& ring, const scenery::Props& pr
     };
     if (auto r = make_set(props_set_, uint32_t(prop_sources_.size()), L"prop instances"); !r) return r;
     if (auto r = make_set(crops_set_, stats_.crops, L"crop instances"); !r) return r;
+    if (!cover_set_.draws.empty())
+        if (auto r = make_set(cover_set_, uint32_t(scenery::GroundCover::CAP + scenery::GroundCover::FLOWER_CAP + scenery::GroundCover::BUSH_CAP),
+                              L"ground cover instances");
+            !r)
+            return r;
     stats_.prop_instances = props_set_.count;
     set_crops(crops);
     return {};
@@ -1506,6 +1539,29 @@ void Renderer::set_crops(const scenery::Crops& crops) {
     crops_set_.moved = gpu::FrameRing::kFrames;
 }
 
+void Renderer::set_cover(const scenery::GroundCover& cover, bool grass) {
+    if (!cover_set_.count || cover_set_.draws.size() < 3) return;
+    using GC = scenery::GroundCover;
+    // Flags (scene.hlsl machines_ps): 1 flat, 4 receives shadows, 8 ground-like (not outlined), 16 sways,
+    // 32 drawn as vegetation. The tufts: MeshStandardMaterial roughness 1, receiving shadows, swaying (the
+    // grass shader's wind); the flowers: roughness 0.8, flat; neither outlined nor casting shadows. The bushes:
+    // roughness 0.9, flat, casting and receiving shadows, outlined.
+    auto write = [&](const std::vector<GC::Item>& items, size_t first, size_t cap, double rough, uint32_t flags) {
+        float* out = cover_set_.cpu.data() + first * kMachineFloats;
+        const size_t n = std::min(items.size(), cap);
+        for (size_t k = 0; k < n; ++k)
+            out = write_instance(out, items[k].m, {items[k].r, items[k].g, items[k].b}, 1, rough, 0, flags, items[k].hidden);
+        return uint32_t(n);
+    };
+    cover_set_.draws[0].count = grass ? write(cover.grass, 0, GC::CAP, 1.0, 4u | 8u | 16u | 32u) : 0;
+    cover_set_.draws[1].count = grass ? write(cover.flowers, GC::CAP, GC::FLOWER_CAP, 0.8, 1u | 8u | 32u) : 0;
+    cover_set_.draws[2].count = write(cover.bushes, GC::CAP + GC::FLOWER_CAP, GC::BUSH_CAP, 0.9, 1u | 4u | 32u);
+    stats_.grass = cover_set_.draws[0].count;
+    stats_.flowers = cover_set_.draws[1].count;
+    stats_.bushes = cover_set_.draws[2].count;
+    cover_set_.moved = gpu::FrameRing::kFrames;
+}
+
 uint64_t Renderer::bytes() const {
     auto alloc = [&](const gpu::Resource& r) -> uint64_t {
         if (!r.res) return 0;
@@ -1513,7 +1569,7 @@ uint64_t Renderer::bytes() const {
         return dev_->raw()->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
     };
     uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(shadow_) + alloc(normals_) + alloc(frame_buf_) + alloc(model_vb_) + alloc(tree_inst_) + alloc(machine_inst_) +
-                 alloc(rock_inst_) + alloc(far_vb_) + alloc(far_ib_) + alloc(props_vb_) + alloc(props_set_.buf) + alloc(crops_set_.buf) + alloc(prints_vb_) + alloc(tread_texels_);
+                 alloc(rock_inst_) + alloc(far_vb_) + alloc(far_ib_) + alloc(props_vb_) + alloc(props_set_.buf) + alloc(crops_set_.buf) + alloc(cover_set_.buf) + alloc(prints_vb_) + alloc(tread_texels_);
     for (const auto& i : index_) b += alloc(i);
     for (auto s : up_size_) b += s;
     return b;

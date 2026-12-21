@@ -672,7 +672,8 @@ Targets rocks_ps(TreeOut i) {
 // flat shading or the mesh's normals, from both sides where the material is double sided (the car shells'
 // back faces at 45 %), the glass blended over the rest. Casting and receiving shadows, outlined.
 // An instance is eight float4: the three rows of its matrix (translation in w), the three rows of its normal
-// matrix, colour and opacity, then roughness, metalness, flags (1 flat, 2 dark backs, 4 receives shadows).
+// matrix, colour and opacity, then roughness, metalness, flags (1 flat, 2 dark backs, 4 receives shadows,
+// 8 not outlined, 16 sways in the wind, 32 vegetation: the ground cover).
 struct MachineOut {
     float4 pos : SV_Position;
     float3 world : WORLD;
@@ -687,6 +688,12 @@ MachineOut machines_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     uint i = first + instance, k = i * 8;
     float4 r0 = instances[k], r1 = instances[k + 1], r2 = instances[k + 2];
     float4 p = float4(v.p, 1);
+    if (asuint(instances[k + 7].z) & 16) {
+        // The grass's wind (scenery.ts Grass): the blades sway along x, more towards their tips.
+        float3 ip = float3(r0.w, r1.w, r2.w);
+        float sway = sin(time * 1.7 + ip.x * 0.35 + ip.z * 0.21) * 0.5 + sin(time * 3.1 + ip.x * 1.3) * 0.2;
+        p.x += sway * 0.08 * smoothstep(0.0, 0.3, v.p.y);
+    }
     MachineOut o;
     o.world = float3(dot(r0, p), dot(r1, p), dot(r2, p));
     o.normal = float3(dot(instances[k + 3].xyz, v.n), dot(instances[k + 4].xyz, v.n), dot(instances[k + 5].xyz, v.n));
@@ -735,8 +742,10 @@ Targets machines_ps(MachineOut i, bool front : SV_IsFrontFace) {
     float shadow = (flags & 4) ? sun_shadow(i.world, n) : 1;
     Targets o;
     o.colour = float4(fogged(lit_metal(albedo, n, prm.x, prm.y, i.world, shadow), i.world), tint.a);
-    o.what = 6;
-    o.normal = outline_normal(n, 1);
+    // 32: the ground cover (drawn as vegetation); 8: in neither of the outline pass's layers (the grass and
+    // flowers), so flagged as the ground they grow from.
+    o.what = (flags & 32) ? 4 : 6;
+    o.normal = outline_normal(n, (flags & 8) ? 0.5 : 1);
     return o;
 }
 
