@@ -157,6 +157,9 @@ add_test(NAME app_smoke_machines COMMAND dirt_native --smoke 120 --warp --look 1
 add_test(NAME app_smoke_drive COMMAND dirt_native --smoke 300 --warp --drive --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_drive.json)
 # Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.
 add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 --warp --garage --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_garage.json)
+# Phase 7.3b: the yard at GRAPHICS LOW: the scene drawn at 80% and filtered up, a 1024 shadow map, no outlines,
+# fewer tufts, shorter shadow distances; the capture checks must still see every kind of thing.
+add_test(NAME app_smoke_low COMMAND dirt_native --smoke 120 --warp --look 10 4 --graphics low --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_low.json)
 # Phase 7.2: the benchmark's nine scenarios, shortened (their scripts run and the report is written; WARP timings
 # mean nothing).
 add_test(NAME app_bench COMMAND dirt_native --bench all --bench-scale 0.03 --warp --size 640 360

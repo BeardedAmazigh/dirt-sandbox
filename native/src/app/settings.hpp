@@ -1,6 +1,6 @@
 // The player's settings (menu.ts Settings), kept between runs in a small text file in the user's settings
 // folder (SDL_GetPrefPath; the browser keeps them in localStorage). Only those the native engine acts on:
-// shadows, the grass and flowers, the frame-rate line, the camera's speed and inversion, the contour lines and their spacing, the
+// the GRAPHICS level (app/quality.hpp), shadows, the grass and flowers, the frame-rate line, the camera's speed and inversion, the contour lines and their spacing, the
 // keyboard labels (keys.ts), and the volumes (applied by the audio, 6.8c).
 #pragma once
 
@@ -13,6 +13,7 @@
 namespace app {
 
 struct Settings {
+    std::string quality = "auto";  // GRAPHICS: auto, low, medium, high (menu.ts quality)
     bool shadows = true;
     bool grass = true;          // the grass and flowers drawn
     bool stats = true;          // the frame-rate and simulation line
@@ -51,7 +52,8 @@ struct Settings {
             auto flag = [&](bool& out) {
                 if (v == "1" || v == "0") out = v == "1";
             };
-            if (k == "shadows") flag(s.shadows);
+            if (k == "quality" && (v == "auto" || v == "low" || v == "medium" || v == "high")) s.quality = v;
+            else if (k == "shadows") flag(s.shadows);
             else if (k == "grass") flag(s.grass);
             else if (k == "stats") flag(s.stats);
             else if (k == "sensitivity") num(s.sensitivity, 0.3, 2.5);
@@ -75,7 +77,7 @@ struct Settings {
         if (file.empty()) return;
         std::ofstream f(file, std::ios::trunc);
         auto b = [](bool v) { return v ? "1" : "0"; };
-        f << "shadows=" << b(shadows) << "\ngrass=" << b(grass) << "\nstats=" << b(stats) << "\nsensitivity=" << sensitivity << "\ninvertY=" << b(invert_y)
+        f << "quality=" << quality << "\nshadows=" << b(shadows) << "\ngrass=" << b(grass) << "\nstats=" << b(stats) << "\nsensitivity=" << sensitivity << "\ninvertY=" << b(invert_y)
           << "\nmaster=" << master << "\nmachines=" << machines << "\nambience=" << ambience << "\nmuted=" << b(muted)
           << "\ncontours=" << b(contours) << "\ncontourStep=" << contour_step << "\nlayout=" << layout << "\n";
     }

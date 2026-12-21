@@ -19,6 +19,7 @@ enum class Page { main, settings, audio, controls };
 struct Menu {
     bool open = false;
     Page page = Page::main;
+    std::string auto_level;  // menu.ts autoLevel: what GRAPHICS AUTO chose ("MEDIUM 80%"), shown on its button
     /// Esc: back a page, then resume (menu.ts keydown).
     void escape() {
         if (page == Page::main) open = false;

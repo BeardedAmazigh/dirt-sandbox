@@ -57,7 +57,7 @@ class Renderer {
 public:
     using Terrain = sim::World::Terrain;
     static constexpr DXGI_FORMAT kHdr = DXGI_FORMAT_R16G16B16A16_FLOAT, kWhat = DXGI_FORMAT_R8_UINT, kDepth = DXGI_FORMAT_D32_FLOAT;
-    static constexpr uint32_t kShadowSize = 2048;  // scenery.ts: shadow.mapSize 2048
+    static constexpr uint32_t kShadowSize = 2048;  // scenery.ts: shadow.mapSize 2048 (the HIGH and MEDIUM presets)
     static constexpr DXGI_FORMAT kNormal = DXGI_FORMAT_R8G8B8A8_UNORM;  // the outline pass's normal and flag
 
     /// Colours the whole map, uploads it, places the trees, builds the pipelines and targets. `srv` is the app's
@@ -67,6 +67,12 @@ public:
                                                          sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h,
                                                          const std::string& models);
     gpu::Result<> resize(uint32_t w, uint32_t h);
+    /// The GRAPHICS presets (app/quality.hpp). The scene drawn at `scale` of the window (0.5..1), the composite
+    /// filtering it up; the sun's shadow map `size` texels a side. Both remake textures: the GPU must be idle.
+    gpu::Result<> set_scale(double scale);
+    gpu::Result<> set_shadow_size(uint32_t size);
+    double scale() const { return scale_; }
+    uint32_t shadow_size() const { return shadow_size_; }
     /// The machines drawn (null without models). Their rigs and placements may change between frames:
     /// call machines_moved() after, and the next record() draws them where they are.
     machines::Fleet* fleet() { return fleet_.get(); }
@@ -109,6 +115,8 @@ public:
         bool shadows = true;                  // the sun's shadows
         double contour_step = 1;              // m between the contour lines (the menu's spacing)
         bool outlines = true;                 // the ink outlines round trees (and later machines and rocks)
+        double tree_shadows = 48;             // trees cast shadows within this distance of lod_centre (m; presets)
+        double machine_shadows = 90;          // machines cast shadows within this distance of lod_centre (m; presets)
     };
     /// Records the frame: the colours of `changed` (a vertex rectangle, inclusive) rebuilt and uploaded, the
     /// scene drawn, and the composite written to `out` (left in UNORDERED_ACCESS).
@@ -168,7 +176,11 @@ private:
     gpu::Resource hdr_, what_, depth_, shadow_, normals_;
     std::optional<gpu::DescriptorHeap> rtv_, dsv_;
     gpu::DescriptorHeap::Slot hdr_srv_, what_srv_, shadow_srv_, normals_srv_, depth_srv_;
-    uint32_t w_ = 0, h_ = 0;
+    uint32_t w_ = 0, h_ = 0;          // the scene's targets (the window's size times scale_)
+    uint32_t out_w_ = 0, out_h_ = 0;  // the window's: the composite's output
+    double scale_ = 1;
+    uint32_t shadow_size_ = kShadowSize;
+    gpu::Result<> create_shadow_map();
     std::vector<std::array<float, 2>> chunk_y_;  // lowest and highest ground of each chunk
     // Trees: the map's (those beyond the mountains wait for the far terrain), the pack's meshes in one vertex
     // buffer, and the instances (position, yaw, tint, scale) in another.
@@ -211,7 +223,8 @@ private:
         Mesh mesh;
         uint32_t first = 0, count = 0, pass = 0;
         bool cast = true;
-        int dyn = -1;  // a mesh whose vertices move (dyn_), else -1: its vertices are in the models' buffer
+        int dyn = -1;
+        int placed = -1;  // the fleet's placed machine it belongs to (shadow distance)  // a mesh whose vertices move (dyn_), else -1: its vertices are in the models' buffer
     };
     // Meshes whose vertices move (the dozers' and the recovery crane's track belts): their vertices in an upload
     // heap of their own, a region per frame in flight, each region rewritten when the mesh's version changes.

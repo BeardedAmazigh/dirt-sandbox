@@ -3,19 +3,23 @@
 // colour through ACES at 1.08, a touch less saturation, the afternoon grade (cool shadows, warm
 // highlights), a gentle S-curve, a soft vignette, then sRGB. Alpha carries what the pixel shows (the
 // scene's second target, / 255) for the smoke run's capture; the swap chain ignores it.
+// The scene may be drawn smaller than the output (the GRAPHICS presets' render scale, render.ts setScale): its
+// colour is then filtered up bilinearly, as the browser's canvas is; outlines and contents are read at the
+// nearest scene pixel.
 #include "common.hlsli"
 
 #define RS "RootConstants(num32BitConstants=8, b0), DescriptorTable(SRV(t0)), DescriptorTable(SRV(t1)), DescriptorTable(UAV(u0)), " \
            "DescriptorTable(SRV(t2)), DescriptorTable(SRV(t3))"
 
 cbuffer Constants : register(b0) {
-    uint width;
+    uint width;        // the output
     uint height;
     float near_m;      // the camera's near and far planes (reversed depth)
     float far_m;
     float outlines;    // 1 draws the ink outlines
-    float line_width;  // pixels (render.ts: max(1, pixel ratio * 0.9))
-    float2 pad;
+    float line_width;  // scene pixels (render.ts: max(1, pixel ratio * 0.9))
+    uint scene_w;      // the scene's targets (equal to the output at scale 1)
+    uint scene_h;
 };
 Texture2D<float4> scene : register(t0);
 Texture2D<uint> what : register(t1);
@@ -41,17 +45,31 @@ float3 to_srgb(float3 c) {
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= width || id.y >= height) return;
-    float3 col = scene[id.xy].rgb;
+    const bool same = scene_w == width && scene_h == height;
+    // Where this output pixel falls in the scene (in scene pixels).
+    float2 sp = (float2(id.xy) + 0.5) * float2(scene_w, scene_h) / float2(width, height) - 0.5;
+    int2 p0 = same ? int2(id.xy) : clamp(int2(round(sp)), int2(0, 0), int2(scene_w - 1, scene_h - 1));
+    float3 col;
+    if (same) {
+        col = scene[p0].rgb;
+    } else {
+        int2 a = int2(floor(sp));
+        float2 f = sp - float2(a);
+        int2 mx = int2(scene_w - 1, scene_h - 1);
+        int2 a0 = clamp(a, int2(0, 0), mx), a1 = clamp(a + int2(1, 1), int2(0, 0), mx);
+        float3 c00 = scene[a0].rgb, c10 = scene[int2(a1.x, a0.y)].rgb;
+        float3 c01 = scene[int2(a0.x, a1.y)].rgb, c11 = scene[a1].rgb;
+        col = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+    }
 
     // ---- Ink outlines (only around flagged objects): render.ts, sampling a pixel away each side.
-    int2 p0 = int2(id.xy);
     float4 c0 = normals[p0];
     float d0 = lin_depth(p0);
     float edge = 0.0;
     if (outlines > 0.5) {
         const int2 offs[4] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1)};
         for (int k = 0; k < 4; k++) {
-            int2 p1 = clamp(p0 + int2(round(float2(offs[k]) * line_width)), int2(0, 0), int2(width - 1, height - 1));
+            int2 p1 = clamp(p0 + int2(round(float2(offs[k]) * line_width)), int2(0, 0), int2(scene_w - 1, scene_h - 1));
             float4 c1 = normals[p1];
             if (max(c0.a, c1.a) < 0.99) continue;  // neither side is an outlined object
             float d1 = lin_depth(p1);
@@ -77,5 +95,5 @@ void main(uint3 id : SV_DispatchThreadID) {
     col = lerp(col, col * col * (3.0 - 2.0 * col), 0.18);
     float2 q = (float2(id.xy) + 0.5) / float2(width, height) - 0.5;
     col *= 1.0 - dot(q, q) * 0.35;
-    output[id.xy] = float4(to_srgb(saturate(col)), float(what[id.xy]) / 255.0);
+    output[id.xy] = float4(to_srgb(saturate(col)), float(what[p0]) / 255.0);
 }

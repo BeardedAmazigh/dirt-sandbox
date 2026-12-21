@@ -481,7 +481,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
                 }
                 const Mesh range = dyn >= 0 ? Mesh{r->dyn_[size_t(dyn)].first, r->dyn_[size_t(dyn)].count} : it->second;
                 r->machine_draws_.push_back({range, uint32_t(i), uint32_t(j - i), (mat.transparent ? 2u : 0u) + (mat.double_sided ? 1u : 0u),
-                                             mm.cast_shadow, dyn});
+                                             mm.cast_shadow, dyn, draws[i].placed});
                 i = j;
             }
             r->stats_.machine_meshes = uint32_t(ranges.size());
@@ -690,23 +690,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
     r->what_srv_ = *s1;
     r->shadow_srv_ = *s2;
 
-    // ---- The shadow map: written as depth, read as a float texture.
-    {
-        auto sm = d.texture2d(kShadowSize, kShadowSize, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
-                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"sun shadow map");
-        if (!sm) return std::unexpected(sm.error());
-        r->shadow_ = std::move(*sm);
-        D3D12_DEPTH_STENCIL_VIEW_DESC dd{};
-        dd.Format = DXGI_FORMAT_D32_FLOAT;
-        dd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-        dv->CreateDepthStencilView(r->shadow_.get(), &dd, r->dsv_->at(1).cpu);
-        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
-        sd.Format = DXGI_FORMAT_R32_FLOAT;
-        sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        sd.Texture2D.MipLevels = 1;
-        dv->CreateShaderResourceView(r->shadow_.get(), &sd, r->shadow_srv_.cpu);
-    }
+    if (auto e = r->create_shadow_map(); !e) return std::unexpected(e.error());
     if (auto e = r->create_targets(w, h); !e) return std::unexpected(e.error());
     return r;
 }
@@ -817,11 +801,46 @@ Renderer::~Renderer() {
     if (srv_ && depth_srv_.index != UINT32_MAX) srv_->free(depth_srv_.index);
 }
 
+// The sun's shadow map: written as depth, read as a float texture (its size from the GRAPHICS preset).
+gpu::Result<> Renderer::create_shadow_map() {
+    auto sm = dev_->texture2d(shadow_size_, shadow_size_, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+                          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"sun shadow map");
+    if (!sm) return std::unexpected(sm.error());
+    shadow_ = std::move(*sm);
+    D3D12_DEPTH_STENCIL_VIEW_DESC dd{};
+    dd.Format = DXGI_FORMAT_D32_FLOAT;
+    dd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+    dev_->raw()->CreateDepthStencilView(shadow_.get(), &dd, dsv_->at(1).cpu);
+    D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = DXGI_FORMAT_R32_FLOAT;
+    sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sd.Texture2D.MipLevels = 1;
+    dev_->raw()->CreateShaderResourceView(shadow_.get(), &sd, shadow_srv_.cpu);
+    return {};
+}
+
+gpu::Result<> Renderer::set_shadow_size(uint32_t size) {
+    size = std::clamp(size, 256u, 4096u);
+    if (size == shadow_size_ && shadow_.res) return {};
+    shadow_size_ = size;
+    return create_shadow_map();
+}
+
+gpu::Result<> Renderer::set_scale(double scale) {
+    scale = std::clamp(scale, 0.5, 1.0);
+    if (std::abs(scale - scale_) < 1e-3) return {};
+    scale_ = scale;
+    return create_targets(out_w_, out_h_);
+}
+
 gpu::Result<> Renderer::create_targets(uint32_t w, uint32_t h) {
     auto& d = *dev_;
     auto* dv = d.raw();
-    w_ = std::max(w, 1u);
-    h_ = std::max(h, 1u);
+    out_w_ = std::max(w, 1u);
+    out_h_ = std::max(h, 1u);
+    w_ = std::max(1u, uint32_t(std::lround(out_w_ * scale_)));
+    h_ = std::max(1u, uint32_t(std::lround(out_h_ * scale_)));
     auto hdr = d.texture2d(w_, h_, kHdr, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, L"scene colour (linear)");
     auto what = d.texture2d(w_, h_, kWhat, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, L"scene contents");
     // Depth is read by the composite (the outlines): typeless, a depth view and a float view.
@@ -1030,7 +1049,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         k.contour_step = float(v.contour_step);  // the menu's spacing (1 m by default)
         std::memcpy(k.light_view_proj, lm.m.data(), sizeof k.light_view_proj);
         k.shadow_on = v.shadows ? 1.f : 0.f;
-        k.shadow_texel = 1.f / float(kShadowSize);
+        k.shadow_texel = 1.f / float(shadow_size_);
         std::memcpy(region, &k, sizeof k);
         std::memcpy(k.view_proj, lm.m.data(), sizeof k.view_proj);  // the shadow pass draws from the sun
         std::memcpy(region + kLightAt, &k, sizeof k);
@@ -1097,7 +1116,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             if (!tree_gone_.empty() && tree_gone_[i]) continue;  // fallen: its pieces stand in for it
             const auto& t = trees_cpu_[i];
             const auto& d = dims_[t.species];
-            const int tier = scenery::tree_tier(t, view.x, view.z);
+            const int tier = scenery::tree_tier(t, view.x, view.z, v.tree_shadows);
             if (tier < 2 && len2 > 0) {
                 const double px = t.x - cam.x, py = t.base + d.crownY * t.s - cam.y, pz = t.z - cam.z;
                 const double u = (px * dx + py * dy + pz * dz) / len2;
@@ -1177,12 +1196,22 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     // Machines: every placement drawn (a few hundred); the casters into the shadow map. Opaque first, the
     // glass after the grains.
     stats_.machine_draws = stats_.machine_shadow_draws = 0;
+    // main.ts machineShadows: machines farther than the preset's distance from the view's centre cast none.
+    std::vector<char> casts;
+    if (fleet_) {
+        const double r2 = v.machine_shadows * v.machine_shadows;
+        for (const auto& p : fleet_->placed) {
+            const double dx = p.root.e[12] - v.lod_centre.x, dz = p.root.e[14] - v.lod_centre.z;
+            casts.push_back(dx * dx + dz * dz < r2);
+        }
+    }
     auto draw_machines = [&](bool shadow, bool glass) {
         if (machine_draws_.empty()) return;
         cl->SetGraphicsRootShaderResourceView(kTrees, machine_inst_.res->GetGPUVirtualAddress() + machine_region(slot));
         const gpu::Pipeline* set = nullptr;
         for (const auto& md : machine_draws_) {
             if (shadow ? !md.cast : (md.pass >= 2) != glass) continue;
+            if (shadow && md.placed >= 0 && size_t(md.placed) < casts.size() && !casts[size_t(md.placed)]) continue;
             const gpu::Pipeline* p = shadow ? &machines_shadow_ : md.pass == 0 ? &machines_ : md.pass == 1 ? &machines_double_ : md.pass == 2 ? &glass_ : &glass_double_;
             if (p != set) cl->SetPipelineState((set = p)->pso.Get());
             const DrawConstants dc{md.first, md.mesh.first, 1, 0};
@@ -1263,8 +1292,8 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         cl->OMSetRenderTargets(0, nullptr, FALSE, &sdsv);
         cl->ClearDepthStencilView(sdsv, D3D12_CLEAR_FLAG_DEPTH, 1.f, 0, 0, nullptr);
         if (v.shadows) {
-            D3D12_VIEWPORT svp{0, 0, float(kShadowSize), float(kShadowSize), 0, 1};
-            D3D12_RECT ssc{0, 0, LONG(kShadowSize), LONG(kShadowSize)};
+            D3D12_VIEWPORT svp{0, 0, float(shadow_size_), float(shadow_size_), 0, 1};
+            D3D12_RECT ssc{0, 0, LONG(shadow_size_), LONG(shadow_size_)};
             cl->RSSetViewports(1, &svp);
             cl->RSSetScissorRects(1, &ssc);
             cl->SetGraphicsRootConstantBufferView(kCbv, base + kLightAt);
@@ -1355,10 +1384,12 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         normals_.transition(cl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         depth_.transition(cl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         out.transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        // The output at the window's size; the scene at scale_ of it (filtered up in the composite).
         struct {
             uint32_t w, h;
-            float near_m, far_m, outlines, line_width, pad[2];
-        } k{w_, h_, float(c.near_m), float(c.far_m), v.outlines ? 1.f : 0.f, 1.f, {0, 0}};
+            float near_m, far_m, outlines, line_width;
+            uint32_t scene_w, scene_h;
+        } k{out_w_, out_h_, float(c.near_m), float(c.far_m), v.outlines ? 1.f : 0.f, 1.f, w_, h_};
         static_assert(sizeof k == 32);
         cl->SetComputeRootSignature(composite_.root.Get());
         cl->SetComputeRoot32BitConstants(0, 8, &k, 0);
@@ -1368,7 +1399,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         cl->SetComputeRootDescriptorTable(4, normals_srv_.gpu);
         cl->SetComputeRootDescriptorTable(5, depth_srv_.gpu);
         cl->SetPipelineState(composite_.pso.Get());
-        cl->Dispatch((w_ + 7) / 8, (h_ + 7) / 8, 1);
+        cl->Dispatch((out_w_ + 7) / 8, (out_h_ + 7) / 8, 1);
         timer.end(cl, slot);
     }
     return {};

@@ -353,6 +353,9 @@ endif()
 add_executable(dirt_gpu_requirements_tests tests/gpu_requirements_tests.cpp)
 target_include_directories(dirt_gpu_requirements_tests PRIVATE src)
 add_test(NAME gpu_requirements COMMAND dirt_gpu_requirements_tests)
+add_executable(dirt_quality_tests tests/quality_tests.cpp)
+target_include_directories(dirt_quality_tests PRIVATE src)
+add_test(NAME quality COMMAND dirt_quality_tests)
 
 # The benchmark's scenarios (src/app/bench.hpp, the browser's bench.ts) played headless at a tenth of their length.
 add_executable(dirt_bench_tests tests/bench_tests.cpp)
@@ -373,10 +376,10 @@ set(_dirt_labels
   "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
   "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"
   "walker:parity" "dozer:parity" "loader:parity|invariants" "grader:parity" "backhoe:parity" "crane:parity"
-  "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit" "gpu_requirements:unit"
+  "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit" "gpu_requirements:unit" "quality:unit"
   "gpu:gpu|unit" "gpu_slump:gpu|invariants" "gpu_water:gpu|parity|invariants" "gpu_grains:gpu|parity|invariants"
   "gpu_world:gpu|invariants" "water_bench:bench|gpu" "slump_bench:bench|gpu" "app_smoke:app" "app_smoke_machines:app"
-  "app_smoke_drive:app" "app_smoke_garage:app" "app_smoke_diag:app" "app_bench:app|bench")
+  "app_smoke_drive:app" "app_smoke_garage:app" "app_smoke_low:app|gpu" "app_smoke_diag:app" "app_bench:app|bench")
 foreach(_entry IN LISTS _dirt_labels)
   string(REPLACE ":" ";" _parts "${_entry}")
   list(GET _parts 0 _name)

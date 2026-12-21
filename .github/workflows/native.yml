@@ -132,6 +132,8 @@ jobs:
           when none does. On a laptop with two GPUs:
             dirt_native.exe --gpu-info gpu.json     lists every adapter, what it can do, which one is picked
             dirt_native.exe --adapter 1             runs on adapter 1 of that list
+          Settings > GRAPHICS: AUTO (MEDIUM on integrated graphics, HIGH otherwise, lowering the resolution
+          while the graphics card cannot keep up), LOW, MEDIUM or HIGH. --graphics low forces one for a run.
 
           Benchmark against the browser build (Phase 7.2), same PC, about 5 minutes each:
             1. dirt_native.exe --bench all          (writes bench_native.json; leave the window in front)

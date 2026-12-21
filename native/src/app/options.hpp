@@ -24,6 +24,7 @@ struct Options {
     std::optional<std::pair<double, double>> look;  // --look X Z: the camera's target there (default: the trench)
     bool drive = false;         // --drive: the first machine drives itself (full throttle, a gentle turn), the camera on it
     bool garage = false;        // --garage: in a smoke run, the loading screen and the garage as at a normal start
+    std::string graphics;       // --graphics auto|low|medium|high: this GRAPHICS level, whatever is saved
     int adapter = -1;           // --adapter N: that graphics adapter (dirt_native --gpu-info lists them)
     std::string gpu_info;       // --gpu-info FILE: write what every graphics adapter can do, and exit
     std::vector<std::string> bench;   // --bench all|dig,water,...: the browser's benchmark scenarios (docs/NATIVE_PHASE7.md)

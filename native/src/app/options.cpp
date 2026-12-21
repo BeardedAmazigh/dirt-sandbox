@@ -1,4 +1,5 @@
 #include "app/options.hpp"
+#include "app/quality.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -14,7 +15,7 @@ static bool to_u32(std::string_view s, uint32_t& out) {
 }
 
 const char* usage() {
-    return "dirt_native [--warp] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z] [--drive] [--garage] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
+    return "dirt_native [--warp] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z] [--drive] [--garage] [--graphics auto|low|medium|high] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
 }
 
 std::optional<Options> parse(int argc, char** argv, std::string& error) {
@@ -51,7 +52,10 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
             ok = num(x) && num(z);
             if (ok) o.look = std::pair{x, z};
         }
-        else if (a == "--adapter") {
+        else if (a == "--graphics") {
+            ok = i + 1 < argc && quality::valid(argv[i + 1]);
+            if (ok) o.graphics = argv[++i];
+        } else if (a == "--adapter") {
             uint32_t n = 0;
             ok = next(n) && n < 64;
             if (ok) o.adapter = int(n);

@@ -10,7 +10,7 @@ made only from benchmarks run on real hardware.
 |---|---|---|
 | **7.1 Correctness suite** | The audit's §11.3 checks completed, grouped by label; a GPU check pack in the download | CI (Linux, Windows on WARP); your GPU through `check_this_pc.bat` |
 | 7.2 Performance comparison | Native `--bench` scenarios with the browser's `bench.ts` scripts, and a script comparing the two reports | Your PC (both builds, same machine) |
-| **7.3 GPU compatibility** (7.3a done) | GPU choice, capability checks with clear messages, a GPU report, a low preset for integrated GPUs (Ryzen 5 3400G) | CI for the code paths; your PC and other GPUs for the results |
+| **7.3 GPU compatibility** | GPU choice, capability checks with clear messages, a GPU report, a low preset for integrated GPUs (Ryzen 5 3400G) | CI for the code paths; your PC and other GPUs for the results |
 | 7.4 Packaging | A Windows installer built by CI | CI; installing it is up to you |
 
 ## 7.1 Correctness suite
@@ -142,8 +142,8 @@ about real hardware. The comparison needs both reports from the same PC:
 
 ## 7.3 GPU compatibility
 
-7.3a (this step): picking the graphics card, saying clearly why a card cannot run the game, an adapter report,
-and a message when the device is lost mid-game. 7.3b, next: the browser's GRAPHICS presets (`quality.ts`:
+7.3a: picking the graphics card, saying clearly why a card cannot run the game, an adapter report, and a
+message when the device is lost mid-game. 7.3b: the browser's GRAPHICS presets (`quality.ts`:
 AUTO/LOW/MEDIUM/HIGH), with AUTO picking MEDIUM on integrated graphics such as the Ryzen 5 3400G.
 
 ### What the game needs, and why (`src/gpu/requirements.hpp`)
@@ -200,3 +200,44 @@ mechanism, not validation.
 | Requirement rules and messages | Linux test `gpu_requirements` |
 | Adapter choice, `--gpu-info`, the report fields | Windows CI (WARP and the runner's Basic Render adapter): the code paths only |
 | A real card's verdict, a laptop's two GPUs, a lost device | your PC and friends' PCs, via `checks_report.txt` |
+
+### 7.3b The GRAPHICS presets (`src/app/quality.hpp`)
+
+The settings menu has the browser's GRAPHICS row: AUTO, LOW, MEDIUM, HIGH. It is saved with the other settings,
+default AUTO. The presets are `quality.ts`'s values, field for field (test `quality`, label `unit`):
+
+| | HIGH | MEDIUM | LOW | Native |
+|---|---|---|---|---|
+| Ink outlines | on | on | off | the composite's outline pass |
+| Shadow map | 2048 | 2048 | 1024 | the sun's shadow map is recreated at that size |
+| Grass tufts drawn | 100% | 65% | 40% | the same hash the browser thins with (`ground_cover.hpp`) |
+| Trees cast shadows within | 48 m | 30 m | 16 m | the tree tiers (`tree_tier`) |
+| Machines cast shadows within | 90 m | 50 m | 30 m | machines farther from the view centre skip the shadow pass |
+| Render resolution | 100% | 100% | 80% | the scene drawn smaller, the composite filters it up bilinearly |
+| Multisampling | 4× | 2× | none | **not ported**: the native view has no MSAA at any level |
+
+**AUTO** works as `main.ts` does. It picks MEDIUM on integrated graphics (from 7.3a's detection: the device's UMA
+flag, or the name) and HIGH otherwise. It then runs `AutoScale`, ported line for line. When frames are slower
+than 52 fps and the game's own CPU time is under 70% of the frame, the GPU is the bottleneck, so the resolution
+drops by 0.08, or by 0.15 below 35 fps. It goes down to 60% on integrated graphics and 70% otherwise. After
+12 s, and then each 5 s of frames faster than 57 fps, it climbs back 0.05. The game's own time does not count the
+time spent waiting on the GPU, either for a frame in flight or for present. A slow processor therefore never
+lowers the resolution. The button shows what AUTO chose, for example "AUTO · MEDIUM 85%". Automatic
+resolution is held while the menu, the garage or the loading screen is up, and in smoke runs and benchmarks, as
+`bench.ts` holds it.
+
+`--graphics low|medium|high|auto` forces a level for one run. The F1 overlay shows the level, the render
+scale and the shadow map size. The reports (`--report` and the benchmark's `env`) record `quality`, `preset`,
+`renderScale` and `integratedGpu`, as the browser's benchmark does, so `bench_compare.html` can compare runs on
+the same level.
+
+Verified where:
+
+| What | Where |
+|---|---|
+| Preset values, AUTO's choice, `AutoScale` (drops, the 12 s hold, the climb back, CPU-bound frames left alone) | Linux test `quality` |
+| The LOW path (80% scene and upscale, 1024 shadow map, no outlines) still shows terrain, machines and their shadows | Windows CI `app_smoke_low` (WARP) |
+| How the levels look and what they cost on a 3400G or a discrete card | your PC: `--bench all` at each level, the frame times in the report |
+
+Default runs on WARP now draw at MEDIUM, because WARP counts as integrated: 65% of the tufts and shorter
+shadow distances. Nothing in the simulation changes (requirement 2).

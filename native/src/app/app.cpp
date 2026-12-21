@@ -102,6 +102,7 @@ std::expected<void, std::string> App::init(const Options& o) {
     dev_.emplace(std::move(*dev));
     auto& d = *dev_;
     gpu_warnings_ = gpu::req::check(gpu::caps_of(d.info(), true)).warnings;
+    integrated_ = gpu::req::integrated(gpu::caps_of(d.info(), true));
     for (const auto& w : gpu_warnings_) std::fprintf(stderr, "graphics: %s\n", w.c_str());
     auto ring = gpu::FrameRing::create(d.raw());
     if (!ring) return std::unexpected(err(ring.error()));
@@ -337,6 +338,7 @@ std::expected<void, std::string> App::init_world() {
     show_overlay_ = !driven_;  // the engine's diagnostics on F1 once there is a game HUD
     // The player's settings (smoke runs keep the defaults, and save nothing).
     if (!opt_.smoke_frames && !bench_) settings_ = Settings::load();  // a benchmark runs on the defaults, as every run
+    if (!opt_.graphics.empty()) settings_.quality = opt_.graphics;
     apply_settings();
     // The garage at the start, behind the loading screen while the machines' pictures are taken (not in smoke
     // runs, unless --garage).
@@ -536,6 +538,13 @@ int App::run() {
         cpu_frame_ms_ += (ms - cpu_frame_ms_) * 0.05;
         frame_ms_ += (wall_ms - frame_ms_) * 0.05;
         measure(wall_ms, ms, steps_before);
+        // Automatic resolution (main.ts): not while a menu, the garage or the loading screen is up (their frames
+        // say little), nor in smoke runs and benchmarks (held, as bench.ts holds it).
+        if (auto_scale_ && renderer_ && !bench_ && !opt_.smoke_frames && !menu_.open && !garage_.open && !loading() && wall_ms < 500 &&
+            auto_scale_->update(wall_ms / 1000, std::max(0.0, ms - wait_ms_))) {
+            set_render_scale(auto_scale_->scale);
+            menu_.auto_level = quality::auto_label(*preset_, auto_scale_->scale);
+        }
         if (bench_) {
             bench_frame(wall_ms, ms);
             if (bench_->done()) break;
@@ -665,7 +674,9 @@ gpu::Result<> App::frame(double dt) {
     last_world_ms_ = wms;
 
     const uint32_t slot = ring_->slot();
-    auto cl_r = ring_->begin(*dev_);
+    const uint64_t w0 = SDL_GetPerformanceCounter();
+    auto cl_r = ring_->begin(*dev_);  // waits for this slot's previous frame on the GPU
+    wait_ms_ = double(SDL_GetPerformanceCounter() - w0) * 1000.0 / double(SDL_GetPerformanceFrequency());
     if (!cl_r) return std::unexpected(cl_r.error());
     ID3D12GraphicsCommandList* cl = *cl_r;
     timer_->collect(slot);
@@ -741,7 +752,10 @@ gpu::Result<> App::frame(double dt) {
     scene_.transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     timer_->resolve(cl, slot);
     if (auto r = ring_->end(*dev_); !r) return r;
-    return swap_->present(opt_.vsync);
+    const uint64_t p0 = SDL_GetPerformanceCounter();
+    auto pr = swap_->present(opt_.vsync);  // may wait for a free back buffer (the GPU, or vsync)
+    wait_ms_ += double(SDL_GetPerformanceCounter() - p0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+    return pr;
 }
 
 gpu::Result<> App::diag_view(ID3D12GraphicsCommandList* cl, uint32_t slot) {
@@ -844,6 +858,9 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     v.contours = settings_.contours;
     v.contour_step = settings_.contour_step;
     v.shadows = settings_.shadows;
+    v.outlines = preset_->outlines;
+    v.tree_shadows = preset_->tree_shadows;
+    v.machine_shadows = preset_->machine_shadows;
     // A machine's picture for the garage (main.ts shoot): this frame drawn from its front quarter with the other
     // machines out of sight, the middle of it kept (the loading screen covers the frame).
     std::vector<std::pair<size_t, machines::Mat4>> hidden;
@@ -913,6 +930,8 @@ void App::overlay() {
     ImGui::Text("VRAM: %.0f MB used of %.0f MB budget (dedicated %.0f MB)", mem.local_usage / 1048576.0,
                 mem.local_budget / 1048576.0, info.dedicated_vram / 1048576.0);
     ImGui::Text("Present: %s%s", opt_.vsync ? "vsync" : "no vsync", info.tearing ? ", tearing allowed" : "");
+    ImGui::Text("Graphics: %s -> %s, render scale %.0f%%, shadow map %u%s", settings_.quality.c_str(), preset_->name,
+                renderer_ ? renderer_->scale() * 100 : 100.0, renderer_ ? renderer_->shadow_size() : 0u, integrated_ ? " (integrated GPU)" : "");
     ImGui::Separator();
     ImGui::TextUnformatted(versions_.c_str());
     ImGui::Text("Rapier: %u bodies, %u colliders, %u awake; step %.3f ms", s.rapier.bodies, s.rapier.colliders,
@@ -954,6 +973,8 @@ void App::world_overlay() {
     ImGui::Text("VRAM: %.0f MB used of %.0f MB budget; ground mirror and water %.0f MB, grains %.1f MB", mem.local_usage / 1048576.0,
                 mem.local_budget / 1048576.0, wgpu_->bytes() / 1048576.0, gpu_grains_ ? gpu_grains_->bytes() / 1048576.0 : 0.0);
     ImGui::Text("Present: %s%s", opt_.vsync ? "vsync" : "no vsync", info.tearing ? ", tearing allowed" : "");
+    ImGui::Text("Graphics: %s -> %s, render scale %.0f%%, shadow map %u%s", settings_.quality.c_str(), preset_->name,
+                renderer_ ? renderer_->scale() * 100 : 100.0, renderer_ ? renderer_->shadow_size() : 0u, integrated_ ? " (integrated GPU)" : "");
     ImGui::Separator();
     ImGui::Text("Fixed steps: %llu (60 Hz, at most 2 a frame); world %.2f ms a frame (CPU)", static_cast<unsigned long long>(s.steps), world_ms_);
     ImGui::Text("  last step: scene %.2f  grains %.2f  Rapier %.2f  slumping %.2f ms; colliders %.2f ms (%llu tiles rebuilt)",
@@ -1067,6 +1088,12 @@ void App::smoke_checks() {
     expect(frames_ == opt_.smoke_frames, std::format("ran {} of {} frames", frames_, opt_.smoke_frames));
     expect(gpu_ms_ > 0, "no GPU timestamps");
     expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
+    // --graphics: that level applied (its render scale and shadow map size).
+    if (!opt_.graphics.empty() && renderer_) {
+        expect(std::abs(renderer_->scale() - preset_->max_scale) < 1e-3 && renderer_->shadow_size() == preset_->shadow_map,
+               std::format("GRAPHICS {}: render scale {} and shadow map {}, not {} and {}", opt_.graphics, renderer_->scale(),
+                           renderer_->shadow_size(), preset_->max_scale, preset_->shadow_map));
+    }
     // --drive: the first machine drove off under its own power, and the camera went with it.
     if (opt_.drive) {
         expect(driven_ && driven_->size() == 15, std::format("{} driving machines", driven_ ? driven_->size() : 0));
@@ -1281,7 +1308,42 @@ void App::drive_selected() {
     follow_ = true;
 }
 
+// main.ts applySettings, the graphics part: the level (AUTO: MEDIUM on integrated graphics, HIGH otherwise),
+// its resolution, shadow map, grass share; the outlines and shadow distances go in each frame's View.
+void App::apply_graphics() {
+    if (!renderer_) return;
+    const bool is_auto = settings_.quality == "auto";
+    preset_ = &quality::level(settings_.quality, integrated_);
+    if (is_auto) {
+        const double lo = quality::auto_min(integrated_);
+        if (!auto_scale_) auto_scale_.emplace(lo, preset_->max_scale);
+        auto_scale_->min = lo;
+        auto_scale_->max = preset_->max_scale;
+        auto_scale_->scale = std::min(auto_scale_->scale, preset_->max_scale);
+    } else
+        auto_scale_.reset();
+    const double scale = auto_scale_ ? auto_scale_->scale : preset_->max_scale;
+    menu_.auto_level = is_auto ? quality::auto_label(*preset_, scale) : "";
+    if (renderer_->shadow_size() != preset_->shadow_map) {
+        (void)dev_->wait_idle();
+        if (auto r = renderer_->set_shadow_size(preset_->shadow_map); !r) failures_.push_back("shadow map: " + err(r.error()));
+    }
+    set_render_scale(scale);
+    if (cover_ && cover_->density != preset_->grass) {
+        cover_->density = preset_->grass;
+        cover_->reseed();
+        cover_dirty_ = true;
+    }
+}
+
+void App::set_render_scale(double s) {
+    if (!renderer_ || std::abs(renderer_->scale() - s) < 1e-3) return;
+    (void)dev_->wait_idle();  // the scene's targets are remade
+    if (auto r = renderer_->set_scale(s); !r) failures_.push_back("render scale: " + err(r.error()));
+}
+
 void App::apply_settings() {
+    apply_graphics();
     hud::set_layout(settings_.layout);
     if (sound_) {
         sound_->set_volumes(settings_.master, settings_.machines, settings_.ambience);
@@ -1535,6 +1597,7 @@ void App::write_report(int exit_code) {
   "adapter": {{"name": "{}", "software": {}, "vendor_id": {}, "device_id": {}, "dedicated_vram_mb": {:.0f},
               "feature_level": "{}_{}", "shader_model": "{}.{}", "binding_tier": {}, "wave_lanes": [{}, {}], "tearing": {},
               "uma": {}, "integrated": {}, "budget_mb": {:.0f}, "warnings": [{}], "device_lost": "{}"}},
+  "graphics": {{"quality": "{}", "preset": "{}", "render_scale": {:.2f}, "shadow_map": {}, "outlines": {}, "grass": {}, "msaa": "none: the native view has no multisampling"}},
   "memory_mb": {{"local_usage": {:.1f}, "local_budget": {:.1f}, "shared_usage": {:.1f}}},
   "frames": {}, "fixed_steps": {}, "window": [{}, {}],
   "timing_ms_smoothed": {{"frame_cpu": {:.3f}, "world": {:.3f}, "gpu": {:.4f}}},
@@ -1549,7 +1612,8 @@ void App::write_report(int exit_code) {
         info.vendor_id, info.device_id, info.dedicated_vram / 1048576.0, (info.feature_level >> 12) & 0x1F,
         (info.feature_level >> 8) & 0xF, info.shader_model >> 4, info.shader_model & 0xF, int(info.binding_tier),
         info.wave_lanes_min, info.wave_lanes_max, info.tearing, info.uma, gpu::req::integrated(gpu::caps_of(info, true)),
-        info.budget / 1048576.0, warns, json_escape(device_lost_), mem.local_usage / 1048576.0, mem.local_budget / 1048576.0,
+        info.budget / 1048576.0, warns, json_escape(device_lost_), settings_.quality, preset_->name,
+        renderer_ ? renderer_->scale() : 1.0, renderer_ ? renderer_->shadow_size() : 0u, preset_->outlines, preset_->grass, mem.local_usage / 1048576.0, mem.local_budget / 1048576.0,
         mem.shared_usage / 1048576.0, frames_, steps_, swap_ ? swap_->width() : 0, swap_ ? swap_->height() : 0,
         cpu_frame_ms_, world_ms_, gpu_ms_, spans, run_json(), scene, capture_.done,
         capture_.grain_pixels, capture_.terrain_pixels, capture_.water_pixels, capture_.sky_pixels, capture_.tree_pixels, capture_.rock_pixels, capture_.machine_pixels, capture_.background_pixels);
@@ -1570,6 +1634,10 @@ void App::bench_frame(double wall_ms, double cpu_ms) {
         {"gpu", info.name},
         {"gpuVendor", std::format("{:04x}", info.vendor_id)},
         {"softwareGpu", info.software ? "true" : "false"},
+        {"integratedGpu", integrated_ ? "true" : "false"},
+        {"quality", settings_.quality},
+        {"preset", preset_->name},
+        {"renderScale", std::format("{}", renderer_ ? renderer_->scale() : 1.0)},
         {"cores", std::to_string(std::thread::hardware_concurrency())},
         {"grainSolver", gpu_grains_ ? "gpu" : "cpu threads"},
         {"canvas", std::format("{}x{}", swap_->width(), swap_->height())},

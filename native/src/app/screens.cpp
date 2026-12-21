@@ -267,6 +267,18 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
         } else if (m.page == Page::settings) {
             head(F, "SETTINGS", nullptr, "SAVED ON THIS COMPUTER");
             float y0;
+            row_begin(F, "GRAPHICS", y0);
+            {
+                const std::string opts[] = {s.quality == "auto" && !m.auto_level.empty() ? "AUTO \xC2\xB7 " + m.auto_level : std::string("AUTO"),
+                                            "LOW", "MEDIUM", "HIGH"};
+                const int cur = s.quality == "low" ? 1 : s.quality == "medium" ? 2 : s.quality == "high" ? 3 : 0;
+                if (const int c = seg(F, "quality", opts, cur); c >= 0) {
+                    static const char* q[] = {"auto", "low", "medium", "high"};
+                    s.quality = q[c];
+                    changed = true;
+                }
+            }
+            row_end(y0);
             row_begin(F, "SHADOWS", y0);
             changed |= on_off(F, "shadows", s.shadows);
             row_end(y0);

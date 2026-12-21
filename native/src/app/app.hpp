@@ -6,6 +6,7 @@
 #include "app/bench.hpp"
 #include "app/diag_world.hpp"
 #include "app/options.hpp"
+#include "app/quality.hpp"
 #include "app/renderer.hpp"
 #include "app/gpu_usage.hpp"
 #include "app/game_sound.hpp"
@@ -175,7 +176,14 @@ private:
     bool show_overlay_ = true, quit_ = false;
     std::vector<std::string> failures_;  // smoke checks that failed
     std::vector<std::string> gpu_warnings_;  // what gpu/requirements.hpp says of the adapter (integrated, little memory)
-    std::string device_lost_;                // why the graphics device was lost mid-game, in words (empty: it was not)
+    std::string device_lost_;
+    // GRAPHICS (app/quality.hpp): the level in use, AUTO's resolution, and whether the card is integrated.
+    const quality::Preset* preset_ = &quality::kHigh;
+    std::optional<quality::AutoScale> auto_scale_;
+    bool integrated_ = false;
+    double wait_ms_ = 0;  // this frame's time waiting on the GPU (frame in flight, present): not the game's own
+    void apply_graphics();
+    void set_render_scale(double s);                // why the graphics device was lost mid-game, in words (empty: it was not)
     struct Capture {
         bool done = false;
         uint32_t grain_pixels = 0, terrain_pixels = 0, background_pixels = 0, water_pixels = 0, sky_pixels = 0, tree_pixels = 0, rock_pixels = 0, machine_pixels = 0;

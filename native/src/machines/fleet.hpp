@@ -31,6 +31,7 @@ namespace machines {
 struct FleetDraw {
     const Mesh* mesh = nullptr;
     Mat4 world;
+    int placed = -1;  // which of Fleet::placed it belongs to (the shadow distance is measured from its root)
 };
 
 struct Fleet {
@@ -62,20 +63,21 @@ struct Fleet {
     /// Every shown mesh of every placed rig, in traversal order; world matrices updated.
     std::vector<FleetDraw> draws() {
         std::vector<FleetDraw> out;
-        for (auto& p : placed) {
+        for (size_t pi = 0; pi < placed.size(); ++pi) {
+            auto& p = placed[pi];
             p.rig->update_world(&p.root);
             for (int mi : p.rig->traverse_meshes()) {
                 const Mesh& m = p.rig->meshes[size_t(mi)];
                 if (!p.rig->shown(m.node)) continue;
                 const Mat4& w = p.rig->nodes[size_t(m.node)].world;
                 if (m.instances.empty()) {
-                    out.push_back({&m, w});
+                    out.push_back({&m, w, int(pi)});
                     continue;
                 }
                 for (const auto& f : m.instances) {
                     Mat4 im;
                     for (int k = 0; k < 16; ++k) im.e[size_t(k)] = double(f[size_t(k)]);
-                    FleetDraw d{&m, {}};
+                    FleetDraw d{&m, {}, int(pi)};
                     d.world.multiply_matrices(w, im);
                     out.push_back(d);
                 }
