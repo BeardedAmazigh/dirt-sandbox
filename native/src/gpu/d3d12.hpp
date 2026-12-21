@@ -8,6 +8,8 @@
 // for resource creation, which D3D12 allows.
 #pragma once
 
+#include "gpu/requirements.hpp"
+
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
@@ -43,6 +45,7 @@ inline Result<> check(HRESULT hr, std::string_view what) {
 struct DeviceDesc {
     bool warp = false;   // the software rasteriser (CI, machines without a D3D12 GPU)
     bool debug = false;  // the debug layer, and break on errors under a debugger
+    int adapter = -1;    // --adapter N: that adapter of list_adapters(); -1: the first high-performance one that qualifies
 };
 
 struct AdapterInfo {
@@ -56,7 +59,20 @@ struct AdapterInfo {
     bool wave_ops = false;
     uint32_t wave_lanes_min = 0, wave_lanes_max = 0;
     bool tearing = false;  // DXGI can present with tearing (variable refresh, uncapped)
+    bool uma = false;      // memory shared with the processor (integrated graphics)
+    uint64_t budget = 0;   // video memory the system lets the game use, at start
 };
+
+/// An adapter as the system lists it (high-performance first: the order --adapter N counts in), with what it can
+/// do, for --gpu-info and the choice of adapter. The feature fields are filled in only when a 12_0 device could be
+/// made on it (`device`).
+struct AdapterEntry {
+    AdapterInfo info;
+    bool device = false;
+};
+std::vector<AdapterEntry> list_adapters();
+/// The adapter in the terms of gpu/requirements.hpp, to check it.
+req::Caps caps_of(const AdapterInfo& in, bool device);
 
 struct MemoryInfo {
     uint64_t local_budget = 0, local_usage = 0;  // video memory (dedicated on discrete GPUs)

@@ -174,6 +174,8 @@ private:
     std::ofstream trace_;
     bool show_overlay_ = true, quit_ = false;
     std::vector<std::string> failures_;  // smoke checks that failed
+    std::vector<std::string> gpu_warnings_;  // what gpu/requirements.hpp says of the adapter (integrated, little memory)
+    std::string device_lost_;                // why the graphics device was lost mid-game, in words (empty: it was not)
     struct Capture {
         bool done = false;
         uint32_t grain_pixels = 0, terrain_pixels = 0, background_pixels = 0, water_pixels = 0, sky_pixels = 0, tree_pixels = 0, rock_pixels = 0, machine_pixels = 0;

@@ -349,6 +349,11 @@ if(DIRT_BUILD_APP)
   include(cmake/App.cmake)
 endif()
 
+# What the game needs of a graphics card, and what it says when one falls short (src/gpu/requirements.hpp).
+add_executable(dirt_gpu_requirements_tests tests/gpu_requirements_tests.cpp)
+target_include_directories(dirt_gpu_requirements_tests PRIVATE src)
+add_test(NAME gpu_requirements COMMAND dirt_gpu_requirements_tests)
+
 # The benchmark's scenarios (src/app/bench.hpp, the browser's bench.ts) played headless at a tenth of their length.
 add_executable(dirt_bench_tests tests/bench_tests.cpp)
 target_link_libraries(dirt_bench_tests PRIVATE dirt_sim dirt_models)
@@ -368,7 +373,7 @@ set(_dirt_labels
   "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
   "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"
   "walker:parity" "dozer:parity" "loader:parity|invariants" "grader:parity" "backhoe:parity" "crane:parity"
-  "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit"
+  "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit" "gpu_requirements:unit"
   "gpu:gpu|unit" "gpu_slump:gpu|invariants" "gpu_water:gpu|parity|invariants" "gpu_grains:gpu|parity|invariants"
   "gpu_world:gpu|invariants" "water_bench:bench|gpu" "slump_bench:bench|gpu" "app_smoke:app" "app_smoke_machines:app"
   "app_smoke_drive:app" "app_smoke_garage:app" "app_smoke_diag:app" "app_bench:app|bench")

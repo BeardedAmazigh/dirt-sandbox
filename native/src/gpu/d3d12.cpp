@@ -1,4 +1,5 @@
 #include "gpu/d3d12.hpp"
+#include "gpu/requirements.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -36,6 +37,73 @@ void Resource::transition(ID3D12GraphicsCommandList* cl, D3D12_RESOURCE_STATES t
 
 // ---------------------------------------------------------------------------------------- Device
 
+namespace {
+/// What an adapter is and can do, from its description and a device made on it.
+AdapterInfo describe_adapter(IDXGIFactory6* factory, IDXGIAdapter3* adapter, ID3D12Device* device) {
+    AdapterInfo in;
+    DXGI_ADAPTER_DESC1 desc{};
+    adapter->GetDesc1(&desc);
+    in.name = narrow(desc.Description);
+    in.vendor_id = desc.VendorId;
+    in.device_id = desc.DeviceId;
+    in.dedicated_vram = desc.DedicatedVideoMemory;
+    in.shared_memory = desc.SharedSystemMemory;
+    in.software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+    DXGI_QUERY_VIDEO_MEMORY_INFO mi{};
+    if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi))) in.budget = mi.Budget;
+    if (!device) return in;
+    // 12_2 and SM 6.6 by value: older SDK headers (and MinGW's) do not name them.
+    const D3D_FEATURE_LEVEL levels[] = {static_cast<D3D_FEATURE_LEVEL>(0xc200), D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_0};
+    D3D12_FEATURE_DATA_FEATURE_LEVELS fl{static_cast<UINT>(std::size(levels)), levels, D3D_FEATURE_LEVEL_12_0};
+    if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &fl, sizeof fl))) in.feature_level = fl.MaxSupportedFeatureLevel;
+    D3D12_FEATURE_DATA_SHADER_MODEL sm{static_cast<D3D_SHADER_MODEL>(0x66)};
+    while (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof sm)) && sm.HighestShaderModel > D3D_SHADER_MODEL_5_1)
+        sm.HighestShaderModel = static_cast<D3D_SHADER_MODEL>(sm.HighestShaderModel - 1);
+    in.shader_model = sm.HighestShaderModel;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS o{};
+    if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &o, sizeof o))) in.binding_tier = o.ResourceBindingTier;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 o1{};
+    if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &o1, sizeof o1))) {
+        in.wave_ops = o1.WaveOps;
+        in.wave_lanes_min = o1.WaveLaneCountMin;
+        in.wave_lanes_max = o1.WaveLaneCountMax;
+    }
+    D3D12_FEATURE_DATA_ARCHITECTURE arch{};
+    if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &arch, sizeof arch))) in.uma = arch.UMA;
+    BOOL tearing = FALSE;
+    if (factory && SUCCEEDED(factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof tearing))) in.tearing = tearing;
+    return in;
+}
+
+}  // namespace
+
+req::Caps caps_of(const AdapterInfo& in, bool device) {
+    req::Caps c;
+    c.name = in.name;
+    c.vendor_id = in.vendor_id;
+    c.software = in.software;
+    c.uma = in.uma;
+    c.device = device;
+    c.feature_level = uint32_t(in.feature_level);
+    c.shader_model = uint32_t(in.shader_model);
+    c.dedicated_vram = in.dedicated_vram;
+    c.budget = in.budget;
+    return c;
+}
+std::vector<AdapterEntry> list_adapters() {
+    std::vector<AdapterEntry> out;
+    Com<IDXGIFactory6> f;
+    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&f)))) return out;
+    for (UINT i = 0;; ++i) {
+        Com<IDXGIAdapter3> a;
+        if (f->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&a)) == DXGI_ERROR_NOT_FOUND) break;
+        Com<ID3D12Device> d;
+        const bool ok = SUCCEEDED(D3D12CreateDevice(a.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&d)));
+        out.push_back({describe_adapter(f.Get(), a.Get(), ok ? d.Get() : nullptr), ok});
+    }
+    return out;
+}
+
 Result<Device> Device::create(const DeviceDesc& d) {
     ZoneScoped;
     Device dev;
@@ -50,7 +118,8 @@ Result<Device> Device::create(const DeviceDesc& d) {
     if (auto r = check(CreateDXGIFactory2(factory_flags, IID_PPV_ARGS(&dev.factory_)), "CreateDXGIFactory2"); !r)
         return std::unexpected(r.error());
 
-    // The adapter: WARP when asked, else the first high-performance adapter that makes a 12_0 device.
+    // The adapter: WARP when asked; --adapter N; else the first high-performance hardware adapter that meets the
+    // game's needs (gpu/requirements.hpp). When none does, the error says why for each.
     if (d.warp) {
         if (auto r = check(dev.factory_->EnumWarpAdapter(IID_PPV_ARGS(&dev.adapter_)), "EnumWarpAdapter"); !r)
             return std::unexpected(r.error());
@@ -59,21 +128,32 @@ Result<Device> Device::create(const DeviceDesc& d) {
             !r)
             return std::unexpected(r.error());
     } else {
+        std::string why;
         for (UINT i = 0;; ++i) {
             Com<IDXGIAdapter3> a;
             if (dev.factory_->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&a)) ==
                 DXGI_ERROR_NOT_FOUND)
                 break;
+            if (d.adapter >= 0 && int(i) != d.adapter) continue;
             DXGI_ADAPTER_DESC1 desc{};
             a->GetDesc1(&desc);
-            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
-            if (SUCCEEDED(D3D12CreateDevice(a.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev.device_)))) {
+            if (d.adapter < 0 && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
+            Com<ID3D12Device> made;
+            const bool ok = SUCCEEDED(D3D12CreateDevice(a.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&made)));
+            const auto verdict = req::check(caps_of(describe_adapter(dev.factory_.Get(), a.Get(), ok ? made.Get() : nullptr), ok));
+            if (ok && verdict.ok()) {
                 dev.adapter_ = a;
+                dev.device_ = made;
                 break;
             }
+            for (const auto& b : verdict.blocking) why += (why.empty() ? "" : "\n\n") + b;
         }
-        if (!dev.device_)
-            return std::unexpected(Error{DXGI_ERROR_UNSUPPORTED, "no hardware adapter supports Direct3D 12 (try --warp)"});
+        if (!dev.device_) {
+            if (d.adapter >= 0 && why.empty())
+                why = "There is no graphics adapter number " + std::to_string(d.adapter) + " (dirt_native --gpu-info lists them).";
+            if (why.empty()) why = "No graphics card that runs Direct3D 12 was found. " + req::driver_hint(0);
+            return std::unexpected(Error{DXGI_ERROR_UNSUPPORTED, why + "\n\n(dirt_native --warp runs on the software renderer, slowly.)"});
+        }
     }
 
     if (d.debug) {
@@ -85,37 +165,7 @@ Result<Device> Device::create(const DeviceDesc& d) {
     }
 
     // What the adapter is and can do (shown in the overlay and in reports).
-    DXGI_ADAPTER_DESC1 desc{};
-    dev.adapter_->GetDesc1(&desc);
-    auto& in = dev.info_;
-    in.name = narrow(desc.Description);
-    in.vendor_id = desc.VendorId;
-    in.device_id = desc.DeviceId;
-    in.dedicated_vram = desc.DedicatedVideoMemory;
-    in.shared_memory = desc.SharedSystemMemory;
-    in.software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
-    // 12_2 and SM 6.6 by value: older SDK headers (and MinGW's) do not name them.
-    const D3D_FEATURE_LEVEL levels[] = {static_cast<D3D_FEATURE_LEVEL>(0xc200), D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_0};
-    D3D12_FEATURE_DATA_FEATURE_LEVELS fl{static_cast<UINT>(std::size(levels)), levels, D3D_FEATURE_LEVEL_12_0};
-    if (SUCCEEDED(dev.device_->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &fl, sizeof fl)))
-        in.feature_level = fl.MaxSupportedFeatureLevel;
-    D3D12_FEATURE_DATA_SHADER_MODEL sm{static_cast<D3D_SHADER_MODEL>(0x66)};
-    while (FAILED(dev.device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof sm)) &&
-           sm.HighestShaderModel > D3D_SHADER_MODEL_5_1)
-        sm.HighestShaderModel = static_cast<D3D_SHADER_MODEL>(sm.HighestShaderModel - 1);
-    in.shader_model = sm.HighestShaderModel;
-    D3D12_FEATURE_DATA_D3D12_OPTIONS o{};
-    if (SUCCEEDED(dev.device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &o, sizeof o)))
-        in.binding_tier = o.ResourceBindingTier;
-    D3D12_FEATURE_DATA_D3D12_OPTIONS1 o1{};
-    if (SUCCEEDED(dev.device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &o1, sizeof o1))) {
-        in.wave_ops = o1.WaveOps;
-        in.wave_lanes_min = o1.WaveLaneCountMin;
-        in.wave_lanes_max = o1.WaveLaneCountMax;
-    }
-    BOOL tearing = FALSE;
-    if (SUCCEEDED(dev.factory_->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof tearing)))
-        in.tearing = tearing;
+    dev.info_ = describe_adapter(dev.factory_.Get(), dev.adapter_.Get(), dev.device_.Get());
 
     D3D12_COMMAND_QUEUE_DESC qd{};
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;

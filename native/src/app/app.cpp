@@ -97,10 +97,12 @@ std::expected<void, std::string> App::init(const Options& o) {
     SDL_GetWindowSizeInPixels(window_, &pw, &ph);
 
     // ---- GPU
-    auto dev = gpu::Device::create({o.warp, o.debug});
+    auto dev = gpu::Device::create({o.warp, o.debug, o.adapter});
     if (!dev) return std::unexpected("Direct3D 12: " + err(dev.error()));
     dev_.emplace(std::move(*dev));
     auto& d = *dev_;
+    gpu_warnings_ = gpu::req::check(gpu::caps_of(d.info(), true)).warnings;
+    for (const auto& w : gpu_warnings_) std::fprintf(stderr, "graphics: %s\n", w.c_str());
     auto ring = gpu::FrameRing::create(d.raw());
     if (!ring) return std::unexpected(err(ring.error()));
     ring_.emplace(std::move(*ring));
@@ -519,6 +521,14 @@ int App::run() {
         const uint64_t steps_before = steps_;
         if (auto r = frame(dt); !r) {
             failures_.push_back("frame: " + err(r.error()));
+            // A lost device (driver reset, hang, card removed) says why, in words, rather than closing silently.
+            if (const HRESULT why = dev_->removed_reason(); why != S_OK) {
+                device_lost_ = gpu::req::removed_reason(uint32_t(why));
+                failures_.push_back("device lost: " + device_lost_);
+                const auto msg = gpu::req::removed_message(uint32_t(why), dev_->info().vendor_id);
+                std::fprintf(stderr, "%s\n", msg.c_str());
+                if (!opt_.smoke_frames) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Dirt Sandbox", msg.c_str(), window_);
+            }
             break;
         }
         ++frames_;
@@ -896,6 +906,7 @@ void App::overlay() {
     for (auto& sp : timer_->last()) ImGui::Text("  GPU %-16s %.3f ms", sp.name, sp.ms);
     ImGui::Separator();
     ImGui::Text("Adapter: %s%s", info.name.c_str(), info.software ? " (software)" : "");
+    for (const auto& w : gpu_warnings_) ImGui::TextColored({1.0f, 0.8f, 0.3f, 1.0f}, "  %s", w.c_str());
     ImGui::Text("Feature level %d_%d, shader model %d.%d, binding tier %d, waves %u-%u", (info.feature_level >> 12) & 0x1F,
                 (info.feature_level >> 8) & 0xF, info.shader_model >> 4, info.shader_model & 0xF, int(info.binding_tier),
                 info.wave_lanes_min, info.wave_lanes_max);
@@ -939,6 +950,7 @@ void App::world_overlay() {
     }
     ImGui::Separator();
     ImGui::Text("Adapter: %s%s", info.name.c_str(), info.software ? " (software)" : "");
+    for (const auto& w : gpu_warnings_) ImGui::TextColored({1.0f, 0.8f, 0.3f, 1.0f}, "  %s", w.c_str());
     ImGui::Text("VRAM: %.0f MB used of %.0f MB budget; ground mirror and water %.0f MB, grains %.1f MB", mem.local_usage / 1048576.0,
                 mem.local_budget / 1048576.0, wgpu_->bytes() / 1048576.0, gpu_grains_ ? gpu_grains_->bytes() / 1048576.0 : 0.0);
     ImGui::Text("Present: %s%s", opt_.vsync ? "vsync" : "no vsync", info.tearing ? ", tearing allowed" : "");
@@ -1512,6 +1524,8 @@ void App::write_report(int exit_code) {
     if (timer_)
         for (auto& sp : timer_->last())
             spans += std::format("{}{{\"name\": \"{}\", \"ms\": {:.4f}}}", spans.empty() ? "" : ", ", sp.name, sp.ms);
+    std::string warns;
+    for (const auto& w : gpu_warnings_) warns += (warns.empty() ? "\"" : ", \"") + json_escape(w) + "\"";
     std::ofstream f(opt_.report);
     f << std::format(
         R"({{
@@ -1519,7 +1533,8 @@ void App::write_report(int exit_code) {
   "failures": [{}],
   "rust": {{"abi": {}, "versions": "{}"}},
   "adapter": {{"name": "{}", "software": {}, "vendor_id": {}, "device_id": {}, "dedicated_vram_mb": {:.0f},
-              "feature_level": "{}_{}", "shader_model": "{}.{}", "binding_tier": {}, "wave_lanes": [{}, {}], "tearing": {}}},
+              "feature_level": "{}_{}", "shader_model": "{}.{}", "binding_tier": {}, "wave_lanes": [{}, {}], "tearing": {},
+              "uma": {}, "integrated": {}, "budget_mb": {:.0f}, "warnings": [{}], "device_lost": "{}"}},
   "memory_mb": {{"local_usage": {:.1f}, "local_budget": {:.1f}, "shared_usage": {:.1f}}},
   "frames": {}, "fixed_steps": {}, "window": [{}, {}],
   "timing_ms_smoothed": {{"frame_cpu": {:.3f}, "world": {:.3f}, "gpu": {:.4f}}},
@@ -1533,7 +1548,8 @@ void App::write_report(int exit_code) {
         exit_code == 0, fails, DIRT_FFI_ABI_VERSION, json_escape(versions_), json_escape(info.name), info.software,
         info.vendor_id, info.device_id, info.dedicated_vram / 1048576.0, (info.feature_level >> 12) & 0x1F,
         (info.feature_level >> 8) & 0xF, info.shader_model >> 4, info.shader_model & 0xF, int(info.binding_tier),
-        info.wave_lanes_min, info.wave_lanes_max, info.tearing, mem.local_usage / 1048576.0, mem.local_budget / 1048576.0,
+        info.wave_lanes_min, info.wave_lanes_max, info.tearing, info.uma, gpu::req::integrated(gpu::caps_of(info, true)),
+        info.budget / 1048576.0, warns, json_escape(device_lost_), mem.local_usage / 1048576.0, mem.local_budget / 1048576.0,
         mem.shared_usage / 1048576.0, frames_, steps_, swap_ ? swap_->width() : 0, swap_ ? swap_->height() : 0,
         cpu_frame_ms_, world_ms_, gpu_ms_, spans, run_json(), scene, capture_.done,
         capture_.grain_pixels, capture_.terrain_pixels, capture_.water_pixels, capture_.sky_pixels, capture_.tree_pixels, capture_.rock_pixels, capture_.machine_pixels, capture_.background_pixels);

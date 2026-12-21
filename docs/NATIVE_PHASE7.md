@@ -10,7 +10,7 @@ made only from benchmarks run on real hardware.
 |---|---|---|
 | **7.1 Correctness suite** | The audit's §11.3 checks completed, grouped by label; a GPU check pack in the download | CI (Linux, Windows on WARP); your GPU through `check_this_pc.bat` |
 | 7.2 Performance comparison | Native `--bench` scenarios with the browser's `bench.ts` scripts, and a script comparing the two reports | Your PC (both builds, same machine) |
-| 7.3 GPU compatibility | GPU choice, capability checks with clear messages, a GPU report, a low preset for integrated GPUs (Ryzen 5 3400G) | CI for the code paths; your PC and other GPUs for the results |
+| **7.3 GPU compatibility** (7.3a done) | GPU choice, capability checks with clear messages, a GPU report, a low preset for integrated GPUs (Ryzen 5 3400G) | CI for the code paths; your PC and other GPUs for the results |
 | 7.4 Packaging | A Windows installer built by CI | CI; installing it is up to you |
 
 ## 7.1 Correctness suite
@@ -139,3 +139,64 @@ about real hardware. The comparison needs both reports from the same PC:
 | PC | GPU | Result |
 |---|---|---|
 | (to be filled from your reports) | | |
+
+## 7.3 GPU compatibility
+
+7.3a (this step): picking the graphics card, saying clearly why a card cannot run the game, an adapter report,
+and a message when the device is lost mid-game. 7.3b, next: the browser's GRAPHICS presets (`quality.ts`:
+AUTO/LOW/MEDIUM/HIGH), with AUTO picking MEDIUM on integrated graphics such as the Ryzen 5 3400G.
+
+### What the game needs, and why (`src/gpu/requirements.hpp`)
+
+The needs come from what the engine uses, not from a guess:
+
+| Need | Why | Below it |
+|---|---|---|
+| Direct3D 12, feature level 12_0 | every resource and pipeline the engine creates fits within 12_0 | blocked: the message says to update the driver and names the vendor's site |
+| Shader model 6.0 | the shaders are compiled to DXIL for cs/vs/ps_6_0; no wave intrinsics, no typed UAV loads | blocked: driver update |
+| 512 MB video memory budget | CI runs allocate 437 MB of tracked GPU memory (water 177, view 179, ground mirror 52, grains 28) and peak at 476 MB | blocked; on integrated graphics the message also points at the BIOS setting for graphics memory (UMA frame buffer size) |
+| 1 GB budget | headroom for the driver and other programs | warning: close other programs, use GRAPHICS LOW |
+
+Integrated graphics also get a warning, since GRAPHICS AUTO will pick MEDIUM for them in 7.3b. The game detects
+them from the device itself (UMA), or from the name as the browser's `quality.ts` does. A software renderer
+(WARP) gets a warning that it is slow. The rules are tested on Linux (`gpu_requirements` test, label `unit`):
+for example a 3400G with a 2 GB budget runs with a warning, a 256 MB budget is blocked with the BIOS hint,
+and an RX Vega 64 does not count as integrated.
+
+### Choosing the card
+
+- By default: the first adapter in the system's high-performance order that is hardware and meets the needs.
+  On a laptop with two GPUs this is the discrete one. If none qualifies, the error lists the reason for each card
+  and says that `--warp` runs on the software renderer.
+- `--adapter N`: adapter N of that same list (counting from 0), checked against the same needs.
+- `--warp`: the software renderer, as before.
+
+### The adapter report: `dirt_native.exe --gpu-info FILE`
+
+This writes JSON and exits without opening a window. For each adapter it gives the name, vendor, IDs, software
+or integrated, UMA, whether a 12_0 device could be created, feature level, shader model, wave lanes, dedicated
+and shared memory, budget, `runs_the_game`, the blocking `problems` and the `notes` (warnings). It ends with
+`game_picks`: the index the game would choose, or −1. `check_this_pc.bat` now adds this report to
+`checks_report.txt`, so one file describes the card and its test results. CI runs the packed folder and fails if
+the report has no adapter list.
+
+The app's own report (`--report`) adds to `adapter`: `uma`, `integrated`, `budget_mb`, `warnings`, and
+`device_lost`. The F1 overlay shows the warnings under the adapter name, and they are also printed to the log.
+
+### Device lost
+
+When a frame fails and Direct3D reports the device removed (driver reset after a hang, driver crash, card removed
+or driver updated while running), the game stops with a message in words. It gives the reason (for example
+"the graphics card stopped responding (DXGI_ERROR_DEVICE_HUNG)"), the vendor's driver link, and the advice to
+try GRAPHICS LOW. The reason is also written to the report as `device_lost` and listed in `failures`. Smoke and
+CI runs skip the message box. The game does not try to recreate the device and continue: the GPU holds the
+world's state (water, grains, ground mirror), so recovering would mean reloading it. That would be a new
+mechanism, not validation.
+
+### Verified where
+
+| What | Where |
+|---|---|
+| Requirement rules and messages | Linux test `gpu_requirements` |
+| Adapter choice, `--gpu-info`, the report fields | Windows CI (WARP and the runner's Basic Render adapter): the code paths only |
+| A real card's verdict, a laptop's two GPUs, a lost device | your PC and friends' PCs, via `checks_report.txt` |

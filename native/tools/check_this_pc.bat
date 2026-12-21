@@ -15,6 +15,18 @@ set "REPORT=%~dp0checks_report.txt"
 > "%REPORT%" echo Dirt Sandbox native - GPU correctness checks
 >>"%REPORT%" echo %DATE% %TIME%  mode !MODE!
 ver >>"%REPORT%"
+rem What every graphics adapter can do, and which one the game picks (dirt_native --gpu-info).
+if exist "..\dirt_native.exe" (
+  >>"%REPORT%" echo.
+  >>"%REPORT%" echo ==== graphics adapters
+  "..\dirt_native.exe" --gpu-info "%~dp0gpu_info.json" >nul 2>&1
+  if exist "%~dp0gpu_info.json" (
+    type "%~dp0gpu_info.json" >>"%REPORT%"
+    del "%~dp0gpu_info.json"
+  ) else (
+    >>"%REPORT%" echo dirt_native --gpu-info wrote nothing
+  )
+)
 set FAILED=0
 set PASSED=0
 call :run gpu dirt_gpu_tests.exe !MODE!

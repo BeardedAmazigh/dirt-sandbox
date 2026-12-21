@@ -85,6 +85,8 @@ jobs:
           cp native/tools/bench_compare.html preview/
           # The packed folder must work on its own: run it as shipped, on the software GPU.
           (cd preview/checks && cmd //c "check_this_pc.bat --warp") || { cat preview/checks/checks_report.txt; exit 1; }
+          grep -q '"game_picks"' preview/checks/checks_report.txt || { echo "the check report has no adapter list"; cat preview/checks/checks_report.txt; exit 1; }
+          sed -n '/==== graphics adapters/,/^}/p' preview/checks/checks_report.txt
           tail -n 8 preview/checks/checks_report.txt
           rm preview/checks/checks_report.txt
           cat > preview/README.txt <<'TXT'
@@ -124,6 +126,12 @@ jobs:
           double-click check_this_pc.bat. It runs the same GPU tests CI runs on a software GPU (ground
           slumping, water, grains, the whole loop) on your real GPU, and writes checks_report.txt:
           send that file. A friend's PC (other GPU brands) is just as useful.
+
+          Graphics card: the game picks the first high-performance card that meets its needs (Direct3D 12
+          feature level 12_0, shader model 6.0, 512 MB of video memory; 1 GB is comfortable) and says why
+          when none does. On a laptop with two GPUs:
+            dirt_native.exe --gpu-info gpu.json     lists every adapter, what it can do, which one is picked
+            dirt_native.exe --adapter 1             runs on adapter 1 of that list
 
           Benchmark against the browser build (Phase 7.2), same PC, about 5 minutes each:
             1. dirt_native.exe --bench all          (writes bench_native.json; leave the window in front)

@@ -14,7 +14,7 @@ static bool to_u32(std::string_view s, uint32_t& out) {
 }
 
 const char* usage() {
-    return "dirt_native [--warp] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z] [--drive] [--garage] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
+    return "dirt_native [--warp] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z] [--drive] [--garage] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
 }
 
 std::optional<Options> parse(int argc, char** argv, std::string& error) {
@@ -50,6 +50,14 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
             double x = 0, z = 0;
             ok = num(x) && num(z);
             if (ok) o.look = std::pair{x, z};
+        }
+        else if (a == "--adapter") {
+            uint32_t n = 0;
+            ok = next(n) && n < 64;
+            if (ok) o.adapter = int(n);
+        } else if (a == "--gpu-info") {
+            ok = i + 1 < argc;
+            if (ok) o.gpu_info = argv[++i];
         }
         else if (a == "--bench") {
             ok = i + 1 < argc;
