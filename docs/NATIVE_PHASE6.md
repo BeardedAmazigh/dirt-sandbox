@@ -1014,7 +1014,13 @@ unchanged.
 ### CI results
 
 - **6.8a** (`2977236`): Linux and Windows pass. The driving UI frame (`ci_driving_ui.bmp`) shows the HUD.
-- **6.8b** (`9ca66f9`) and **6.8c**: see the next section's update.
+- **6.8b** (`9ca66f9`): Linux and Windows pass, the new `--garage` smoke run included.
+  - The garage frame (`ci_garage_ui.bmp`) shows the brand, the excavator's card with its specs and the
+    DRIVE button, the controls panel, and the fleet rail with every machine's picture.
+- **6.8c** (`9894534`): **45 of 45 tests pass on Windows** (MSVC), the new `audio` test and the four app
+  smoke runs included.
+  - Each smoke run's report has a `sound` entry: 36 recordings loaded, no audio device, output finite.
+  - Peaks were 0.24 to 0.96 over 28 to 73 s of rendered sound.
 - **Linux:** the new `audio` test passes, so 33 of 33 tests pass.
   - It decodes every recording and checks its loop points.
   - It drives a busy site for 6 s: output finite, peak 1.0 or less, one-shots bounded.
