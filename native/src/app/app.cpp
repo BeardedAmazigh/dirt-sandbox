@@ -184,6 +184,21 @@ std::expected<void, std::string> App::init(const Options& o) {
     return {};
 }
 
+std::expected<void, std::string> App::update_props() {
+    // The props' bodies where they are: the renderer places the movers, the loose things and the broken pieces.
+    auto poses = [this](auto& list, std::vector<float>& out) -> dirt::Result<> {
+        prop_bodies_.clear();
+        for (const auto& e : list) prop_bodies_.push_back(e.body);
+        out.resize(prop_bodies_.size() * 7);
+        return sim_->physics().read_poses(prop_bodies_, out);
+    };
+    if (auto r = poses(props_->movers, mover_poses_); !r) return std::unexpected("props: " + r.error().message);
+    if (auto r = poses(props_->loose, loose_poses_); !r) return std::unexpected("props: " + r.error().message);
+    if (auto r = poses(props_->debris, debris_poses_); !r) return std::unexpected("props: " + r.error().message);
+    renderer_->set_prop_poses(*props_, mover_poses_, loose_poses_, debris_poses_);
+    return {};
+}
+
 std::expected<void, std::string> App::init_world() {
     ZoneScopedN("World init");
     auto& d = *dev_;
@@ -231,9 +246,12 @@ std::expected<void, std::string> App::init_world() {
     // As main.ts: the props (the yard, the farm, the fences, the power line, the bridge) before the machines.
     try {
         props_ = std::make_unique<scenery::Props>(sim_->physics(), sim_->terrain());
+        crops_ = std::make_unique<scenery::Crops>(sim_->terrain());
     } catch (const std::exception& e) {
         return std::unexpected(std::string("props: ") + e.what());
     }
+    if (auto r = renderer_->set_props(*ring_, *props_, *crops_); !r) return std::unexpected("props (meshes): " + err(r.error()));
+    if (auto r = update_props(); !r) return std::unexpected(r.error());
     // After each physics step, as main.ts: the boulders surface, then the forest (trees smashed, struck, dug
     // out; logs bent and broken), then the props (what the machines broke).
     sim_->after_physics = [this](sim::World& world) {
@@ -495,10 +513,13 @@ gpu::Result<> App::frame(double dt) {
             try {
                 const auto& sr = *fr->surface;
                 props_->on_surface_changed(sim_->terrain(), sr[0], sr[1], sr[2], sr[3]);
+                if (crops_->on_surface_changed(sim_->terrain(), sr[0], sr[1], sr[2], sr[3])) renderer_->set_crops(*crops_);
             } catch (const std::exception& e) {
                 return std::unexpected(gpu::Error{E_FAIL, std::string("props: ") + e.what()});
             }
         }
+        if (props_ && fr->steps > 0)
+            if (auto r = update_props(); !r) return std::unexpected(gpu::Error{E_FAIL, r.error()});
         if (boulders_ && fr->steps > 0) {
             try {
                 renderer_->set_boulders(boulders_->items, boulders_->read_poses());

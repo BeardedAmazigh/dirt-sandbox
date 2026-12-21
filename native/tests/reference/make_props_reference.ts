@@ -14,11 +14,11 @@
 // Math.random (the soil a spinning track throws) is mulberry32 seeded 0x5eed, from the first step.
 //
 // Writes data/props_ref.f64 (f64 values): magic 'PRP1'; steps; after building: bodies, colliders, breakables,
-// movers, loose, boxes, total material, then the list (below); per step the inputs (6 per machine), each machine's
+// movers, loose, boxes, total material, each crop mesh's count and matrices' hash, then the list (below); per step the inputs (6 per machine), each machine's
 // pose and velocities (13), the props' broken and debris counts, hashes of the movers', loose bodies' and debris'
 // poses (f32), the forest's knocked and pieces, the boulders' poses hash, grains count and hash; every 30 steps the
-// list: each breakable's broken flag, each mover's, loose body's and debris body's pose (7). At the end: total
-// material, hash of soil, loose and pressed.
+// list: each breakable's broken flag, each mover's, loose body's and debris body's pose (7). At the end: the crops'
+// counts and hashes, total material, hash of soil, loose and pressed.
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -143,6 +143,8 @@ const breakables = PA.breakables as Breakable[];
 const movers = PA.movers as { body: RAPIER.RigidBody }[];
 const looseList = PA.loose as { body: RAPIER.RigidBody }[];
 const debris = PA.debris as { body: RAPIER.RigidBody }[];
+const cropMeshes = (PA.crops as Any).meshes as THREE.InstancedMesh[];
+const cropHashes = () => { for (const m of cropMeshes) put(m.count, hashF32(m.instanceMatrix.array as Float32Array, m.count * 16)); };
 const out: number[] = [];
 const put = (...v: number[]) => { for (const x of v) out.push(x); };
 function machineState(b: RAPIER.RigidBody) {
@@ -251,6 +253,7 @@ function operate(s: number): ExcavatorInput {
 put(0x31505250);
 put(STEPS);
 put(world.bodies.len(), world.colliders.len(), breakables.length, movers.length, looseList.length, (PA.boxes as THREE.InstancedMesh).count, T.totalMaterial());
+cropHashes();
 listAll();
 console.log(`props: ${world.bodies.len()} bodies, ${world.colliders.len()} colliders, ${breakables.length} breakables, ${movers.length} movers, ${looseList.length} loose`);
 let seed = 0x5eed;
@@ -279,6 +282,7 @@ for (let s = 0; s < STEPS; s++) {
     console.log(`step ${s}: exc ${phase} tip (${t.x.toFixed(1)}, ${t.y.toFixed(1)}, ${t.z.toFixed(1)}); BZ (${d.x.toFixed(1)}, ${d.z.toFixed(1)}); DT (${k.x.toFixed(1)}, ${k.z.toFixed(1)}) ${Math.hypot(v.x, v.z).toFixed(1)} m/s; car (${c.x.toFixed(1)}, ${c.z.toFixed(1)}); broken ${P.broken} debris ${debris.length} knocked ${forest.knocked}`);
   }
 }
+cropHashes();
 put(T.totalMaterial(), hashF32(T.soil, T.soil.length), hashF32(T.loose, T.loose.length), hashF32(T.pressed as unknown as Uint8Array, T.pressed.length));
 writeFileSync(`${process.argv[2] ?? 'native/tests/data'}/props_ref.f64`, new Float64Array(out));
 console.log(`${STEPS} steps in ${((Date.now() - t1) / 1000).toFixed(1)} s; ${out.length} values; broken ${P.broken}, debris ${debris.length}`);

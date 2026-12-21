@@ -108,7 +108,8 @@ struct Prim {
     bool open = false, flip = false;
     std::vector<std::array<double, 2>> pts;
     Paint col;
-    three::Mat4 m;
+    three::Mat4 m;  // the kit's frame times `l`
+    three::Mat4 l;  // the local pose (a painted shape's colours go by its points there)
 };
 
 /// A collider as props.ts describes it (RAPIER.ColliderDesc), with the JavaScript numbers addMover weighs by.
@@ -175,6 +176,7 @@ public:
         stack_.pop_back();
     }
     void add(Prim p, const three::Mat4& local) {
+        p.l = local;
         p.m = m;
         p.m.multiply(local);
         parts.push_back(std::move(p));

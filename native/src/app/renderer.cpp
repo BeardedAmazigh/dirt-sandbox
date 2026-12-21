@@ -1,6 +1,9 @@
 #include "app/renderer.hpp"
 
 #include "profile.hpp"
+#include "scenery/crops.hpp"
+#include "scenery/props.hpp"
+#include "scenery/props_geometry.hpp"
 #include "scenery/trees.hpp"
 
 #include <algorithm>
@@ -8,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <numbers>
 #include <unordered_map>
 
@@ -180,6 +184,33 @@ gpu::Result<gpu::Resource> static_buffer(gpu::Device& d, gpu::FrameRing& ring, c
 namespace {
 /// A machine placement's instance (scene.hlsl machines_vs): the world matrix's rows, the normal matrix's,
 /// the colour and opacity, roughness, metalness, flags. 32 floats each, in the order of `draws`.
+/// One placement (scene.hlsl machines_vs): rows of `world`, of its normal matrix, the tint and opacity, roughness,
+/// metalness, flags (1 flat, 2 dark backs, 4 shadowed). `hidden`: all zeros but the flags, so it draws nothing.
+float* write_instance(float* out, const three::Mat4& world, const machines::Rgb& tint, double opacity, double roughness, double metalness,
+                      uint32_t flags, bool hidden = false) {
+    if (hidden) {
+        std::fill(out, out + 30, 0.f);
+        out[30] = std::bit_cast<float>(flags);
+        out[31] = 0;
+        return out + 32;
+    }
+    const auto& e = world.e;  // column-major
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 4; ++col) *out++ = float(e[size_t(col * 4 + row)]);
+    three::Mat3 nm;
+    nm.get_normal_matrix(world);
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) *out++ = float(nm.e[size_t(col * 3 + row)]);
+        *out++ = 0;
+    }
+    for (double c : {tint.r, tint.g, tint.b, opacity}) *out++ = float(c);
+    *out++ = float(roughness);
+    *out++ = float(metalness);
+    *out++ = std::bit_cast<float>(flags);
+    *out++ = 0;
+    return out;
+}
+
 void write_machine_instances(const std::vector<machines::FleetDraw>& draws, float* out) {
     for (const auto& dr : draws) {
         const auto& mm = *dr.mesh;
@@ -850,6 +881,13 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         --machines_moved_;
     }
 
+    // ---- The props and the crops where they are now, into this frame's regions.
+    for (InstanceSet* set : {&props_set_, &crops_set_})
+        if (set->moved > 0 && set->map) {
+            std::memcpy(set->map + size_t(slot) * set->count * kMachineFloats, set->cpu.data(), set->cpu.size() * 4);
+            --set->moved;
+        }
+
     // ---- The rocks (the boulders where they are now), into this frame's region.
     if (rocks_moved_ > 0 && rock_map_) {
         const size_t n = std::min<size_t>(rock_inst_cpu_.size(), size_t(kRockMax) * kRockFloats);
@@ -1057,6 +1095,28 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         }
     };
 
+    // Props and crops: their own vertex buffer and instance sets, drawn as the machines are.
+    stats_.prop_draws = 0;
+    auto draw_props = [&](bool shadow) {
+        if (!props_vb_.res) return;
+        cl->SetGraphicsRootShaderResourceView(kModel, props_vb_.res->GetGPUVirtualAddress());
+        const gpu::Pipeline* set_p = nullptr;
+        for (const InstanceSet* set : {&props_set_, &crops_set_}) {
+            if (!set->count || !set->buf.res) continue;
+            cl->SetGraphicsRootShaderResourceView(kTrees, set->buf.res->GetGPUVirtualAddress() + set->region(slot));
+            for (const auto& md : set->draws) {
+                if (shadow && !md.cast) continue;
+                const gpu::Pipeline* p = shadow ? &machines_shadow_ : md.pass == 0 ? &machines_ : &machines_double_;
+                if (p != set_p) cl->SetPipelineState((set_p = p)->pso.Get());
+                const DrawConstants dc{md.first, md.mesh.first, 1, 0};
+                cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
+                cl->DrawInstanced(md.mesh.count, md.count, 0, 0);
+                ++stats_.prop_draws;
+            }
+        }
+        cl->SetGraphicsRootShaderResourceView(kModel, model_vb_.res ? model_vb_.res->GetGPUVirtualAddress() : props_vb_.res->GetGPUVirtualAddress());
+    };
+
     // ---- The scene.
     gpu::Marker mk(cl, L"Scene");
     timer.begin(cl, slot, "scene");
@@ -1114,6 +1174,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             draw_models(trees_shadow_, shadow_draws, kTreeShadowListAt, tree_inst_);
             draw_models(rocks_shadow_, rock_shadow_draws, kTreeShadowListAt, rock_inst_, rock_region);
             draw_machines(true, false);
+            draw_props(true);
             if (v.n_grains) {
                 cl->SetPipelineState(grains_shadow_.pso.Get());
                 cl->DrawInstanced(24, v.n_grains, 0, 0);
@@ -1158,6 +1219,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     draw_models(trees_, tree_draws, kTreeListAt, tree_inst_);
     draw_models(rocks_, rock_draws, kTreeListAt, rock_inst_, rock_region);
     draw_machines(false, false);
+    draw_props(false);
     if (v.n_grains) {
         cl->SetPipelineState(grains_.pso.Get());
         cl->DrawInstanced(24, v.n_grains, 0, 0);
@@ -1195,6 +1257,139 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     return {};
 }
 
+gpu::Result<> Renderer::set_props(gpu::FrameRing& ring, const scenery::Props& props, const scenery::Crops& crops) {
+    ZoneScopedN("Props meshes");
+    namespace pg = scenery::props_geo;
+    std::vector<float> verts;
+    auto add_mesh = [&](const machines::Geo& g) {
+        const Mesh m{uint32_t(verts.size() / 9), g.vertices()};
+        for (uint32_t k = 0; k < g.vertices(); ++k) {
+            for (int c = 0; c < 3; ++c) verts.push_back(g.position[k * 3 + c]);
+            for (int c = 0; c < 3; ++c) verts.push_back(g.colour[k * 3 + c]);
+            for (int c = 0; c < 3; ++c) verts.push_back(0.f);
+        }
+        return m;
+    };
+    prop_sources_.clear();
+    props_set_.draws.clear();
+    crops_set_.draws.clear();
+    auto group = [&](const machines::Geo& g, uint32_t pass, bool cast, const std::vector<PropSource>& srcs) {
+        if (srcs.empty() || g.position.empty()) return;
+        props_set_.draws.push_back({add_mesh(g), uint32_t(prop_sources_.size()), uint32_t(srcs.size()), pass, cast});
+        prop_sources_.insert(prop_sources_.end(), srcs.begin(), srcs.end());
+    };
+    // The models (the movers' and the sign's and poles'), each placed where its movers and parts are.
+    std::vector<std::vector<PropSource>> by_model(props.models.size());
+    for (size_t i = 0; i < props.movers.size(); ++i) by_model[size_t(props.movers[i].model)].push_back({PropSource::Mover, uint32_t(i)});
+    std::vector<PropSource> boxes;
+    for (size_t b = 0; b < props.breakables.size(); ++b)
+        for (size_t k = 0; k < props.breakables[b].parts.size(); ++k) {
+            const auto& part = props.breakables[b].parts[k];
+            if (part.model >= 0) by_model[size_t(part.model)].push_back({PropSource::Part, uint32_t(b), uint32_t(k)});
+            else {
+                const scenery::Paint c = props.boxes[size_t(part.slot)].col;
+                boxes.push_back({PropSource::Part, uint32_t(b), uint32_t(k), {c.r, c.g, c.b}, 0.85f});
+            }
+        }
+    for (size_t m = 0; m < props.models.size(); ++m) group(pg::model(props.models[m]), 0, true, by_model[m]);
+    group(pg::model(props.fixed_parts), 0, true, {{PropSource::Fixed}});
+    // The loose things by kind, the instanced boxes (posts and rails, tinted), the power line's spans.
+    using LK = scenery::Props::LooseKind;
+    const std::pair<LK, machines::Geo> kinds[4] = {{LK::Block, pg::block()}, {LK::Cone, pg::cone()}, {LK::Barrier, pg::barrier()}, {LK::Bale, pg::bale()}};
+    for (const auto& [kind, geo] : kinds) {
+        std::vector<PropSource> srcs;
+        for (size_t i = 0; i < props.loose.size(); ++i)
+            if (props.loose[i].kind == kind) srcs.push_back({PropSource::Loose, uint32_t(i), 0, {1, 1, 1}, 0.75f});
+        group(geo, 0, true, srcs);
+    }
+    group(pg::unit_box(), 0, true, boxes);
+    for (size_t i = 0; i + 1 < props.tips.size(); ++i) group(pg::span(props.tips[i], props.tips[i + 1]), 0, false, {{PropSource::Span, uint32_t(i), 0, {1, 1, 1}, 0.6f}});
+    stats_.prop_meshes = uint32_t(props_set_.draws.size());
+    // The crops: corn (casting shadows) and wheat, drawn from both sides.
+    crop_first_ = {0, uint32_t(crops.matrices[0].size())};
+    const machines::Geo crop_geo[2] = {pg::corn(), pg::wheat()};
+    for (int k = 0; k < 2; ++k)
+        if (!crops.matrices[size_t(k)].empty())
+            crops_set_.draws.push_back({add_mesh(crop_geo[k]), crop_first_[size_t(k)], uint32_t(crops.matrices[size_t(k)].size()), 1, k == 0});
+    stats_.crops = uint32_t(crops.matrices[0].size() + crops.matrices[1].size());
+    if (verts.empty()) return {};
+    auto vb = static_buffer(*dev_, ring, verts.data(), verts.size() * 4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, L"prop vertices");
+    if (!vb) return std::unexpected(vb.error());
+    props_vb_ = std::move(*vb);
+    auto make_set = [&](InstanceSet& set, uint32_t count, const wchar_t* name) -> gpu::Result<> {
+        set.count = count;
+        set.cpu.assign(size_t(count) * kMachineFloats, 0.f);
+        set.moved = 0;
+        if (!count) return {};
+        auto b = dev_->buffer(uint64_t(count) * kMachineFloats * 4 * gpu::FrameRing::kFrames, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                              D3D12_RESOURCE_FLAG_NONE, name);
+        if (!b) return std::unexpected(b.error());
+        set.buf = std::move(*b);
+        void* p = nullptr;
+        D3D12_RANGE none{0, 0};
+        if (auto c = gpu::check(set.buf.res->Map(0, &none, &p), "Map prop instances"); !c) return std::unexpected(c.error());
+        set.map = static_cast<float*>(p);
+        return {};
+    };
+    if (auto r = make_set(props_set_, uint32_t(prop_sources_.size()), L"prop instances"); !r) return r;
+    if (auto r = make_set(crops_set_, stats_.crops, L"crop instances"); !r) return r;
+    stats_.prop_instances = props_set_.count;
+    set_crops(crops);
+    return {};
+}
+
+void Renderer::set_prop_poses(const scenery::Props& props, std::span<const float> movers, std::span<const float> loose, std::span<const float> debris) {
+    if (!props_set_.count) return;
+    auto at = [](std::span<const float> a, size_t i, const three::Vec3& scale) {
+        three::Mat4 m;
+        if ((i + 1) * 7 > a.size()) return m;
+        const float* p = a.data() + i * 7;
+        m.compose(three::Vec3{p[0], p[1], p[2]}, three::Quat{p[3], p[4], p[5], p[6]}, scale);
+        return m;
+    };
+    std::map<std::pair<int, int>, size_t> pieces;
+    for (size_t i = 0; i < props.debris.size(); ++i) pieces[{props.debris[i].breakable, props.debris[i].part}] = i;
+    constexpr uint32_t kFlags = 1u | 4u;  // flat, shadowed
+    float* out = props_set_.cpu.data();
+    for (const auto& src : prop_sources_) {
+        three::Mat4 world;
+        bool hidden = false;
+        switch (src.kind) {
+        case PropSource::Mover: world = at(movers, src.index, {1, 1, 1}); break;
+        case PropSource::Loose: world = at(loose, src.index, {1, 1, 1}); break;
+        case PropSource::Part: {
+            const auto& b = props.breakables[src.index];
+            const auto& part = b.parts[src.part];
+            const three::Vec3 size = part.slot >= 0 ? part.size : three::Vec3{1, 1, 1};
+            const auto d = pieces.find({int(src.index), int(src.part)});
+            if (b.broken && d != pieces.end()) world = at(debris, d->second, size);
+            else {
+                world = part.pose;
+                three::Mat4 sc;
+                world.multiply(sc.make_scale(size.x, size.y, size.z));
+            }
+            break;
+        }
+        case PropSource::Fixed: break;
+        case PropSource::Span: hidden = src.index >= props.span_up.size() || !props.span_up[src.index]; break;
+        }
+        out = write_instance(out, world, src.tint, 1, src.roughness, 0, kFlags, hidden);
+    }
+    props_set_.moved = gpu::FrameRing::kFrames;
+}
+
+void Renderer::set_crops(const scenery::Crops& crops) {
+    if (!crops_set_.count) return;
+    float* out = crops_set_.cpu.data();
+    for (int k = 0; k < 2; ++k)
+        for (const auto& e : crops.matrices[size_t(k)]) {
+            three::Mat4 m;
+            for (int i = 0; i < 16; ++i) m.e[size_t(i)] = e[size_t(i)];
+            out = write_instance(out, m, {1, 1, 1}, 1, 0.9, 0, 1u | 4u, e[0] == 0 && e[5] == 0 && e[10] == 0 && e[1] == 0 && e[2] == 0);
+        }
+    crops_set_.moved = gpu::FrameRing::kFrames;
+}
+
 uint64_t Renderer::bytes() const {
     auto alloc = [&](const gpu::Resource& r) -> uint64_t {
         if (!r.res) return 0;
@@ -1202,7 +1397,7 @@ uint64_t Renderer::bytes() const {
         return dev_->raw()->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
     };
     uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(shadow_) + alloc(normals_) + alloc(frame_buf_) + alloc(model_vb_) + alloc(tree_inst_) + alloc(machine_inst_) +
-                 alloc(rock_inst_) + alloc(far_vb_) + alloc(far_ib_);
+                 alloc(rock_inst_) + alloc(far_vb_) + alloc(far_ib_) + alloc(props_vb_) + alloc(props_set_.buf) + alloc(crops_set_.buf);
     for (const auto& i : index_) b += alloc(i);
     for (auto s : up_size_) b += s;
     return b;

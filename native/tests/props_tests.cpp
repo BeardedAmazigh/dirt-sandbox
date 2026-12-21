@@ -15,7 +15,9 @@
 #include "render/model_pack.hpp"
 #include "scenery/boulders.hpp"
 #include "scenery/forest.hpp"
+#include "scenery/crops.hpp"
 #include "scenery/props.hpp"
+#include "scenery/props_geometry.hpp"
 #include "scenery/trees.hpp"
 #include "sim/world.hpp"
 #include "terrain/mapgen.hpp"
@@ -23,6 +25,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -88,6 +91,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<machines::DumpTruck> truck;
     std::unique_ptr<machines::Car> car;
     std::unique_ptr<scenery::Props> props;
+    std::unique_ptr<scenery::Crops> crops;
     try {
         // As main.ts: the forest, then the boulders, the stones that come up as boulders, the bedded rocks, the machines.
         forest = std::make_unique<scenery::Forest>(W.physics(), W.terrain(), scenery::place_trees(W.terrain()), *veg, random);
@@ -98,6 +102,7 @@ int main(int argc, char** argv) {
         W.grains().on_native_cut = [&](double x, double y, double z, double vol, double spread) { stones.from_bucket(x, y, z, vol, spread); };
         rocks = std::make_unique<scenery::Rocks>(W.physics(), W.terrain(), shapes);
         props = std::make_unique<scenery::Props>(W.physics(), W.terrain());
+        crops = std::make_unique<scenery::Crops>(W.terrain());
         exc = std::make_unique<machines::Excavator>(W, *erig, -27, 41, PI / 2);
         dozer = std::make_unique<machines::Dozer>(W, stones, *bz, -24, 23.4, -PI / 2);
         truck = std::make_unique<machines::DumpTruck>(W, W.grains(), *trig, -22, 30.2, -PI / 2);
@@ -169,6 +174,13 @@ int main(int argc, char** argv) {
     auto movers = [&] { std::vector<DirtBody> b; for (const auto& m : props->movers) b.push_back(m.body); return b; };
     auto loose = [&] { std::vector<DirtBody> b; for (const auto& m : props->loose) b.push_back(m.body); return b; };
     auto debris = [&] { std::vector<DirtBody> b; for (const auto& m : props->debris) b.push_back(m.body); return b; };
+    auto crop_hashes = [&] {
+        for (int k = 0; k < 2; ++k) {
+            const auto& m = crops->matrices[size_t(k)];
+            check(double(m.size()), "crops", k);
+            check(double(hash_f32(m.empty() ? nullptr : m[0].data(), m.size() * 16)), "crop matrices hash", k);
+        }
+    };
     auto list = [&] {
         const int n = int(next());
         if (n != int(props->breakables.size())) { std::printf("  step %d: %zu breakables, browser %d\n", step, props->breakables.size(), n); ++bad; stop = true; return; }
@@ -219,6 +231,7 @@ int main(int argc, char** argv) {
         check(double(props->loose.size()), "loose");
         check(double(props->boxes.size()), "boxes");
         check(W.terrain().total_material(), "total material");
+        crop_hashes();
         list();
     }
     for (step = 0; step < steps && !stop; ++step) {
@@ -234,6 +247,7 @@ int main(int argc, char** argv) {
                 const auto& r = *fr->surface;
                 forest->on_surface_changed(W.terrain(), r[0], r[1], r[2], r[3]);
                 props->on_surface_changed(W.terrain(), r[0], r[1], r[2], r[3]);
+                crops->on_surface_changed(W.terrain(), r[0], r[1], r[2], r[3]);
             }
             for (auto* m : fleet) m->update_visual();
         } catch (const std::exception& e) {
@@ -242,6 +256,7 @@ int main(int argc, char** argv) {
         }
     }
     if (!stop) {
+        crop_hashes();
         auto& T = W.terrain();
         const size_t VV = size_t(T.V) * T.V;
         std::vector<float> soil(VV), loose(VV);
@@ -254,6 +269,78 @@ int main(int argc, char** argv) {
         for (int k = 0; k < 3; ++k)
             if (h[k] != next()) { std::printf("  the ground's %s differs from the browser's\n", hn[k]); ++bad; }
         if (at != ref.size()) { std::printf("  %zu values left unread\n", ref.size() - at); ++bad; }
+    }
+    // The meshes the renderer makes of them: every model has triangles, every point is finite.
+    {
+        namespace pg = scenery::props_geo;
+        std::vector<machines::Geo> geos;
+        for (const auto& m : props->models) geos.push_back(pg::model(m));
+        geos.push_back(pg::model(props->fixed_parts));
+        for (auto g : {pg::cone(), pg::bale(), pg::barrier(), pg::block(), pg::unit_box(), pg::corn(), pg::wheat()}) geos.push_back(std::move(g));
+        for (size_t i = 0; i + 1 < props->tips.size(); ++i) geos.push_back(pg::span(props->tips[i], props->tips[i + 1]));
+        size_t tris = 0, bad_geo = 0;
+        for (const auto& g : geos) {
+            tris += g.position.size() / 9;
+            bool ok = !g.position.empty() && g.position.size() % 9 == 0 && g.colour.size() == g.position.size();
+            for (float v : g.position) ok = ok && std::isfinite(v);
+            for (float v : g.colour) ok = ok && std::isfinite(v) && v >= 0;
+            bad_geo += ok ? 0 : 1;
+        }
+        std::printf("props: %zu meshes, %zu triangles, %zu bad\n", geos.size(), tris, bad_geo);
+        // DIRT_PROPS_DUMP=<file>: the yard and the farm as built (models at their placements), raw f32 triangles
+        // (x, y, z, r, g, b each vertex), to look at.
+        if (const char* dump = std::getenv("DIRT_PROPS_DUMP")) {
+            std::vector<float> out;
+            auto put = [&](const machines::Geo& g, const three::Mat4& m) {
+                for (size_t i = 0; i < g.position.size(); i += 3) {
+                    three::Vec3 v{g.position[i], g.position[i + 1], g.position[i + 2]};
+                    v.apply_matrix4(m);
+                    out.insert(out.end(), {float(v.x), float(v.y), float(v.z), g.colour[i], g.colour[i + 1], g.colour[i + 2]});
+                }
+            };
+            std::vector<DirtBody> mb;
+            for (const auto& m : props->movers) mb.push_back(m.body);
+            const auto mp = poses_of(mb);
+            for (size_t i = 0; i < props->movers.size(); ++i) {
+                three::Mat4 m;
+                m.compose({mp[i * 7], mp[i * 7 + 1], mp[i * 7 + 2]}, three::Quat{mp[i * 7 + 3], mp[i * 7 + 4], mp[i * 7 + 5], mp[i * 7 + 6]}, {1, 1, 1});
+                put(geos[size_t(props->movers[i].model)], m);
+            }
+            put(geos[props->models.size()], three::Mat4{});
+            std::vector<DirtBody> lb;
+            for (const auto& l : props->loose) lb.push_back(l.body);
+            const auto lp = poses_of(lb);
+            const machines::Geo loose_geo[4] = {pg::block(), pg::cone(), pg::barrier(), pg::bale()};
+            for (size_t i = 0; i < props->loose.size(); ++i) {
+                three::Mat4 m;
+                m.compose({lp[i * 7], lp[i * 7 + 1], lp[i * 7 + 2]}, three::Quat{lp[i * 7 + 3], lp[i * 7 + 4], lp[i * 7 + 5], lp[i * 7 + 6]}, {1, 1, 1});
+                put(loose_geo[int(props->loose[i].kind)], m);
+            }
+            const auto ub = pg::unit_box();
+            for (const auto& b : props->breakables)
+                for (const auto& part : b.parts) {
+                    three::Mat4 m = part.pose, sc;
+                    if (part.slot >= 0) {
+                        m.multiply(sc.make_scale(part.size.x, part.size.y, part.size.z));
+                        machines::Geo g = ub;
+                        const auto c = props->boxes[size_t(part.slot)].col;
+                        for (size_t i = 0; i < g.colour.size(); i += 3) { g.colour[i] = float(c.r); g.colour[i + 1] = float(c.g); g.colour[i + 2] = float(c.b); }
+                        put(g, m);
+                    } else put(geos[size_t(part.model)], m);
+                }
+            for (size_t i = 0; i + 1 < props->tips.size(); ++i) put(pg::span(props->tips[i], props->tips[i + 1]), three::Mat4{});
+            const machines::Geo crop_geo[2] = {pg::corn(), pg::wheat()};
+            for (int k = 0; k < 2; ++k)
+                for (size_t i = 0; i < crops->matrices[size_t(k)].size(); i += 7) {  // every 7th plant: enough to see
+                    three::Mat4 m;
+                    for (int e = 0; e < 16; ++e) m.e[size_t(e)] = crops->matrices[size_t(k)][i][size_t(e)];
+                    put(crop_geo[k], m);
+                }
+            std::ofstream o(dump, std::ios::binary);
+            o.write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size() * 4));
+            std::printf("props: %zu triangles written to %s\n", out.size() / 18, dump);
+        }
+        if (bad_geo) ++bad;
     }
     std::printf("props: %d broken, %zu debris\n", props->broken, props->debris.size());
     std::printf("props: %d steps, %ld values compared, %d differ from the browser's\n", step, compared, bad);

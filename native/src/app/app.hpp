@@ -12,6 +12,7 @@
 #include "gpu/grains_gpu.hpp"
 #include "gpu/world_gpu.hpp"
 #include "machines/driven.hpp"
+#include "scenery/crops.hpp"
 #include "scenery/props.hpp"
 #include "scenery/trees.hpp"
 #include "sim/riverbank_demo.hpp"
@@ -92,6 +93,10 @@ private:
     std::unique_ptr<scenery::Boulders> boulders_;  // the loose boulders as bodies (Phase 6.6a), on the rock pack
     std::unique_ptr<scenery::Rocks> rocks_;        // the bedded rocks' colliders
     std::unique_ptr<scenery::Props> props_;        // what people built, as bodies (Phase 6.6c)
+    std::unique_ptr<scenery::Crops> crops_;        // the fields' plants (drawn; flattened where driven or dug)
+    std::vector<DirtBody> prop_bodies_;            // scratch: the props' bodies, read each step
+    std::vector<float> mover_poses_, loose_poses_, debris_poses_;
+    std::expected<void, std::string> update_props();
     std::unique_ptr<machines::Driven> driven_;  // the machines that drive (Phase 6.5b), on the renderer's fleet
     machines::Input controls_;            // the player's, read each frame (input.ts)
     bool follow_ = false;                 // the camera on the active machine (once the player drives, or --drive)

@@ -841,3 +841,41 @@ On commit `75b2bdb` (the forest's physics): **42 of 42 tests pass on Windows** (
 - No smoke run fells a tree, so the drawing of pieces, end grain and chips has not yet been seen in a CI frame.
 - The trees' level-of-detail swap and crown unblocking for pieces (`Forest.update` beyond the chips): pieces
   always draw the near model.
+
+## 6.6c Props as bodies
+
+`src/props.ts` becomes `native/src/scenery/props.hpp` (the props: site cabins, containers, toilets, fuel tank,
+light tower, pipes, pallets, blocks, barriers, cones, bales, fences, signs, power line, the farm, the bridge),
+`crops.hpp` (the corn and wheat fields) and `props_geometry.hpp` (their meshes).
+
+- Every prop is built in the browser's order from the same kit of primitives, so the colliders, groups and
+  bodies come out identical. Breakable props are sensors (`dirt_physics_set_sensor`, new in ABI 8) whose hits
+  are read with `dirt_physics_intersections_with` and `dirt_physics_intersection_pair`, which resolve the
+  other collider by index as rapier.js does.
+- `Props::step` runs after the forest with the hitters `main.ts` builds (the machines' bodies and their
+  speeds); broken props turn into debris bodies, fallen power-line spans drop their wires.
+- Crops flatten where the ground changed under them, as `Crops.onSurfaceChanged` does.
+
+### Bit for bit
+
+`props_tests` builds the forest, boulders, rocks, props and crops, then drives the four machines through the
+yard for 2,400 steps. It compares every step the loose, movable and debris bodies, every 30 steps every list,
+and after building and at the end the crop counts and a hash of their matrices.
+
+| Test | Values | Steps | Differences |
+|---|---|---|---|
+| `props` | 254,146 compared | 2,400 | 0 (9 props broken, 23 debris bodies) |
+
+### In the app
+
+- Props are drawn through the machines' pipelines (vertex pulling, one instance per part), in the shadow and
+  main passes. Each frame the movable props, loose props and debris take their body poses; broken parts follow
+  their debris body; fallen spans are hidden.
+- Crops are one instance set of corn and one of wheat; flattened plants get a zero matrix.
+- The meshes were checked by drawing a dump of every triangle with back faces culled (no missing faces).
+
+### Not in 6.6c
+
+- The sign lettering is drawn as coloured bands and the fence mesh as thin bars, not textures.
+- Crops are drawn without per-instance culling (about 1.5 million triangles with every plant).
+- No outlines on props.

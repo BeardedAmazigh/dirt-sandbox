@@ -37,10 +37,13 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <span>
 #include <vector>
 
 namespace scenery {
 class Forest;
+class Props;
+class Crops;
 }
 
 namespace app {
@@ -74,6 +77,14 @@ public:
     /// The forest as it stands: fallen trees left out, their pieces where their bodies are (the stumps where
     /// they were cut), the torn end grain at the breaks and the chips in the air, from the next record().
     void set_forest(scenery::Forest& forest);
+    /// The props (Phase 6.6c): their meshes made and uploaded once, after they are built, with the crops.
+    gpu::Result<> set_props(gpu::FrameRing& ring, const scenery::Props& props, const scenery::Crops& crops);
+    /// The props where their bodies are now: `movers`, `loose` and `debris` hold 7 floats a body (translation,
+    /// rotation), in the props' order. The standing breakables where they stand, the broken ones' parts on their
+    /// bodies, the fallen spans left out; from the next record().
+    void set_prop_poses(const scenery::Props& props, std::span<const float> movers, std::span<const float> loose, std::span<const float> debris);
+    /// The crops as they stand (flattened plants left out), from the next record().
+    void set_crops(const scenery::Crops& crops);
 
     struct View {
         render::Camera camera;
@@ -104,6 +115,8 @@ public:
         uint32_t far_triangles = 0;            // the land beyond the map
         uint32_t machines = 0, machine_meshes = 0, machine_instances = 0;  // on the site; meshes; placed meshes
         uint32_t machine_draws = 0, machine_shadow_draws = 0;  // draw calls this frame
+        uint32_t prop_meshes = 0, prop_instances = 0, crops = 0;  // the props' meshes and placements; crop plants
+        uint32_t prop_draws = 0;               // draw calls this frame (props and crops, shadows included)
         std::string models_error;              // why the trees or rocks are missing, if they are
         uint64_t triangles = 0;                // ground, this frame (water draws as many again)
         uint64_t recoloured = 0, uploaded_bytes = 0;  // vertices and bytes, all frames
@@ -191,6 +204,27 @@ private:
     uint32_t machines_moved_ = 0;         // regions still to rewrite
     static constexpr size_t kMachineFloats = 32;
     uint64_t machine_region(uint32_t slot) const { return uint64_t(slot) * stats_.machine_instances * kMachineFloats * 4; }
+    // Props and crops: their meshes in a vertex buffer of their own, drawn as the machines are (machines_vs), their
+    // placements in two instance sets (the props move every step something does; the crops when one is flattened).
+    struct InstanceSet {
+        std::vector<MachineDraw> draws;
+        std::vector<float> cpu;           // kMachineFloats an instance, as drawn
+        gpu::Resource buf;                // upload heap: a region per frame in flight, persistently mapped
+        float* map = nullptr;
+        uint32_t count = 0, moved = 0;
+        uint64_t region(uint32_t slot) const { return uint64_t(slot) * count * kMachineFloats * 4; }
+    };
+    InstanceSet props_set_, crops_set_;
+    gpu::Resource props_vb_;
+    /// What each prop placement shows: a mover, a loose body, a breakable's part, the fixed buildings, a span.
+    struct PropSource {
+        enum Kind : uint8_t { Mover, Loose, Part, Fixed, Span } kind;
+        uint32_t index = 0, part = 0;
+        machines::Rgb tint{1, 1, 1};
+        float roughness = 0.8f;
+    };
+    std::vector<PropSource> prop_sources_;  // in instance order
+    std::vector<uint32_t> crop_first_;      // the crops' first instance per mesh (corn, wheat)
     // The land beyond the map: vertices (position, colour, normal, rockiness) and 32-bit indices.
     gpu::Resource far_vb_, far_ib_;
     uint32_t far_indices_ = 0;
