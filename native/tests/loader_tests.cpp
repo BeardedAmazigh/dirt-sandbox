@@ -220,6 +220,18 @@ int main(int argc, char** argv) {
         for (const auto& [n, v] : traces_check::values(traces)) check(v, n);
         if (at != ref.size()) { std::printf("  %zu values left unread\n", ref.size() - at); ++bad; }
     }
+    {
+        // The earth in the body shows: the heap's surface (granular.ts Bed's mesh) stands over the floor where it lies.
+        const auto& tr = truck->rig;
+        const auto& hm = tr.rig.meshes[size_t(tr.heap_mesh)];
+        const double vol = truck->bed.volume();
+        size_t above = 0;
+        for (size_t i = 0; i + 2 < hm.geo.position.size(); i += 3)
+            if (hm.geo.position[i + 1] > truck->bed.floor_at(hm.geo.position[i + 2]) + 0.01) ++above;
+        std::printf("loader: truck bed %.2f m3, heap version %u, %zu of %u heap vertices over the floor\n", vol,
+                    unsigned(hm.version), above, hm.geo.vertices());
+        if (vol > 0.05 && (above == 0 || hm.version == 0)) { std::printf("  the earth in the truck is not drawn\n"); ++bad; }
+    }
     const auto lt = L.translation();
     const auto tt = truck->translation();
     std::printf("loader: at (%.2f, %.2f, %.2f), dug %.3f m3, load %.2f m3; truck at (%.2f, %.2f), payload %.0f kg, pushed %d steps\n", lt[0], lt[1],

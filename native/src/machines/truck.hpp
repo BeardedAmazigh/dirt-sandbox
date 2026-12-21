@@ -92,6 +92,7 @@ public:
         rig.pose(a[0], a[1], tip);
         rig.rig.update_world(&root);
         bed.world = rig.rig.at(rig.body).world;
+        rig.heap(bed);  // the heap's surface, where the earth in the body lies
     }
     void update_visual() override {
         must(read_body());

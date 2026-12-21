@@ -56,6 +56,17 @@ uint64_t fnv16(const std::vector<std::array<float, 16>>& a) {
 }
 }  // namespace
 
+/// The truck's rig less the heap in its body: the browser draws that from granular.ts, not with the model.
+static machines::Rig without_heap(const machines::TruckRig& t) {
+    machines::Rig r = t.rig;
+    for (auto& n : r.nodes)
+        if (n.mesh == t.heap_mesh) n.mesh = -1;
+    r.meshes.erase(r.meshes.begin() + t.heap_mesh);
+    for (auto& n : r.nodes)
+        if (n.mesh > t.heap_mesh) --n.mesh;
+    return r;
+}
+
 int main(int argc, char** argv) {
     const std::string data = argc > 1 ? argv[1] : "tests/data";
     const std::string models = argc > 2 ? argv[2] : "../public/models";
@@ -78,8 +89,8 @@ int main(int argc, char** argv) {
     std::string err;
     // The rigs, in the reference's order.
     std::vector<std::pair<std::string, std::function<std::optional<Rig>()>>> rigs = {
-        {"truck DT-25", [&]() -> std::optional<Rig> { auto t = load_truck_rig(models + "/truck.glb", truck_dt25(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
-        {"truck HT-30", [&]() -> std::optional<Rig> { auto t = load_truck_rig(models + "/truck2.glb", truck_ht30(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
+        {"truck DT-25", [&]() -> std::optional<Rig> { auto t = load_truck_rig(models + "/truck.glb", truck_dt25(), &err); return t ? std::optional(without_heap(*t)) : std::nullopt; }},
+        {"truck HT-30", [&]() -> std::optional<Rig> { auto t = load_truck_rig(models + "/truck2.glb", truck_ht30(), &err); return t ? std::optional(without_heap(*t)) : std::nullopt; }},
         {"car SC-4", [&]() -> std::optional<Rig> { auto t = load_car_rig(models + "/car.glb", car_sc4(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"car CW", [&]() -> std::optional<Rig> { auto t = load_car_rig(models + "/wagon.glb", car_cw(), &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"loader", [&]() -> std::optional<Rig> { auto t = load_loader_rig(models + "/loader.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},

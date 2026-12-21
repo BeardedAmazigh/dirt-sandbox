@@ -148,6 +148,64 @@ struct TruckRig {
     std::vector<int> stages;
     Vec3 hinge, base, end_local;
     double rest = 0;
+    // The heap in the body (granular.ts Bed's mesh): a surface over the cell corners, tinted like the grains,
+    // under the floor while the bed is empty; reshaped from the heap's depths when they change (heap()).
+    int heap_mesh = -1, heap_nx = 0, heap_nz = 0;
+    std::vector<float> heap_shown;  // the depths the mesh shows
+
+    /// Bed.sync: the heap's surface from `bed`'s depths, if they changed since last time; true if it did.
+    bool heap(const sim::Bed& b) {
+        if (heap_mesh < 0 || b.nx != heap_nx || b.nz != heap_nz || b.h == heap_shown) return false;
+        heap_shown = b.h;
+        const sim::BedSpec& sp = b.spec;
+        const int nx = heap_nx, nz = heap_nz, W = nx + 1;
+        std::vector<Vec3> v(size_t(W) * size_t(nz + 1));
+        for (int vz = 0; vz <= nz; ++vz)
+            for (int vx = 0; vx <= nx; ++vx) {
+                double sum = 0, mx = 0;
+                int cnt = 0;
+                const int cells[4][2] = {{vx - 1, vz - 1}, {vx, vz - 1}, {vx - 1, vz}, {vx, vz}};
+                for (const auto& c : cells) {
+                    if (c[0] < 0 || c[1] < 0 || c[0] >= nx || c[1] >= nz) continue;
+                    const double d = b.h[size_t(c[1] * nx + c[0])];
+                    sum += d;
+                    ++cnt;
+                    mx = std::max(mx, d);
+                }
+                const double z = sp.z_tail + vz * b.cz, x = -sp.half_w + vx * b.cx;
+                const double d = sum / std::max(1, cnt);
+                // Lumps: a little noise on the surface where there is earth to show it.
+                const double lump = mx > 0.06 ? std::sin(x * 7.3 + z * 3.1) * std::cos(z * 5.7 - x * 2.3) * 0.03 : 0;
+                const double y = mx > 0.015 ? b.floor_at(z) + d + lump : b.floor_at(z) - 0.06;
+                v[size_t(vz * W + vx)] = Vec3{x, y, z};
+            }
+        auto& pos = rig.meshes[size_t(heap_mesh)].geo.position;
+        size_t o = 0;
+        // Bed.sync: drawn only while some cell holds earth; else every triangle on one point (nothing to draw, where
+        // the browser sets visible = false: the renderer's draw list stays as it is).
+        bool any = false;
+        for (float d : b.h) any = any || d > 0.015f;
+        if (!any) {
+            for (size_t i = 0; i + 2 < pos.size(); i += 3) {
+                pos[i] = 0;
+                pos[i + 1] = float(sp.floor_y);
+                pos[i + 2] = float(sp.z_ramp);
+            }
+            ++rig.meshes[size_t(heap_mesh)].version;
+            return true;
+        }
+        for (int iz = 0; iz < nz; ++iz)
+            for (int ix = 0; ix < nx; ++ix) {
+                const int a = iz * W + ix, bb = a + 1, c = a + W, d = c + 1;
+                for (int k : {a, c, bb, bb, c, d}) {
+                    pos[o++] = float(v[size_t(k)].x);
+                    pos[o++] = float(v[size_t(k)].y);
+                    pos[o++] = float(v[size_t(k)].z);
+                }
+            }
+        ++rig.meshes[size_t(heap_mesh)].version;
+        return true;
+    }
 
     void pose(double steer_l, double steer_r, double tip) {
         for (const auto& w : wheels)
@@ -259,6 +317,46 @@ inline std::optional<TruckRig> load_truck_rig(const std::string& path, const Tru
              b.wall_top - hy, b.front_top - hy, b.wall};
     t.kingpin_x = G0.wheels.kingpin;
     t.spec = &G0.truck;
+    {
+        // The heap's surface (granular.ts Bed): (nx + 1) x (nz + 1) corners, each tinted with an even mix of two
+        // of the grains' tints (rng 53), two triangles a cell; MeshStandardMaterial roughness 1, flat shading,
+        // casting and receiving shadows. Under the floor until the bed holds earth.
+        const sim::BedSpec& sb = t.bed;
+        const int nx = int(std::max(2.0, js::round((2 * sb.half_w) / sim::grain::BED_CELL)));
+        const int nz = int(std::max(2.0, js::round((sb.z_front - sb.z_tail) / sim::grain::BED_CELL)));
+        const int W = nx + 1;
+        static const uint32_t tints[5] = {0x8a4a2c, 0x6e3a22, 0x9c5733, 0x4e2918, 0xb06a3e};
+        uint32_t a = 53;
+        auto rnd = [&a]() {  // noise.ts rng (mulberry32)
+            a += 0x6d2b79f5u;
+            uint32_t q = a;
+            q = (q ^ (q >> 15)) * (q | 1u);
+            q ^= q + (q ^ (q >> 7)) * (q | 61u);
+            return double(q ^ (q >> 14)) / 4294967296.0;
+        };
+        std::vector<Rgb> corner(size_t(W) * size_t(nz + 1));
+        for (auto& c : corner) {
+            const Rgb p = hex_colour(tints[int(std::floor(rnd() * 5))]);
+            const Rgb q = hex_colour(tints[int(std::floor(rnd() * 5))]);
+            c = Rgb{p.r + (q.r - p.r) * 0.5, p.g + (q.g - p.g) * 0.5, p.b + (q.b - p.b) * 0.5};
+        }
+        Geo g;
+        for (int iz = 0; iz < nz; ++iz)
+            for (int ix = 0; ix < nx; ++ix) {
+                const int c0 = iz * W + ix, c1 = c0 + 1, c2 = c0 + W, c3 = c2 + 1;
+                for (int k : {c0, c2, c1, c1, c2, c3}) {
+                    g.position.insert(g.position.end(), {0.f, float(sb.floor_y), float(sb.z_ramp)});
+                    const Rgb& c = corner[size_t(k)];
+                    g.colour.insert(g.colour.end(), {float(c.r), float(c.g), float(c.b)});
+                }
+            }
+        const Material earth{{1, 1, 1}, 1, 0, 1, false, true, true, false, false};
+        t.rig.mesh(t.body, std::move(g), earth, true, true);
+        t.rig.meshes.back().dynamic = true;
+        t.heap_mesh = int(t.rig.meshes.size()) - 1;
+        t.heap_nx = nx;
+        t.heap_nz = nz;
+    }
     t.pose(0, 0, 0);
     return t;
 }
