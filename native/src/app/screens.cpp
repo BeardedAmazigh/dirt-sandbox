@@ -241,8 +241,10 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
     // The dimmed backdrop (clicking it resumes).
     ImGui::SetNextWindowPos({0, 0});
     ImGui::SetNextWindowSize(view);
-    ImGui::SetNextWindowFocus();
-    if (begin_box("##backdrop", {0, 0}, 0, rgba(18, 20, 22, 0.72f), false)) {
+    // Only the menu takes the focus each frame: focusing the backdrop too would move the focus off the menu and
+    // back every frame, and ImGui drops a button press when the focus leaves its window (no click would land).
+    // The backdrop never comes to the front, so the menu stays over it when the backdrop is clicked.
+    if (begin_box("##backdrop", {0, 0}, 0, rgba(18, 20, 22, 0.72f), false, ImGuiWindowFlags_NoBringToFrontOnFocus)) {
         if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0)) act = Action::resume;
     }
     end_box();

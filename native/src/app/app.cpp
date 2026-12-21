@@ -1305,11 +1305,17 @@ void App::draw_screens() {
         bool changed = false;
         const auto act = screens::draw_menu(fonts_, menu_, settings_, changed, hud::info_of(driven_->active()).name);
         if (changed) settings_changed();
+        // menu.ts: resume closes it; the garage and reset close it too (the garage opens in its place).
         if (act == screens::Action::garage) {
+            menu_.open = false;
             garage_.open = true;
             garage_.selected = driven_->active_index();
             garage_.scroll = true;
-        } else if (act == screens::Action::reset) hud::reset_machine(*sim_, driven_->active());
+        } else if (act == screens::Action::resume) menu_.open = false;
+        else if (act == screens::Action::reset) {
+            hud::reset_machine(*sim_, driven_->active());
+            menu_.open = false;
+        }
         else if (act == screens::Action::quit) quit_ = true;
     }
 }
