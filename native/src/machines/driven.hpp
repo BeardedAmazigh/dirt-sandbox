@@ -156,6 +156,12 @@ public:
     void next() {
         if (!list_.empty()) active_ = (active_ + 1) % list_.size();
     }
+    /// A machine picked by its place in the list (the top bar's pictures).
+    void select(size_t i) {
+        if (i < list_.size()) active_ = i;
+    }
+    size_t active_index() const { return active_; }
+    Entry& at(size_t i) { return list_[i]; }
 
     /// main.ts WALKER_SPEC.
     static ExcavatorSpec walker_spec() { return {"WALKING EXCAVATOR", "STRIDER", 100000, 12000, 640000, 480000, 65}; }

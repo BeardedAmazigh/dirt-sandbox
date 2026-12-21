@@ -7,6 +7,7 @@
 #include "app/options.hpp"
 #include "app/renderer.hpp"
 #include "app/gpu_usage.hpp"
+#include "app/hud.hpp"
 #include "core/jobs.hpp"
 #include "core/metrics.hpp"
 #include "gpu/grains_gpu.hpp"
@@ -102,6 +103,13 @@ private:
     machines::Input controls_;            // the player's, read each frame (input.ts)
     bool follow_ = false;                 // the camera on the active machine (once the player drives, or --drive)
     void read_controls();
+    void read_keys();
+    void draw_hud();
+    hud::Fonts fonts_;
+    std::vector<hud::Gear> gears_;  // each machine's (main.ts gearOf)
+    bool help_ = true, muted_ = false;
+    gpu::Resource ui_rb_;           // the smoke run's last frame with the HUD (readback)
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT ui_fp_{};
     render::OrbitCamera cam_;
     double view_time_ = 0;
     bool contours_ = true;  // the browser's topographic lines (C)

@@ -98,7 +98,7 @@ target_link_libraries(dirt_gpu_world PUBLIC dirt_gpu dirt_sim)
 # ---- The application
 target_compile_definitions(dirt_world PUBLIC DIRT_HAS_TRACY)
 target_link_libraries(dirt_world PUBLIC Tracy::TracyClient)
-add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp)
+add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp)
 target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models dirt_imgui SDL3::SDL3-static Tracy::TracyClient pdh)
 # The model packs and machine models the 3D view draws (and their credits), beside the program: models/.
 set(DIRT_MODEL_FILES vegetation.glb rocks.glb excavator.glb loader.glb grader.glb truck.glb truck2.glb car.glb wagon.glb crane.glb

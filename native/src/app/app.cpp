@@ -1,4 +1,5 @@
 #include "app/app.hpp"
+#include "app/hud.hpp"
 
 #include "profile.hpp"
 #include "terrain/mapgen.hpp"
@@ -168,6 +169,7 @@ std::expected<void, std::string> App::init(const Options& o) {
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
     ImGui::StyleColorsDark();
+    fonts_ = hud::load_fonts();
     if (!ImGui_ImplSDL3_InitForD3D(window_)) return std::unexpected("ImGui SDL3 backend");
     ImGui_ImplDX12_InitInfo ii;
     ii.Device = d.raw();
@@ -306,6 +308,8 @@ std::expected<void, std::string> App::init_world() {
         if (driven_) driven_->step(sim::World::STEP, controls_);
     };
     follow_ = opt_.drive && driven_;
+    if (driven_) gears_.assign(driven_->size(), {});
+    show_overlay_ = !driven_;  // the engine's diagnostics on F1 once there is a game HUD
     // The camera starts on the demo's trench, as the browser's starts on the excavator (--look: elsewhere, from
     // farther away).
     if (opt_.look) cam_.dist = 28;
@@ -408,6 +412,16 @@ int App::run() {
                     else if (e.key.scancode == SDL_SCANCODE_X && !e.key.repeat) contours_ = !contours_;  // input.ts: KeyX
                     else if (e.key.scancode == SDL_SCANCODE_C && driven_ && driven_->active().backhoe)
                         driven_->active().backhoe->toggle_seat();  // input.ts: KeyC turns the seat round
+                    else if (driven_ && !e.key.repeat) {
+                        // input.ts: Digit1-4 gears, KeyF cruise, KeyR reset, KeyH help, KeyM mute (by key position).
+                        auto& g = gears_[driven_->active_index()];
+                        const auto sc = e.key.scancode;
+                        if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_4) g.gear = int(sc - SDL_SCANCODE_1) + 1;
+                        else if (sc == SDL_SCANCODE_F) g.cruise = !g.cruise;
+                        else if (sc == SDL_SCANCODE_R) hud::reset_machine(*sim_, driven_->active());
+                        else if (sc == SDL_SCANCODE_H) help_ = !help_;
+                        else if (sc == SDL_SCANCODE_M) muted_ = !muted_;
+                    }
                     break;
                 default: break;
             }
@@ -449,6 +463,12 @@ void App::read_controls() {
     // the bucket, by key position (event.code), so the same keys on AZERTY. With --drive, the first machine drives itself.
     controls_ = {};
     if (!driven_) return;
+    read_keys();
+    // main.ts applyGear: the active machine's gear and cruise control.
+    hud::apply_gear(driven_->active(), gears_[driven_->active_index()], controls_);
+}
+
+void App::read_keys() {
     if (opt_.drive) {
         controls_.throttle = 1;
         controls_.steer = 0.25;  // D a quarter: a gentle turn, clear of the HT-30
@@ -552,6 +572,7 @@ gpu::Result<> App::frame(double dt) {
     ImGui_ImplDX12_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
+    if (!world_ && driven_) draw_hud();
     if (show_overlay_) {
         if (world_) overlay();
         else world_overlay();
@@ -582,6 +603,23 @@ gpu::Result<> App::frame(double dt) {
         cl->DrawInstanced(3, 1, 0, 0);
         ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), cl);
         timer_->end(cl, slot);
+    }
+    // The last frame of a smoke run, HUD and all, for the report's second picture.
+    if (opt_.smoke_frames && frames_ + 1 == opt_.smoke_frames && !opt_.report.empty() && !world_) {
+        D3D12_RESOURCE_DESC desc = back.res->GetDesc();
+        UINT64 total = 0;
+        dev_->raw()->GetCopyableFootprints(&desc, 0, 1, 0, &ui_fp_, nullptr, nullptr, &total);
+        auto rb = dev_->buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, L"ui capture");
+        if (!rb) return std::unexpected(rb.error());
+        ui_rb_ = std::move(*rb);
+        back.transition(cl, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+        dst.pResource = ui_rb_.get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint = ui_fp_;
+        src.pResource = back.get();
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     }
     back.transition(cl, D3D12_RESOURCE_STATE_PRESENT);
     scene_.transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -974,11 +1012,11 @@ gpu::Result<> App::capture_check() {
         }
     rb->res->Unmap(0, nullptr);
     capture_.done = true;
-    // The frame as a BMP beside the report (CI keeps it as an artifact).
-    if (!opt_.report.empty()) {
+    // The frame as a BMP beside the report (CI keeps it as an artifact); with the HUD, a second one (_ui).
+    auto write_bmp = [&](const std::string& suffix, const std::vector<uint8_t>& bgr) {
         std::string path = opt_.report;
         const auto dot = path.find_last_of('.');
-        path = (dot == std::string::npos ? path : path.substr(0, dot)) + ".bmp";
+        path = (dot == std::string::npos ? path : path.substr(0, dot)) + suffix + ".bmp";
         std::ofstream f(path, std::ios::binary);
         const uint32_t row = (w * 3 + 3) & ~3u, size = 54 + row * h;
         uint8_t hdr[54]{'B', 'M'};
@@ -991,8 +1029,47 @@ gpu::Result<> App::capture_check() {
             f.write(reinterpret_cast<const char*>(&bgr[size_t(y) * w * 3]), std::streamsize(w) * 3);
             f.write(pad.data(), std::streamsize(pad.size()));
         }
+    };
+    if (!opt_.report.empty()) write_bmp("", bgr);
+    if (!opt_.report.empty() && ui_rb_.res) {
+        void* q = nullptr;
+        D3D12_RANGE whole{0, SIZE_T(ui_rb_.res->GetDesc().Width)};
+        if (auto r = gpu::check(ui_rb_.res->Map(0, &whole, &q), "Map ui capture"); !r) return r;
+        const auto* ub = static_cast<const uint8_t*>(q);
+        std::vector<uint8_t> ui(size_t(w) * h * 3);
+        for (uint32_t y = 0; y < h && y < ui_fp_.Footprint.Height; ++y)
+            for (uint32_t x = 0; x < w && x < ui_fp_.Footprint.Width; ++x) {
+                const uint8_t* px = ub + size_t(y) * ui_fp_.Footprint.RowPitch + size_t(x) * 4;
+                uint8_t* o = &ui[(size_t(h - 1 - y) * w + x) * 3];
+                o[0] = px[2];
+                o[1] = px[1];
+                o[2] = px[0];
+            }
+        ui_rb_.res->Unmap(0, nullptr);
+        write_bmp("_ui", ui);
     }
     return {};
+}
+
+void App::draw_hud() {
+    auto& e = driven_->active();
+    hud::Frame fr;
+    fr.info = hud::info_of(e);
+    fr.gear = gears_[driven_->active_index()];
+    fr.fps = frame_ms_ > 0 ? 1000.0 / frame_ms_ : 0.0;
+    fr.grains = sim_->grains().count();
+    fr.sim = std::format("soil {} \xC2\xB7 water GPU", gpu_grains_ ? std::string("GPU") : std::format("CPU {} threads", jobs_ ? jobs_->threads() : 1u));
+    fr.muted = muted_;
+    fr.help = help_;
+    fr.active = driven_->active_index();
+    for (size_t i = 0; i < driven_->size(); ++i) {
+        const auto in = hud::info_of(driven_->at(i));
+        fr.fleet.push_back({in.name, in.model, in.special});
+    }
+    if (const int pick = hud::draw(fonts_, fr); pick >= 0) {
+        driven_->select(size_t(pick));
+        follow_ = true;
+    }
 }
 
 void App::measure(double wall_ms, double cpu_ms, uint64_t steps_before) {
