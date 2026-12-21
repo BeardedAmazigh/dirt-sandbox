@@ -383,10 +383,10 @@ int draw(const Fonts& F, const Frame& fr) {
             text(F.regular, 12, at, base, UNIT, m.moved_unit);
             y = base + 14 * 0.33f + 5;
         }
-        // Hint: H controls · Esc quit.
+        // Hint: H controls · Esc menu.
         {
             const float base = y + 8 + 14;
-            rich(dl, F, 11, o.x, base, GREY, "{H} controls \xC2\xB7 {Esc} quit");
+            rich(dl, F, 11, o.x, base, GREY, "{H} controls \xC2\xB7 {Esc} menu");
             y = base + 6;
         }
         return ImVec2{w, y - o.y};
@@ -453,7 +453,7 @@ int draw(const Fonts& F, const Frame& fr) {
             grid(COMMON);
             y += 2;
             // .foot
-            const char* foot = "Esc quits \xC2\xB7 F1 engine diagnostics \xC2\xB7 F2 vsync";
+            const char* foot = "Esc menu \xC2\xB7 F1 engine diagnostics \xC2\xB7 F2 vsync";
             w = std::max(w, spaced(dl, F.regular, 11, {o.x, y}, GREY, foot));
             y += 15;
             return ImVec2{w, y - o.y};
