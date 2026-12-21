@@ -1031,3 +1031,19 @@ unchanged.
 - The browser's splash spray, foam and water particles are not drawn natively. Splashes are only heard.
 - The mixer reaches full scale on a very busy site in the same way the browser does. The limiter's make-up
   gain keeps rare peaks at or just under 0 dBFS, and they are clipped.
+
+## Preview fixes (after testing the 6.8 preview)
+
+What the preview showed, the cause, and the fix.
+
+| Report | Cause | Fix |
+| --- | --- | --- |
+| Track belts don't move (dozers, recovery crane) | The belts are reshaped on the CPU each step, but the renderer uploaded machine vertices only once | Meshes marked `dynamic` get a vertex region per frame in flight in an upload heap, rewritten when the mesh's `version` changes (`Renderer::write_dyn`) |
+| Boulders hover until touched | `place_boulders` started its seat search at `rise = 0` (as `scenery.ts` does), so a boulder over a hollow kept the height of its centre: 87 of 190 floated, the worst by 2.77 m. The test-only trench script also ran in the real game | The game seats them from minus infinity (0 floating); the parity tests keep the browser's seat (`browser_seat = true`). The trench demo runs only in smoke runs. The browser keeps its bug, unchanged as the reference |
+| Crane cables missing | `crane.ts` / `recovery.ts` draw the ropes as world-space cylinders; never ported | `machines/ropes.hpp`: two falls and four luffing ropes on each truck crane, two falls per hook on the recovery crane, placed as `<crane> ropes` |
+| No grass, flowers or small vegetation | `scenery.ts` Grass and Bushes never ported | `scenery/ground_cover.hpp`, drawn through the props' instance path; the GRASS & FLOWERS setting |
+
+Two gameplay tunings the player asked for, in the native game only (the parity tests keep the browser's values):
+
+- The excavator travels and turns 30 % faster: `ExcavatorSpec::travel_scale = 1.3` scales top speed, turn rate, ramp and travel power. The HUD's top speed follows.
+- Dozers no longer stall against rocks piled at the blade: `Dozer::prop_relief = 0.45`, the share of the boulders' and stones' push-back that reaches the machine.
