@@ -6,6 +6,7 @@
 // rear axle of a two-axle carrier).
 #pragma once
 
+#include "machines/ropes.hpp"
 #include "machines/wheeled_rigs.hpp"
 
 namespace machines {
@@ -113,6 +114,7 @@ struct CranePose {
 struct CraneRig {
     Rig rig;
     Rig hook;  // the hook block: not part of the model; it hangs on its ropes
+    Rig ropes = rope_rig(6, 0.016);  // world space: two falls to the hook block, four luffing ropes
     std::vector<WheelNode> wheels;
     int house = -1, boom = -1, pads = -1;
     struct Outrigger {

@@ -205,7 +205,20 @@ private:
         Mesh mesh;
         uint32_t first = 0, count = 0, pass = 0;
         bool cast = true;
+        int dyn = -1;  // a mesh whose vertices move (dyn_), else -1: its vertices are in the models' buffer
     };
+    // Meshes whose vertices move (the dozers' and the recovery crane's track belts): their vertices in an upload
+    // heap of their own, a region per frame in flight, each region rewritten when the mesh's version changes.
+    struct DynMesh {
+        const machines::Mesh* mesh = nullptr;
+        uint32_t first = 0, count = 0;
+        std::array<uint32_t, gpu::FrameRing::kFrames> written{};
+    };
+    std::vector<DynMesh> dyn_;
+    gpu::Resource dyn_vb_;
+    float* dyn_map_ = nullptr;
+    uint32_t dyn_verts_ = 0;
+    void write_dyn(uint32_t slot, DynMesh& d);
     std::unique_ptr<machines::Fleet> fleet_;
     std::vector<MachineDraw> machine_draws_;
     gpu::Resource machine_inst_;          // upload heap: a region per frame in flight, persistently mapped

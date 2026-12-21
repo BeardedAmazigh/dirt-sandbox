@@ -109,7 +109,8 @@ public:
 
     /// The Boulders constructor, with the pack's rocks.
     template <class T>
-    Boulders(dirt::Physics& phys, const T& terrain, std::vector<RockShape> shapes) : phys_(phys), shapes_(std::move(shapes)) {
+    /// browser_seat: seat the boulders as the browser does (place_boulders), for the parity tests.
+    Boulders(dirt::Physics& phys, const T& terrain, std::vector<RockShape> shapes, bool browser_seat = false) : phys_(phys), shapes_(std::move(shapes)) {
         const size_t NV = shapes_.size();
         std::vector<const std::vector<float>*> pos;
         for (const auto& s : shapes_) {
@@ -117,7 +118,7 @@ public:
             pos.push_back(s.position);
         }
         std::vector<uint32_t> per_var(NV, 0);
-        for (const auto& b : place_boulders(terrain, pos)) {
+        for (const auto& b : place_boulders(terrain, pos, browser_seat)) {
             Item it;
             it.variant = b.variant;
             it.size = b.size;

@@ -10,7 +10,7 @@
 // spot sideways, levelling the crane with its tyres off the ground. The same doubles in the same order as the
 // browser's JavaScript and the same f32 values into Rapier (tests/crane_tests.cpp).
 //
-// Not here yet: the rope meshes (drawing), loose things to lift (props): the hook takes hold of any dynamic body
+// Not here yet: loose things to lift (props): the hook takes hold of any dynamic body
 // it is allowed to, as in the browser.
 //
 // Machine frame: +Z forward, +X to the left, Y up; origin at axle height between the tandem axles (on the rear
@@ -197,6 +197,31 @@ public:
         for (int k = 0; k < 7; ++k) hook_pose[size_t(k)] = hp[k];
         hook_world.compose(Vec3{hp[0], hp[1], hp[2]}, Quat{hp[3], hp[4], hp[5], hp[6]}, Vec3{1, 1, 1});
         rig.hook.update_world(&hook_world);
+        // Falls: from the head sheaves (either side) down to the hook block's sheave.
+        const Vec3 tip = tip_local();
+        const Quat hqm = house_quat();
+        Vec3 across{1, 0, 0};
+        across.apply_quaternion(hqm);
+        const Vec3 hook_top = hook_point(rig.hook_top - 0.08);
+        const Quat hq{hp[3], hp[4], hp[5], hp[6]};
+        for (int k = 0; k < 2; ++k) {
+            const double s = k ? 1 : -1;
+            Vec3 a = tip;
+            a.add_scaled(across, s * 0.27).apply_matrix4(root);
+            Vec3 b{s * 0.1, 0, 0};
+            b.apply_quaternion(hq).add(hook_top);
+            set_rope(rig.ropes, k, a, b);
+        }
+        // Luffing ropes: back of the house to the block on the boom.
+        const Vec3 lb = on_boom(rig.luff_block);
+        for (int k = 0; k < 4; ++k) {
+            const double x = -0.36 + k * 0.24;
+            Vec3 a = rig.house_sheave;
+            a.add(Vec3{x * 0.8 + 0.1, 0, 0}).apply_quaternion(hqm).add(rig.slew_axis).apply_matrix4(root);
+            Vec3 b = lb;
+            b.add_scaled(across, x).apply_matrix4(root);
+            set_rope(rig.ropes, 2 + k, a, b);
+        }
     }
 
     /// resetContacts: the tyres and pads forget their contacts, the load is let go, the hook comes back under the head.

@@ -237,6 +237,20 @@ void write_machine_instances(const std::vector<machines::FleetDraw>& draws, floa
 }
 }  // namespace
 
+void Renderer::write_dyn(uint32_t slot, DynMesh& dm) {
+    const auto& g = dm.mesh->geo;
+    const bool has_c = dm.mesh->material.vertex_colours && g.colour.size() == g.position.size();
+    const bool has_n = g.normal.size() == g.position.size();
+    float* o = dyn_map_ + (size_t(slot) * dyn_verts_ + dm.first) * 9;
+    const uint32_t n = std::min<uint32_t>(dm.count, uint32_t(g.position.size() / 3));
+    for (uint32_t k = 0; k < n; ++k, o += 9) {
+        for (int c = 0; c < 3; ++c) o[c] = g.position[k * 3 + size_t(c)];
+        for (int c = 0; c < 3; ++c) o[3 + c] = has_c ? g.colour[k * 3 + size_t(c)] : 1.f;
+        for (int c = 0; c < 3; ++c) o[6 + c] = has_n ? g.normal[k * 3 + size_t(c)] : 0.f;
+    }
+    dm.written[slot] = dm.mesh->version;
+}
+
 gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
                                                         sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h,
                                                         const std::string& models) {
@@ -442,6 +456,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
                 const bool has_c = mm.material.vertex_colours && g.colour.size() == g.position.size();
                 const bool has_n = g.normal.size() == g.position.size();
                 auto it = ranges.find(&mm);
+                if (it == ranges.end() && mm.dynamic) it = ranges.emplace(&mm, Mesh{0, 0}).first;
                 if (it == ranges.end()) {
                     const Mesh range{uint32_t(verts.size() / 9), g.vertices()};
                     for (uint32_t k = 0; k < g.vertices(); ++k) {
@@ -452,8 +467,20 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
                     it = ranges.emplace(&mm, range).first;
                 }
                 const auto& mat = mm.material;
-                r->machine_draws_.push_back({it->second, uint32_t(i), uint32_t(j - i), (mat.transparent ? 2u : 0u) + (mat.double_sided ? 1u : 0u),
-                                             mm.cast_shadow});
+                int dyn = -1;
+                if (mm.dynamic) {
+                    // Its vertices go in the moving meshes' buffer, not the models'.
+                    auto f = std::find_if(r->dyn_.begin(), r->dyn_.end(), [&](const DynMesh& d) { return d.mesh == &mm; });
+                    if (f == r->dyn_.end()) {
+                        r->dyn_.push_back({&mm, r->dyn_verts_, g.vertices(), {}});
+                        r->dyn_verts_ += g.vertices();
+                        f = r->dyn_.end() - 1;
+                    }
+                    dyn = int(f - r->dyn_.begin());
+                }
+                const Mesh range = dyn >= 0 ? Mesh{r->dyn_[size_t(dyn)].first, r->dyn_[size_t(dyn)].count} : it->second;
+                r->machine_draws_.push_back({range, uint32_t(i), uint32_t(j - i), (mat.transparent ? 2u : 0u) + (mat.double_sided ? 1u : 0u),
+                                             mm.cast_shadow, dyn});
                 i = j;
             }
             r->stats_.machine_meshes = uint32_t(ranges.size());
@@ -470,6 +497,20 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
                 if (auto c = gpu::check(r->machine_inst_.res->Map(0, &none, &p), "Map machine instances"); !c) return std::unexpected(c.error());
                 r->machine_map_ = static_cast<float*>(p);
                 for (uint32_t k = 0; k < gpu::FrameRing::kFrames; ++k) write_machine_instances(draws, r->machine_map_ + size_t(k) * draws.size() * kMachineFloats);
+            }
+            if (r->dyn_verts_) {
+                const uint64_t region = uint64_t(r->dyn_verts_) * 9 * 4;
+                auto db = d.buffer(region * gpu::FrameRing::kFrames, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                   D3D12_RESOURCE_FLAG_NONE, L"moving machine vertices");
+                if (!db) return std::unexpected(db.error());
+                r->dyn_vb_ = std::move(*db);
+                void* p = nullptr;
+                D3D12_RANGE none{0, 0};
+                if (auto c = gpu::check(r->dyn_vb_.res->Map(0, &none, &p), "Map moving machine vertices"); !c) return std::unexpected(c.error());
+                r->dyn_map_ = static_cast<float*>(p);
+                for (auto& dm : r->dyn_) {
+                    for (uint32_t k = 0; k < gpu::FrameRing::kFrames; ++k) r->write_dyn(k, dm);
+                }
             }
         }
         if (!verts.empty()) {
@@ -890,6 +931,10 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     }
 
     // ---- The machines where they are now, into this frame's region (its previous frame is done).
+    // The moving meshes (track belts) whose vertices changed since this frame's region was written.
+    if (dyn_map_)
+        for (auto& dm : dyn_)
+            if (dm.written[slot] != dm.mesh->version) write_dyn(slot, dm);
     if (machines_moved_ > 0 && machine_map_) {
         ZoneScopedN("Machine instances");
         const auto draws = fleet_->draws();
@@ -1141,7 +1186,9 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             if (p != set) cl->SetPipelineState((set = p)->pso.Get());
             const DrawConstants dc{md.first, md.mesh.first, 1, 0};
             cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
+            if (md.dyn >= 0) cl->SetGraphicsRootShaderResourceView(kModel, dyn_vb_.res->GetGPUVirtualAddress() + uint64_t(slot) * dyn_verts_ * 9 * 4);
             cl->DrawInstanced(md.mesh.count, md.count, 0, 0);
+            if (md.dyn >= 0) cl->SetGraphicsRootShaderResourceView(kModel, model_vb_.res ? model_vb_.res->GetGPUVirtualAddress() : dyn_vb_.res->GetGPUVirtualAddress());
             ++(shadow ? stats_.machine_shadow_draws : stats_.machine_draws);
         }
     };

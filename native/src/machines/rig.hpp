@@ -43,6 +43,8 @@ struct Mesh {
     bool cast_shadow = true, receive_shadow = true;
     std::vector<std::array<float, 16>> instances;  // an InstancedMesh's matrices (empty: a plain mesh)
     int node = -1;
+    bool dynamic = false;   // its vertices move (a track belt): the renderer re-uploads them when `version` changes
+    uint32_t version = 0;
 };
 
 struct Rig {

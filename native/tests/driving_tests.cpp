@@ -98,10 +98,17 @@ int app_fleet(core::Jobs& jobs, const std::string& models) {
         if (&e == &driven->active()) expect(d > (e.excavator ? 3 : 5), e.name + " drove off");  // tracks: 1.5 m/s at most
         else expect(d < 1, e.name + " stayed put");
         expect(root[12] == t[0] && root[14] == t[2], e.name + "'s placement follows its body");
-        const size_t want_parts = e.crane ? 1 : e.recovery ? 2 : e.transporter ? 1 : 0;
+        const size_t want_parts = e.crane ? 2 : e.recovery ? 3 : e.transporter ? 1 : 0;  // the cranes' ropes too
         expect(e.parts.size() == want_parts, e.name + "'s hook blocks or trailer are placed");
         for (const auto& [k, w] : e.parts) {
             const auto& pr = fleet->placed[k].root.e;
+            if (fleet->placed[k].name.ends_with(" ropes")) {  // posed in world space: the placement stays at the origin
+                const auto& rope = fleet->placed[k].rig->nodes[1];
+                const double dx = rope.position.x - t[0], dz = rope.position.z - t[2];
+                expect(pr[12] == 0 && pr[13] == 0 && pr[14] == 0 && std::hypot(dx, dz) < 40 && rope.scale.y > 0.1,
+                       fleet->placed[k].name + " hang from their machine");
+                continue;
+            }
             expect(pr[12] == w->e[12] && pr[13] == w->e[13] && pr[14] == w->e[14] && pr[13] != 0, fleet->placed[k].name + " follows its body");
         }
     }

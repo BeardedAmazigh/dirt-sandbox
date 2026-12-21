@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
     try {
         // As main.ts: the forest, then the boulders, the stones that come up as boulders, the bedded rocks, the machines.
         forest = std::make_unique<scenery::Forest>(W.physics(), W.terrain(), scenery::place_trees(W.terrain()), *veg, random);
-        boulders = std::make_unique<scenery::Boulders>(W.physics(), W.terrain(), shapes);
+        boulders = std::make_unique<scenery::Boulders>(W.physics(), W.terrain(), shapes, true);
         stones.spawn_boulder = [&](double x, double y, double z, double s, double vx, double vy, double vz) {
             return boulders->spawn(x, y, z, s, vx, vy, vz) != nullptr;
         };

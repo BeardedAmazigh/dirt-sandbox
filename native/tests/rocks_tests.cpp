@@ -7,6 +7,7 @@
 #include "terrain/mapgen.hpp"
 #include "terrain/terrain.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -70,7 +71,26 @@ int main(int argc, char** argv) {
     const terrain::CompactTerrain t{terrain::CompactStore(mapgen::build_map(&jobs))};
 
     // ---- Boulders.
-    const auto boulders = scenery::place_boulders(t, shapes);
+    const auto boulders = scenery::place_boulders(t, shapes, true);
+    {
+        // The game's seat (not the browser's): every boulder rests on the ground, its lowest point just under it,
+        // also where the ground is below 0 (the browser hangs those at about 0).
+        int floating = 0, low = 0;
+        double worst = 0;
+        for (const auto& b : scenery::place_boulders(t, shapes)) {
+            const auto& P = *shapes[b.variant];
+            double gap = 1e9;
+            for (size_t k = 0; k + 3 <= P.size(); k += 3) {
+                double vx = P[k] * b.size, vy = P[k + 1] * b.size, vz = P[k + 2] * b.size;
+                scenery::apply_quat(b.q, vx, vy, vz);
+                gap = std::min(gap, b.y + vy - t.height_at(b.x + vx, b.z + vz));
+            }
+            if (t.height_at(b.x, b.z) < 0) ++low;
+            if (gap > 1e-9) { ++floating; worst = std::max(worst, gap); }
+        }
+        std::printf("boulders (game seat): %d on ground below 0, %d floating (worst %.3f m)\n", low, floating, worst);
+        if (floating) ++fails;
+    }
     const uint32_t nb = r.get<uint32_t>();
     int bad = 0, rot_bad = 0;
     if (boulders.size() != nb) {

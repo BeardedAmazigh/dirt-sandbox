@@ -6,6 +6,7 @@
 #pragma once
 
 #include "machines/dozer_rig.hpp"
+#include "machines/ropes.hpp"
 
 namespace machines {
 
@@ -39,6 +40,7 @@ struct RecoveryRig {
     static constexpr double RIDE = 0.6;
     Rig rig;
     std::vector<Rig> hooks;
+    Rig ropes = rope_rig(4, 0.018);  // world space: two falls to each hook block
     int house = -1, boom = -1;
     std::vector<Belt> belts;
     std::vector<int> belt_meshes;
@@ -53,7 +55,11 @@ struct RecoveryRig {
     }
     void tracks(const double* travel) {
         for (size_t i = 0; i < belts.size(); ++i)
-            if (belts[i].set(travel[i])) belts[i].expand(rig.meshes[size_t(rig.at(belt_meshes[i]).mesh)].geo.position);
+            if (belts[i].set(travel[i])) {
+                auto& m = rig.meshes[size_t(rig.at(belt_meshes[i]).mesh)];
+                belts[i].expand(m.geo.position);
+                ++m.version;
+            }
     }
 };
 
@@ -159,6 +165,7 @@ inline std::optional<RecoveryRig> load_recovery_rig(const std::string& path, std
                     for (int k = 0; k < 3; ++k) drawn.colour.push_back(g.colour[size_t(i) * 3 + size_t(k)]);
                 belt.expand(drawn.position);
                 rc.belt_meshes.push_back(r.mesh(0, std::move(drawn), paint, true, true));
+                r.meshes.back().dynamic = true;
                 rc.belts.push_back(std::move(belt));
             }
         }

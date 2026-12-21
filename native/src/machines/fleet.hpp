@@ -57,7 +57,7 @@ struct Fleet {
 
     std::vector<Placed> placed;
     std::vector<std::string> errors;  // the machines whose models did not load, and why
-    uint32_t machines = 0;            // machines on the site (hooks and the trailer not counted)
+    uint32_t machines = 0;            // machines on the site (hooks, ropes and the trailer not counted)
 
     /// Every shown mesh of every placed rig, in traversal order; world matrices updated.
     std::vector<FleetDraw> draws() {
@@ -152,6 +152,7 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models) 
         Vec3 w = to_world(tip, x, y, z, yaw);
         w.y = w.y - (1.3 + 0.6) - c->hook_top;
         place(std::string(name) + " hook", c->hook, at(w));
+        place(std::string(name) + " ropes", c->ropes, Mat4{});
     };
     crane("crane TC-16", f.crane, "/crane.glb", crane_tc16(), 24, 8, PI * 0.5);
     crane("crane MC-60", f.crane2, "/crane2.glb", crane_mc25(), -8, 24, PI * 0.5);
@@ -180,6 +181,7 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models) 
             w.y = w.y - 1.2;
             place(i == 0 ? "recovery hook L" : "recovery hook R", f.recovery->hooks[i], at(w));
         }
+        place("recovery ropes", f.recovery->ropes, Mat4{});
     } else failed("recovery", err);
 
     // Transporter: on the highest ground along its length, the trailer (a body of its own) where the tractor is.
@@ -199,7 +201,9 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models) 
     } else failed("walker", err);
 
     for (const auto& p : f.placed)
-        if (p.name.find("hook") == std::string::npos && p.name.find("trailer") == std::string::npos) ++f.machines;
+        if (p.name.find("hook") == std::string::npos && p.name.find("trailer") == std::string::npos &&
+            p.name.find("ropes") == std::string::npos)
+            ++f.machines;
     return owned;
 }
 

@@ -80,6 +80,8 @@ public:
             if (e.recovery)
                 for (size_t h = 0; h < e.recovery->hooks.size() && h < 2; ++h) part(h == 0 ? "recovery hook L" : "recovery hook R", &e.recovery->hooks[h].world);
             if (e.transporter) part("transporter trailer", &e.transporter->trailer_world);
+            static const Mat4 world_origin{};  // the ropes are posed in world space
+            if (e.crane || e.recovery) part(name + " ropes", &world_origin);
             if (e.chassis) e.chassis->water_at = [&world](double x, double z) { return double(world.depth_at(x, z)); };
             e.machine->pushed = &pushed_;
             const auto t = e.machine->translation();

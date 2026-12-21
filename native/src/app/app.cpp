@@ -305,7 +305,8 @@ std::expected<void, std::string> App::init_world() {
     }
     if (forest_) sim_->before_physics = [this](sim::World&) { forest_->before_step(tree_hitters_); };
     sim_->before_step = [this](sim::World& world) {
-        demo_(world, world.stats().steps);
+        // The scripted trench (a test scene, not gameplay) runs only in the smoke runs, which check it.
+        if (opt_.smoke_frames) demo_(world, world.stats().steps);
         if (driven_) driven_->step(sim::World::STEP, controls_);
     };
     follow_ = opt_.drive && driven_;

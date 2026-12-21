@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace scenery {
@@ -63,7 +64,7 @@ struct PlacedRock {
 /// The Boulders constructor's boulders. `shapes[v]` holds rock v's vertex positions (3 floats each), as the
 /// pack gives them.
 template <class T>
-std::vector<PlacedRock> place_boulders(const T& t, const std::vector<const std::vector<float>*>& shapes) {
+std::vector<PlacedRock> place_boulders(const T& t, const std::vector<const std::vector<float>*>& shapes, bool browser_seat = false) {
     using namespace mapgen;
     Rng r(5);
     const int NV = int(shapes.size());
@@ -106,7 +107,10 @@ std::vector<PlacedRock> place_boulders(const T& t, const std::vector<const std::
         const double ex = r() * 3, ey = r() * 3, ez = r() * 3;
         const Quat q = quat_from_euler(ex, ey, ez);
         const auto& pos = *shapes[size_t(sp.v)];
-        double rise = 0;
+        // The browser starts the seat at 0 (scenery.ts: `let rise = 0`), so a boulder on ground below 0 (the river's
+        // banks and bed, the low meadows) hangs in the air at about 0 until something wakes it. The game seats it on
+        // the ground; the parity tests ask for the browser's seat (browser_seat) to compare bit for bit.
+        double rise = browser_seat ? 0.0 : -std::numeric_limits<double>::infinity();
         for (size_t i = 0; i + 3 <= pos.size(); i += 3) {
             double px = double(pos[i]) * sp.size, py = double(pos[i + 1]) * sp.size, pz = double(pos[i + 2]) * sp.size;
             apply_quat(q, px, py, pz);

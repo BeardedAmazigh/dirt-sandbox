@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<machines::Excavator> exc;
     try {
         // As main.ts: the boulders, the stones that come up as boulders, the bedded rocks, then the machines.
-        boulders = std::make_unique<scenery::Boulders>(W.physics(), W.terrain(), shapes);
+        boulders = std::make_unique<scenery::Boulders>(W.physics(), W.terrain(), shapes, true);
         stones.spawn_boulder = [&](double x, double y, double z, double s, double vx, double vy, double vz) {
             return boulders->spawn(x, y, z, s, vx, vy, vz) != nullptr;
         };

@@ -7,7 +7,7 @@
 // over the edge of its tracks) stopping the motions that would overload it. The same doubles in the same order as
 // the browser's JavaScript and the same f32 values into Rapier (tests/recovery_tests.cpp).
 //
-// Not here yet: the rope falls (drawing); loose things to lift (props): the hooks take hold of any dynamic body
+// Not here yet: loose things to lift (props): the hooks take hold of any dynamic body
 // they are allowed to, as in the browser.
 //
 // Machine frame: +Z forward, +X to the left, Y up; origin `ride` above the tracks' bottom.
@@ -209,6 +209,20 @@ public:
             must(phys_.read_poses(std::span(&hooks[i].body, 1), p));
             hooks[i].world.compose(Vec3{p[0], p[1], p[2]}, Quat{p[3], p[4], p[5], p[6]}, Vec3{1, 1, 1});
             if (i < rig.hooks.size()) rig.hooks[i].update_world(&hooks[i].world);
+            // Two falls: from the sheaves' front and back down to the block.
+            if (i >= rig.sheaves.size() || 2 * i + 2 > rig.ropes.meshes.size()) continue;
+            Vec3 along{0, 0, 1};
+            along.apply_quaternion(house_quat());
+            const Vec3 s = on_boom(rig.sheaves[i]);
+            const Quat hq{p[3], p[4], p[5], p[6]};
+            for (int k = 0; k < 2; ++k) {
+                const double o = k ? 0.08 : -0.08;
+                Vec3 a = s;
+                a.add_scaled(along, o).apply_matrix4(root);
+                Vec3 b{0, -0.02, o};
+                b.apply_quaternion(hq).add(Vec3{p[0], p[1], p[2]});
+                set_rope(rig.ropes, int(2 * i) + k, a, b);
+            }
         }
     }
 
