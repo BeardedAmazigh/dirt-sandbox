@@ -32,10 +32,14 @@ public:
     /// Gives grains their ranks in a hash cell in reverse list order (for measuring how much that order
     /// alone changes the result).
     bool reverse_ranks = false;
+    /// Non-zero: ranks in a cell given in a shuffled order, new each substep, from this seed. The GPU's atomic
+    /// counters hand out ranks in whatever order threads arrive; this samples that spread on the CPU.
+    uint64_t rank_seed = 0;
 
     struct F4 { float x, y, z, w; };
 
 private:
+    uint64_t rank_state_ = 0;  // the shuffle's generator (seeded from rank_seed on first use)
     struct P;  // this step's parameters (the shader's constants)
     void edits(const P& c);
     void predict(const P& c, uint32_t i);

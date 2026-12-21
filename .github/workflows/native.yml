@@ -34,6 +34,12 @@ jobs:
         run: cmake --build native/build --config Release --parallel
       - name: Tests (boundary, browser parity, diagnostic world, Direct3D 12 on WARP, app smoke run)
         run: ctest --test-dir native/build -C Release --output-on-failure --verbose
+      - name: GPU grain solver spread (diagnostic, docs/NATIVE_PHASE7.md)
+        # The GPU run 20 times in one process: how often its lowest grain ends far from the browser's, and where.
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: native/build/Release/dirt_gpu_grains_tests.exe --warp native/tests/data --gpu-repeat 20
       - name: Smoke report
         if: always()
         shell: bash

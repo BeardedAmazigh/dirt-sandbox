@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace sim {
 namespace {
@@ -391,7 +392,20 @@ int64_t MirrorGrains::step(const StepInput& in) {
         for (uint32_t s = 0; s < subs; ++s) {
             c.sub = s;
             std::fill(c_.begin(), c_.end(), 0u);
-            if (reverse_ranks)
+            if (rank_seed) {
+                // A shuffled arrival order (Fisher-Yates, splitmix64), as GPU threads might reach the counters.
+                if (rank_state_ == 0) rank_state_ = rank_seed * 0xD1B54A32D192ED03ull;
+                std::vector<uint32_t> order(in.n);
+                for (uint32_t i = 0; i < in.n; ++i) order[i] = i;
+                for (uint32_t i = in.n; i > 1; --i) {
+                    uint64_t z = (rank_state_ += 0x9E3779B97F4A7C15ull);
+                    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+                    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+                    z ^= z >> 31;
+                    std::swap(order[i - 1], order[size_t(z % i)]);
+                }
+                for (uint32_t i : order) predict(c, i);
+            } else if (reverse_ranks)
                 for (uint32_t i = in.n; i-- > 0;) predict(c, i);
             else
                 for (uint32_t i = 0; i < in.n; ++i) predict(c, i);

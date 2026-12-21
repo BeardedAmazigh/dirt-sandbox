@@ -131,6 +131,9 @@ struct Result {
     double m[M] = {};         // mean |native - browser A| per measure, over the run
     double bias[M] = {};      // mean (native - browser A)
     std::vector<float> last_x;     // positions at the last step (for repeatability)
+    // Each step's lowest grain: step, its y, the browser's lowest y (runs A and B), its x and z, the ground
+    // under it, its index, grains in play. For explaining a "lowest y" difference (--gpu-repeat).
+    std::vector<std::array<double, 9>> low;
 };
 
 /// One step of the stream: new shapes, ground edits, the step itself.
@@ -229,6 +232,17 @@ Result run(const std::vector<StepRec>& recs, const Ref& ref, const std::vector<f
         }
         double m[M];
         measures(*snap, g, prm.r, m);
+        {
+            uint32_t lo = 0;
+            for (uint32_t i = 1; i < snap->n; ++i)
+                if (snap->x[i * 4 + 1] < snap->x[lo * 4 + 1]) lo = i;
+            if (snap->n) {
+                const double lx = snap->x[lo * 4], lz = snap->x[lo * 4 + 2];
+                const double gx = std::clamp((lx + T::HALF) / T::CELL, 0.0, T::N - 1e-3), gz = std::clamp((lz + T::HALF) / T::CELL, 0.0, T::N - 1e-3);
+                const size_t gi = size_t(std::floor(gz)) * T::V + size_t(std::floor(gx));
+                out.low.push_back({double(s), m[6], r.a[6], r.b[6], lx, lz, double(g.h[gi]), double(lo), double(snap->n)});
+            }
+        }
         for (int k = 0; k < M; ++k) { out.m[k] += std::fabs(m[k] - r.a[k]) / ref.steps; out.bias[k] += (m[k] - r.a[k]) / ref.steps; }
         if (!r.x.empty() && s <= 4) out.early.push_back(largest_diff(*snap, r.x, r.n));
         if (s == ref.steps - 1) out.last_x = snap->x;
@@ -275,6 +289,26 @@ Result run(const std::vector<StepRec>& recs, const Ref& ref, const std::vector<f
 /// One step's largest allowed position difference from the browser.
 constexpr double kOneStep = 1e-5;
 
+/// The allowance for measure k (as judge() sets it).
+double tol_of(const Ref& ref, int k) {
+    double ab = 0;
+    for (const auto& st : ref.s) ab += std::fabs(st.b[k] - st.a[k]) / ref.steps;
+    const double floor_ = k == 9 || k == 11 ? 1.0 : k == 4 || k == 6 || k == 7 ? 1e-2 : 1e-4;
+    return 3 * ab + floor_;
+}
+/// Where a run's lowest grain parted from the browser's: every 50th step, then the 8 steps furthest apart.
+void print_low(const Result& r) {
+    std::printf("      step  lowest_y   browser_A  browser_B   at_x      at_z     ground   grain   n\n");
+    auto row = [](const std::array<double, 9>& l) {
+        std::printf("      %4.0f  %+.4f   %+.4f    %+.4f    %+8.3f  %+8.3f  %+.4f  %5.0f  %4.0f\n", l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7], l[8]);
+    };
+    for (size_t i = 0; i < r.low.size(); i += 50) row(r.low[i]);
+    std::vector<size_t> idx(r.low.size());
+    for (size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(), [&](size_t a, size_t b) { return std::fabs(r.low[a][1] - r.low[a][2]) > std::fabs(r.low[b][1] - r.low[b][2]); });
+    std::printf("      furthest from the browser:\n");
+    for (size_t i = 0; i < std::min<size_t>(8, idx.size()); ++i) row(r.low[idx[i]]);
+}
 /// Prints and checks one solver's result against the browser.
 void judge(const char* who, const Result& r, const Ref& ref) {
     std::printf("[%s] %d steps in %.1f s\n", who, ref.steps, r.seconds);
@@ -305,6 +339,7 @@ void judge(const char* who, const Result& r, const Ref& ref) {
         for (const auto& s : ref.s) bab += (s.b[k] - s.a[k]) / ref.steps;
         std::printf("    %-26s %.3e vs %.3e (allowed %.2e); mean signed difference %+.2e vs %+.2e\n", kNames[k], r.m[k], ab, tol, r.bias[k], bab);
         CHECK(r.m[k] <= tol, "{}: {} > {}", kNames[k], r.m[k], tol);
+        if (k == 6 && r.m[k] > tol) print_low(r);
     }
 }
 /// Watches a backend for the closed-loop test: how late read-backs arrive, how many steps were refused.
@@ -412,9 +447,13 @@ void judge_loop(const char* who, const Loop& l) {
 int main(int argc, char** argv) {
     std::string data = "tests/data";
     [[maybe_unused]] bool warp = true, debug = false;
+    [[maybe_unused]] int gpu_repeat = 0;  // --gpu-repeat N: the GPU run N more times, each run's lowest-y measure (an experiment)
+    int sweep = 0;  // --rank-sweep N: the mirror with N shuffled rank orders, each run's measures (an experiment)
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
-        if (a == "--hardware") warp = false;
+        if (a == "--rank-sweep" && i + 1 < argc) sweep = std::atoi(argv[++i]);
+        else if (a == "--gpu-repeat" && i + 1 < argc) gpu_repeat = std::atoi(argv[++i]);
+        else if (a == "--hardware") warp = false;
         else if (a == "--warp") warp = true;
         else if (a == "--debug") debug = true;
         else data = argv[i];
@@ -481,6 +520,30 @@ int main(int argc, char** argv) {
         },
         [](sim::GrainBackend&) {},
         [](sim::GrainBackend& b, std::span<const float> x, std::span<const float> v) { static_cast<sim::MirrorGrains&>(b).load_state(x, v); }};
+    if (sweep > 0) {
+        // The spread of outcomes the rank order alone produces, against the test's allowances.
+        uint64_t seed = 0;
+        auto shuffled = mirror;
+        shuffled.make = [&](sim::GrainGround g) -> std::unique_ptr<sim::GrainBackend> {
+            auto m = std::make_unique<sim::MirrorGrains>(prm, std::move(g));
+            m->rank_seed = seed;
+            return m;
+        };
+        double tol[M];
+        for (int k = 0; k < M; ++k) tol[k] = tol_of(ref, k);
+        std::printf("seed  over  lowest_y(bias)  mean_y  height  in_ground  top_speed  first_bad\n");
+        for (int k = 1; k <= sweep; ++k) {
+            seed = uint64_t(k);
+            const Result r = run(recs, ref, h0, prm, shuffled);
+            std::string over;
+            for (int j = 0; j < M; ++j)
+                if (r.m[j] > tol[j]) over += std::string(over.empty() ? "" : ",") + kNames[j];
+            std::printf("%4d  %-12s %.3e(%+.2e)  %.2e  %.2e  %.2e  %.2e  %s\n", k, over.empty() ? "-" : over.c_str(), r.m[6], r.bias[6], r.m[1],
+                        r.m[8], r.m[9], r.m[4], r.first_bad.c_str());
+            std::fflush(stdout);
+        }
+        return 0;
+    }
     const Result a = run(recs, ref, h0, prm, mirror);
     judge("C++ mirror of the shader", a, ref);
     const Result b = run(recs, ref, h0, prm, mirror);
@@ -514,6 +577,21 @@ int main(int argc, char** argv) {
             if (auto w = static_cast<gpu::GpuGrains&>(be).idle(); !w && err.empty()) err = gpu::describe(w.error());
         },
         [](sim::GrainBackend& be, std::span<const float> x, std::span<const float> v) { static_cast<gpu::GpuGrains&>(be).load_state(x, v); }};
+    if (gpu_repeat > 0) {
+        // The spread of the GPU's own outcomes, and for any run over the allowance, where its lowest grain was.
+        const double t6 = tol_of(ref, 6);
+        int over = 0;
+        std::printf("GPU repeat: %d runs; lowest-y allowance %.3e\n", gpu_repeat, t6);
+        for (int k = 1; k <= gpu_repeat; ++k) {
+            const Result r = run(recs, ref, h0, prm, gpu_ops);
+            std::printf("  run %2d: lowest y %.3e (bias %+.2e), mean y %.2e, height %.2e, in ground %.2e%s\n", k, r.m[6], r.bias[6], r.m[1], r.m[8],
+                        r.m[9], r.m[6] > t6 ? "  OVER" : "");
+            if (r.m[6] > t6 && over++ < 3) print_low(r);
+            std::fflush(stdout);
+        }
+        std::printf("GPU repeat: %d of %d runs over the lowest-y allowance\n", over, gpu_repeat);
+        return 0;
+    }
     const Result g = run(recs, ref, h0, prm, gpu_ops);
     CHECK(err.empty(), "{}", err);
     judge("Direct3D 12 (shaders/grains.hlsl)", g, ref);
