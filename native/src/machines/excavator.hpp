@@ -639,6 +639,7 @@ inline void Excavator::tracks(double dt, const Input& in) {
 
     // 3. Push the machine, and let the tracks work the ground.
     std::array<double, 2> slip_sum{0, 0}, slip_n{0, 0};
+    std::array<double, 2> px{0, 0}, pz{0, 0}, pn{0, 0};  // where each track bears, for its print
     std::vector<DirtBody> ib;
     std::vector<float> imp;
     for (auto& c : st) {
@@ -656,12 +657,17 @@ inline void Excavator::tracks(double dt, const Input& in) {
         if (!c.ct->bottom || on_deck(phys_, c.prop)) continue;
         if (std::fabs(c.vf) > 0.05 || std::fabs(vb) > 0.05) {
             terrain_.trample(c.point.x, c.point.z);
+            px[si] += c.point.x;
+            pz[si] += c.point.z;
+            pn[si]++;
             if (c.soil.loose <= 0.06) rut_ground(terrain_, c.point, c.tan, shoe_width_, seg_len_, c.normal, dt);
         }
         work_ground(c.point, c.soil, slip_speed, vb - c.vf, fwd, right, c.normal, area, dt);
     }
     if (!ib.empty()) must(phys_.apply_impulses(ib, imp, true));
     for (int si = 0; si < 2; ++si) slip[si] = slip_n[si] != 0 ? three::jmin(1, slip_sum[si] / slip_n[si]) : 0;
+    for (int si = 0; si < 2; ++si)
+        if (pn[si] != 0) track_print(terrain_, traces, track_key(body, si), px[si] / pn[si], pz[si] / pn[si], shoe_width_);
     belly(pos, rot, fwd, right, up);
 }
 

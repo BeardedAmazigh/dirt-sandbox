@@ -13,6 +13,7 @@
 // Writes data/grader_ref.f64 (f64 values): magic 'GRD1'; the rig as the machine reads it (see `rig`); steps;
 // per step: the inputs (8), the grader's state (see `state`), the truck's state, grains count and hash. At the
 // end: total material, hash of soil, loose and pressed.
+// The tyre and track prints (traces_ref.ts) follow each step's terrain update every 60 steps, and come last of all.
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -30,6 +31,7 @@ import { loadTruckRig } from '../../../src/truckModel';
 import { loadGraderRig } from '../../../src/graderModel';
 import type { GpuParams } from '../../../src/sim/grainLayout';
 import { SyncGrains, hashF32 } from './sync_grains';
+import { startTraces, stepTraces, putTraces } from './traces_ref';
 
 const root = process.cwd();
 GLTFLoader.prototype.loadAsync = function (url: string) {
@@ -45,6 +47,7 @@ const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
 world.timestep = PHYSICS_DT;
 const t0 = Date.now();
 const T = new Terrain(world);
+startTraces(T);
 const water = new WaterSim(T);
 T.submerged = (ix, iz) => water.depthAt(ix * T.cellSize - T.half, iz * T.cellSize - T.half) > 0.08;
 TruckChassis.waterAt = (x, z) => water.depthAt(x, z);
@@ -167,6 +170,8 @@ for (let s = 0; s < STEPS; s++) {
   truckState();
   put(grains.count, hashF32(grains.positions as Float32Array, grains.count * 3));
   T.update(PHYSICS_DT);
+  stepTraces(PHYSICS_DT);
+  if (s % 60 === 0) putTraces(put);
   grader.updateVisual();
   if (s % 60 === 0) {
     const p = grader.body.translation(), tp = truck.body.translation();
@@ -174,5 +179,6 @@ for (let s = 0; s < STEPS; s++) {
   }
 }
 put(T.totalMaterial(), hashF32(T.soil, T.soil.length), hashF32(T.loose, T.loose.length), hashF32(T.pressed as unknown as Uint8Array, T.pressed.length));
+putTraces(put);
 writeFileSync(`${process.argv[2]}/grader_ref.f64`, new Float64Array(out));
 console.log(`${STEPS} steps in ${((Date.now() - t1) / 1000).toFixed(1)} s; dug ${grader.moved.toFixed(3)} m3, ripped ${grader.ripped.toFixed(3)} m3; push ${pushSteps()} steps; ${out.length} values`);

@@ -595,7 +595,7 @@ inline void MotorGrader::tyres(double dt, const Input& in) {
         for (double v : {f.x, f.y, f.z, s.point.x, s.point.y, s.point.z}) imp.push_back(float(v));
         if ((std::fabs(s.vf) > 0.05 || std::fabs(w.w) > 0.05) && !on_deck(phys_, s.prop)) {
             terrain_.trample(s.point.x, s.point.z);
-            tyre_ground(terrain_, s.point, s.fwd, w.width, w.r, s.normal, dt);
+            tyre_ground(terrain_, traces, tyre_key(body, s.i), s.point, s.fwd, w.width, w.r, s.normal, dt);
         }
     }
     if (!ib.empty()) must(phys_.apply_impulses(ib, imp, true));

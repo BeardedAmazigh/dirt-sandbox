@@ -13,6 +13,7 @@
 // Writes data/backhoe_ref.f64 (f64 values): magic 'BHL1'; the rig as the machine reads it (see `rig`); steps;
 // per step: the inputs (8: throttle, steer, swing, boom, stick, bucket, aux1, seat toggle), the machine's state
 // (see `state`), grains count and hash. At the end: total material, hash of soil, loose and pressed.
+// The tyre and track prints (traces_ref.ts) follow each step's terrain update every 60 steps, and come last of all.
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -28,6 +29,7 @@ import type { ExcavatorInput } from '../../../src/excavator';
 import { loadBackhoeRig } from '../../../src/backhoeModel';
 import type { GpuParams } from '../../../src/sim/grainLayout';
 import { SyncGrains, hashF32 } from './sync_grains';
+import { startTraces, stepTraces, putTraces } from './traces_ref';
 
 const root = process.cwd();
 GLTFLoader.prototype.loadAsync = function (url: string) {
@@ -43,6 +45,7 @@ const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
 world.timestep = PHYSICS_DT;
 const t0 = Date.now();
 const T = new Terrain(world);
+startTraces(T);
 const water = new WaterSim(T);
 T.submerged = (ix, iz) => water.depthAt(ix * T.cellSize - T.half, iz * T.cellSize - T.half) > 0.08;
 TruckChassis.waterAt = (x, z) => water.depthAt(x, z);
@@ -153,6 +156,8 @@ for (let s = 0; s < STEPS; s++) {
   state();
   put(grains.count, hashF32(grains.positions as Float32Array, grains.count * 3));
   T.update(PHYSICS_DT);
+  stepTraces(PHYSICS_DT);
+  if (s % 60 === 0) putTraces(put);
   bh.updateVisual();
   if (s % 60 === 0) {
     const p = bh.body.translation();
@@ -160,5 +165,6 @@ for (let s = 0; s < STEPS; s++) {
   }
 }
 put(T.totalMaterial(), hashF32(T.soil, T.soil.length), hashF32(T.loose, T.loose.length), hashF32(T.pressed as unknown as Uint8Array, T.pressed.length));
+putTraces(put);
 writeFileSync(`${process.argv[2]}/backhoe_ref.f64`, new Float64Array(out));
 console.log(`${STEPS} steps in ${((Date.now() - t1) / 1000).toFixed(1)} s; dug ${bh.moved.toFixed(3)} m3; held ${bh.hoeHeld}; ${out.length} values`);

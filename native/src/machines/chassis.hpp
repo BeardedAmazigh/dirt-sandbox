@@ -258,7 +258,7 @@ protected:
     void tyres(double dt, const Input& in);
     void plough(const Vec3& pos, const Quat& rot, const Vec3& up);
     chassis_detail::Ground ground_at(const Vec3& p) const;
-    void tyre_ground(const Vec3& p, const Vec3& fwd, double width, double radius, double normal, double dt);
+    void tyre_ground(size_t wheel, const Vec3& p, const Vec3& fwd, double width, double radius, double normal, double dt);
 
     /// Wheels spin and droop on their springs (visual).
     void wheel_visuals(Rig& rig) {
@@ -295,16 +295,17 @@ inline chassis_detail::Ground Chassis::ground_at(const Vec3& p) const {
     return COMPACT;
 }
 
-/// tracks.ts tyreGround: on native soil a shallow rut as deep as the tyre's load presses (the tread's
-/// printed trace is drawing only, not here).
+/// tracks.ts tyreGround: the tyre's tread printed along the path it takes (`key` names the tyre), and on native
+/// soil a shallow rut as deep as its load presses (none on bare rock).
 template <class Terrain>
-inline void tyre_ground(Terrain& T, const Vec3& p, const Vec3& fwd, double width, double radius, double normal, double dt) {
+inline void tyre_ground(Terrain& T, Traces* traces, uint64_t key, const Vec3& p, const Vec3& fwd, double width, double radius, double normal, double dt) {
     using namespace chassis_detail;
     const int ix = int(js::round(Terrain::to_grid(p.x))), iz = int(js::round(Terrain::to_grid(p.z)));
     if (!Terrain::in_bounds(p.x, p.z, 1)) return;
     const size_t i = T.index(ix, iz);
     const double loose = T.loose(i), soil = T.soil(i);
     if (loose + soil < 0.03) return;
+    if (traces) traces->touch(key, TraceKind::Tyre, p.x, p.z, width);
     if (loose > 0.06) return;
     // rutGround(T, p, fwd, width, radius * 0.5, normal, dt, TYRE_RUT)
     const double shoe_w = width, seg_len = radius * 0.5;
@@ -317,8 +318,8 @@ inline void tyre_ground(Terrain& T, const Vec3& p, const Vec3& fwd, double width
     T.press(p.x, p.z, fx, fz, shoe_w / 2, seg_len / 2, depth, RUT_RATE * dt);
 }
 
-inline void Chassis::tyre_ground(const Vec3& p, const Vec3& fwd, double width, double radius, double normal, double dt) {
-    machines::tyre_ground(terrain_, p, fwd, width, radius, normal, dt);
+inline void Chassis::tyre_ground(size_t wheel, const Vec3& p, const Vec3& fwd, double width, double radius, double normal, double dt) {
+    machines::tyre_ground(terrain_, traces, tyre_key(body, wheel), p, fwd, width, radius, normal, dt);
 }
 
 inline void Chassis::plough(const Vec3& pos, const Quat& rot, const Vec3& up) {
@@ -560,7 +561,7 @@ inline void Chassis::tyres(double dt, const Input& in) {
         for (double v : {f.x, f.y, f.z, s.point.x, s.point.y, s.point.z}) imp.push_back(float(v));
         if ((std::fabs(s.vf) > 0.05 || std::fabs(w.w) > 0.05) && !on_deck(phys_, s.prop)) {
             terrain_.trample(s.point.x, s.point.z);
-            tyre_ground(s.point, s.fwd, w.width, w.r, s.normal, dt);
+            tyre_ground(s.i, s.point, s.fwd, w.width, w.r, s.normal, dt);
         }
     }
     if (!ib.empty()) must(phys_.apply_impulses(ib, imp, true));

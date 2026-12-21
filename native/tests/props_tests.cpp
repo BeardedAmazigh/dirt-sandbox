@@ -8,6 +8,7 @@
 // ground must have the same bits as the browser's. Portable (Windows, Linux).
 // Usage: dirt_props_tests <data dir> <models dir>
 #include "core/jobs.hpp"
+#include "traces_check.hpp"
 #include "machines/car.hpp"
 #include "machines/dozer.hpp"
 #include "machines/excavator.hpp"
@@ -114,6 +115,10 @@ int main(int argc, char** argv) {
     exc->random = random;
     std::vector<machines::Machine*> fleet{exc.get(), dozer.get(), truck.get(), car.get()};
     for (auto* m : fleet) m->pushed = &pushed;
+    // The prints (traces.ts), attached to this terrain and stepped once a frame, as main.ts does.
+    machines::Traces traces;
+    traces.attach([&W](double x, double z) { return W.terrain().height_at(x, z); });
+    for (auto* m : fleet) m->traces = &traces;
     // As main.ts: every machine's tools, then the machines with none.
     std::vector<scenery::TreeHitter> hitters;
     for (auto* m : fleet)
@@ -254,6 +259,9 @@ int main(int argc, char** argv) {
             std::printf("FATAL step %d: %s\n", step, e.what());
             return 2;
         }
+        traces.update(sim::World::STEP);
+        if (step % 60 == 0 && !stop)
+            for (const auto& [n, v] : traces_check::values(traces)) check(v, n);
     }
     if (!stop) {
         crop_hashes();
@@ -268,6 +276,8 @@ int main(int argc, char** argv) {
         if (std::bit_cast<uint64_t>(total) != std::bit_cast<uint64_t>(rt)) { std::printf("  total material %.17g, browser %.17g\n", total, rt); ++bad; }
         for (int k = 0; k < 3; ++k)
             if (h[k] != next()) { std::printf("  the ground's %s differs from the browser's\n", hn[k]); ++bad; }
+        for (const auto& [n, v] : traces_check::values(traces)) check(v, n);
+        for (const auto& [n, v] : traces_check::treads()) check(v, n);
         if (at != ref.size()) { std::printf("  %zu values left unread\n", ref.size() - at); ++bad; }
     }
     // The meshes the renderer makes of them: every model has triangles, every point is finite.

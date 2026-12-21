@@ -19,6 +19,7 @@
 // poses (f32), the forest's knocked and pieces, the boulders' poses hash, grains count and hash; every 30 steps the
 // list: each breakable's broken flag, each mover's, loose body's and debris body's pose (7). At the end: the crops'
 // counts and hashes, total material, hash of soil, loose and pressed.
+// The tyre and track prints (traces_ref.ts) follow each step's terrain update every 60 steps, and come last of all, then the tread textures' hashes.
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -44,6 +45,7 @@ import { Car, SITE_CAR } from '../../../src/car';
 import { loadCarRig } from '../../../src/carModel';
 import type { GpuParams } from '../../../src/sim/grainLayout';
 import { SyncGrains, hashF32 } from './sync_grains';
+import { startTraces, stepTraces, putTraces, putTreads } from './traces_ref';
 
 const root = process.cwd();
 GLTFLoader.prototype.loadAsync = function (url: string) {
@@ -84,6 +86,7 @@ const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
 world.timestep = PHYSICS_DT;
 const t0 = Date.now();
 const T = new Terrain(world);
+startTraces(T);
 const water = new WaterSim(T);
 T.submerged = (ix, iz) => water.depthAt(ix * T.cellSize - T.half, iz * T.cellSize - T.half) > 0.08;
 TruckChassis.waterAt = (x, z) => water.depthAt(x, z);
@@ -276,6 +279,8 @@ for (let s = 0; s < STEPS; s++) {
   put(boulderPoses(), grains.count, hashF32(grains.positions as Float32Array, grains.count * 3));
   if (s % 30 === 29) listAll();
   T.update(PHYSICS_DT);
+  stepTraces(PHYSICS_DT);
+  if (s % 60 === 0) putTraces(put);
   for (const m of machines) m.updateVisual();
   if (s % 60 === 0) {
     const d = dozer.body.translation(), k = truck.body.translation(), c = car.body.translation(), v = truck.body.linvel(), t = tip();
@@ -284,5 +289,7 @@ for (let s = 0; s < STEPS; s++) {
 }
 cropHashes();
 put(T.totalMaterial(), hashF32(T.soil, T.soil.length), hashF32(T.loose, T.loose.length), hashF32(T.pressed as unknown as Uint8Array, T.pressed.length));
+putTraces(put);
+putTreads(put);
 writeFileSync(`${process.argv[2] ?? 'native/tests/data'}/props_ref.f64`, new Float64Array(out));
 console.log(`${STEPS} steps in ${((Date.now() - t1) / 1000).toFixed(1)} s; ${out.length} values; broken ${P.broken}, debris ${debris.length}`);

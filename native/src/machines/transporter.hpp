@@ -398,7 +398,7 @@ private:
             must(phys_.apply_impulses(std::span(&trailer, 1), imp, true));
             if (moving && !on_deck(phys_, c.prop)) {
                 terrain_.trample(c.p.x, c.p.z);
-                tyre_ground(c.p, fwd, TRAILER.width, contacts_[0].r, c.n, dt);
+                machines::tyre_ground(terrain_, traces, tyre_key(trailer, size_t(&c - pts.data())), c.p, fwd, TRAILER.width, contacts_[0].r, c.n, dt);
             }
         }
         axle_spin_ += (vf * dt) / contacts_[0].r;

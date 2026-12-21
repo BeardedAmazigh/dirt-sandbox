@@ -1,7 +1,7 @@
 // The travel controls and track-on-soil helpers the crawler machines share (src/tracks.ts), ported line
 // for line: each track's commanded belt speed from the lever and steering, the belts' ramping, the
 // grousers ploughing the soil when a shoe slides, and the rut a loaded shoe presses into native soil.
-// Track prints (trackPrint, tyre traces) are drawing only and not here.
+// trackPrint lays a track's print (traces.hpp).
 #pragma once
 
 #include "machines/chassis.hpp"
@@ -74,6 +74,15 @@ void rut_ground(Terrain& T, const Vec3& p, const Vec3& fwd, double shoe_w, doubl
     if (fl < 1e-3) return;
     const double fx = fwd.x / fl, fz = fwd.z / fl;
     T.press(p.x, p.z, fx, fz, shoe_w / 2, seg_len / 2, depth, RUT_RATE * dt);
+}
+
+/// tracks.ts trackPrint: a crawler track's print; `key` names the track, (x, z) the middle of its bearing length.
+template <class Terrain>
+inline void track_print(Terrain& T, Traces* traces, uint64_t key, double x, double z, double shoe_w) {
+    if (!traces || !Terrain::in_bounds(x, z, 1)) return;
+    const size_t i = T.index(int(js::round(Terrain::to_grid(x))), int(js::round(Terrain::to_grid(z))));
+    if (T.loose(i) + T.soil(i) < 0.03) return;
+    traces->touch(key, TraceKind::Track, x, z, shoe_w);
 }
 
 }  // namespace machines

@@ -8,6 +8,7 @@
 // the end, the ground must have the same bits as the browser's.
 // Portable (Windows, Linux). Usage: dirt_transporter_tests <data dir> <models dir>
 #include "core/jobs.hpp"
+#include "traces_check.hpp"
 #include "machines/car.hpp"
 #include "machines/transporter.hpp"
 #include "terrain/mapgen.hpp"
@@ -77,6 +78,10 @@ int main(int argc, char** argv) {
     }
     tl->water_at = water;
     machines::Transporter& M = *tl;
+    // The prints (traces.ts), attached to this terrain and stepped once a frame, as main.ts does.
+    machines::Traces traces;
+    traces.attach([&W](double x, double z) { return W.terrain().height_at(x, z); });
+    tl->traces = &traces;
 
     int bad = 0, step = -1, shown = 0;
     long compared = 0;
@@ -120,6 +125,7 @@ int main(int argc, char** argv) {
         if (park != 0) {
             car = std::make_unique<machines::Car>(W, *car_rig, machines::site_car(), cx, cz, cyaw);
             car->water_at = water;
+            car->traces = &traces;
         }
         machines::Input in[2];
         for (auto& i : in) {
@@ -199,6 +205,9 @@ int main(int argc, char** argv) {
         }
         M.update_visual();  // per frame, as main.ts
         if (car) car->update_visual();
+        traces.update(sim::World::STEP);
+        if (step % 60 == 0 && !stop)
+            for (const auto& [n, v] : traces_check::values(traces)) check(v, n);
     }
     if (!stop) {
         auto& T = W.terrain();
@@ -212,6 +221,7 @@ int main(int argc, char** argv) {
         if (std::bit_cast<uint64_t>(total) != std::bit_cast<uint64_t>(rt)) { std::printf("  total material %.17g, browser %.17g\n", total, rt); ++bad; }
         for (int k = 0; k < 3; ++k)
             if (h[k] != next()) { std::printf("  the ground's %s differs from the browser's\n", hn[k]); ++bad; }
+        for (const auto& [n, v] : traces_check::values(traces)) check(v, n);
         if (at != ref.size()) { std::printf("  %zu values left unread\n", ref.size() - at); ++bad; }
     }
     const auto t = M.translation();

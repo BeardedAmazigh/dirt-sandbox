@@ -6,6 +6,7 @@
 
 #include "ffi/dirt.hpp"
 #include "machines/rig.hpp"
+#include "machines/traces.hpp"
 #include "sim/three_math.hpp"
 
 #include <array>
@@ -210,6 +211,8 @@ public:
     Mat4 root;  // the machine's frame in the world (the browser's root group), from the body's pose
     /// The world's register of machines pushed by tools (machineContact.ts beingPushed); null: none.
     PushedRegistry* pushed = nullptr;
+    /// The world's tyre and track prints (traces.ts `traces`); null: none printed.
+    Traces* traces = nullptr;
 };
 
 }  // namespace machines
