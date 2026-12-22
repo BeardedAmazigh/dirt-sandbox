@@ -155,12 +155,25 @@ void MapView::draw(const std::vector<Marker>& markers) {
         const float k = side / float(mapview::kPx);  // screen pixels per metre
         auto at = [&](double x, double z) { return ImVec2{a.x + float(mapview::to_px(x)) * k, a.y + float(mapview::to_px(z)) * k}; };
         for (const auto& [x, z] : path) dl->AddCircleFilled(at(x, z), 2.5f, kGold);
+        // Names where they do not overlap one already written (yours first, then the places, then the rest).
+        std::vector<ImVec4> taken;
+        auto free_at = [&](ImVec2 p, float w) {
+            const ImVec4 r{p.x, p.y, p.x + w, p.y + 15};
+            for (const auto& t : taken)
+                if (r.x < t.z && t.x < r.z && r.y < t.w && t.y < r.w) return false;
+            taken.push_back(r);
+            return true;
+        };
         for (int pass = 0; pass < 2; ++pass)
+            for (const auto& m : markers)
+                if (m.self == (pass == 1)) marker(dl, at(m.x, m.z), m, 1.3f);
+        for (int pass = 0; pass < 3; ++pass)
             for (const auto& m : markers) {
-                if (m.self != (pass == 1)) continue;
-                const ImVec2 p = at(m.x, m.z);
-                marker(dl, p, m, 1.3f);
-                if (!m.label.empty()) text_shadowed(dl, {p.x + 10, p.y - 7}, m.self ? kGold : IM_COL32(255, 255, 255, 235), m.label.c_str());
+                const int rank = m.self ? 0 : (m.fx == 0 && m.fz == 0) ? 1 : 2;  // places have no heading
+                if (rank != pass || m.label.empty()) continue;
+                const ImVec2 p = at(m.x, m.z), q{p.x + 10, p.y - 7};
+                if (free_at(q, ImGui::CalcTextSize(m.label.c_str()).x))
+                    text_shadowed(dl, q, m.self ? kGold : IM_COL32(255, 255, 255, 235), m.label.c_str());
             }
         std::string title = "MAP";
         if (me) title += std::format("    you: x {:.0f}  z {:.0f}", me->x, me->z);

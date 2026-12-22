@@ -6,9 +6,9 @@ and the win declared when the water arrives; a map view showing where everyone i
 
 | Step | What | Status |
 |---|---|---|
-| M1 | The highland lake: the lake, its shore and the land round it moved higher than the river (native map only) | done (Windows check pending) |
-| M2 | The map view (minimap and full map) | done (Windows check pending) |
-| M3 | The mission in single player: briefing, tracker, markers, slope helper, hints, messages, win | done (Windows check pending) |
+| M1 | The highland lake: the lake, its shore and the land round it moved higher than the river (native map only) | done |
+| M2 | The map view (minimap and full map) | done |
+| M3 | The mission in single player: briefing, tracker, markers, slope helper, hints, messages, win | done |
 | M4 | Multiplayer groundwork: relay, lobby and join codes, one machine per player, machine sync | to do |
 | M5 | Terrain, grain and tree sync; joining mid-game | to do |
 | M6 | The mission in multiplayer: shared progress, credit per player, win broadcast | to do |

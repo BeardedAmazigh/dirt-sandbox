@@ -126,8 +126,8 @@ void MissionUi::draw(const hud::Fonts& f, const Frame& fr, double dt) {
 
     // ---- The objective tracker: top left.
     {
-        const ImVec2 o{18, 18};
-        const float w = 300;
+        const ImVec2 o{18, 66};  // under the machine bar
+        const float w = 340;
         float y = o.y + 12;
         const float x = o.x + 14;
         std::vector<std::pair<std::string, ImU32>> lines;
@@ -142,7 +142,7 @@ void MissionUi::draw(const hud::Fonts& f, const Frame& fr, double dt) {
         dl->AddRectFilled(o, {o.x + w, o.y + h}, PANEL, 10);
         text(dl, f.bold, 11, {x, y}, GOLD, "MISSION 1  \xC2\xB7  BRING THE LAKE TO THE RIVER");
         y += 16 + 8;
-        text(dl, f.regular, 14, {x, y}, status_c, status, x + w - 28);
+        text(dl, f.regular, 14, {x, y}, status_c, status, w - 28);
         y += st_h + 10;
         // Progress bar.
         const float bw = w - 28, p = float(m.won() ? 1.0 : m.joined() ? 1.0 : m.best());
@@ -230,7 +230,7 @@ void MissionUi::draw(const hud::Fonts& f, const Frame& fr, double dt) {
     if (briefing) {
         card("##briefing", 560, [&](ImDrawList* cdl, ImVec2 o, bool measure) {
             float y = o.y + 22;
-            const float x = o.x + 28, wrap = x + 560 - 56;
+            const float x = o.x + 28, wrap = 560 - 56;  // a width, as ImGui takes it
             if (!measure) text(cdl, f.bold, 12, {x, y}, GOLD, "MISSION 1");
             y += 20;
             if (!measure) text(cdl, f.black ? f.black : f.bold, 26, {x, y}, WHITE, "Bring the lake to the river");
@@ -240,7 +240,7 @@ void MissionUi::draw(const hud::Fonts& f, const Frame& fr, double dt) {
             for (const char* s : kSteps) {
                 if (!measure) {
                     cdl->AddCircleFilled({x + 5, y + 9}, 3.5f, GOLD);
-                    text(cdl, f.regular, 14, {x + 18, y}, rgba(220, 222, 220), s, wrap);
+                    text(cdl, f.regular, 14, {x + 18, y}, rgba(220, 222, 220), s, wrap - 18);
                 }
                 y += height(f.regular, 14, s, 560 - 56 - 18) + 8;
             }
