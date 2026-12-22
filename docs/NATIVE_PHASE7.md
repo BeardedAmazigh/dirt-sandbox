@@ -293,4 +293,4 @@ CI builds `DirtSandboxNative-Setup.exe` from the same folder as `dirt-native-win
 | The installed game starts from another folder, finds its models and sounds, and its smoke report says ok (WARP) | Windows CI |
 | An update over the top replaces `models\` and keeps the player's files | Windows CI |
 | Uninstall leaves only the player's files, the registry entry and the shortcuts gone | Windows CI |
-| The installer's pages, SmartScreen, a real GPU | your PC |
+| The installer on a real PC (pages, install, the game starts) | your PC: works (reported after build 0.7.0.101) |
