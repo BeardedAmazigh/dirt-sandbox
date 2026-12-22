@@ -382,6 +382,10 @@ std::expected<void, std::string> App::init_world() {
         if (auto r = map_->create(d, *srv_); !r) return std::unexpected(err(r.error()));
         map_->update(0, sim_->terrain(), sim_->depths(), true);
         map_->full = opt_.map_open;
+        if (mapgen::highland() && (!opt_.smoke_frames || opt_.mission)) {
+            mission_ = std::make_unique<mission::Mission>();
+            map_->path = mission_->route();
+        }
     }
     // The camera starts on the demo's trench, as the browser's starts on the excavator (--look: elsewhere, from
     // farther away).
@@ -491,6 +495,7 @@ int App::run() {
                         } else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER) drive_selected();
                     }
                     else if (e.key.key == SDLK_R && world_) (void)world_->reset();
+                    else if (e.key.scancode == SDL_SCANCODE_RETURN && mission_ && mission_ui_.card_open()) mission_ui_.enter();
                     else if ((e.key.scancode == SDL_SCANCODE_V || e.key.scancode == SDL_SCANCODE_TAB) && driven_) {
                         driven_->next();  // the browser's machine switch (input.ts: KeyV, Tab)
                         follow_ = true;
@@ -630,6 +635,8 @@ gpu::Result<> App::frame(double dt) {
         }
         if (!fr) return std::unexpected(gpu::Error{E_FAIL, "world: " + err(fr.error())});
         if (map_) map_->update(dt, sim_->terrain(), sim_->depths());
+        if (mission_ && !mission_ui_.briefing && !garage_.open && !loading())
+            for (const auto& ev : mission_->update(dt, sim_->depths())) mission_ui_.push(ev);
         if (driven_) {
             try {
                 driven_->sync();
@@ -862,6 +869,7 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     listen_eye_ = cam_.eye(ground);
     listen_at_ = cam_.target;
     v.camera = render::Camera::look_at(listen_eye_, cam_.target, double(swap_->width()) / double(std::max(swap_->height(), 1u)));
+    view_cam_ = v.camera;
     v.lod_centre = cam_.target;
     v.time = view_time_;
     v.grains = view_count_ ? view_grains_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * kMaxViewGrains * 16 : 0;
@@ -1169,6 +1177,7 @@ void App::smoke_checks() {
                std::format("{} grain pixels for {} grains", capture_.grain_pixels, view_count_));
     }
     if (map_) expect(map_->uploads() > 0, "the map view was never uploaded");
+    if (opt_.mission) expect(mission_ && mission_->route().size() > 20, "the mission has no suggested route");
     expect(capture_.background_pixels == 0, std::format("{} pixels drawn by nothing", capture_.background_pixels));
     if (driven_) {  // the sound: every recording decoded, and what it played finite and in range
         expect(sound_ && sound_->sounds() == 36, std::format("{} recordings loaded ({})", sound_ ? sound_->sounds() : 0, sound_error_));
@@ -1307,6 +1316,10 @@ void App::escape() {
         return;
     }
     if (loading()) return;
+    if (mission_ && mission_ui_.card_open() && !menu_.open && !garage_.open) {  // Esc closes the mission's card
+        mission_ui_.enter();
+        return;
+    }
     if (map_ && map_->full && !menu_.open && !garage_.open) {  // Esc closes the full map first
         map_->full = false;
         return;
@@ -1417,6 +1430,7 @@ void App::draw_screens() {
         if (r.drive) drive_selected();
     } else {
         draw_hud();
+        draw_mission();
         draw_map();
     }
     if (menu_.open) {
@@ -1467,6 +1481,21 @@ void App::draw_hud() {
     }
 }
 
+void App::draw_mission() {
+    if (!mission_ || !driven_) return;
+    auto& e = driven_->active();
+    const auto t = e.machine->translation();
+    MissionUi::Frame fr;
+    fr.m = mission_.get();
+    fr.camera = view_cam_;
+    fr.you_x = t[0];
+    fr.you_z = t[2];
+    fr.ground_y = sim_->terrain().height_at(t[0], t[2]);
+    fr.machine = hud::info_of(e).name;
+    fr.help_open = help_;
+    mission_ui_.draw(fonts_, fr, frame_ms_ / 1000.0);
+}
+
 void App::draw_map() {
     if (!map_ || !driven_) return;
     std::vector<MapView::Marker> ms;
@@ -1484,7 +1513,17 @@ void App::draw_map() {
         m.label = hud::info_of(e).name;
         ms.push_back(std::move(m));
     }
-    map_->minimap = !help_;
+    if (mission_) {
+        const auto [lx, lz] = mission_->lake_centre();
+        const auto [tx, tz] = mission_->target();
+        ms.push_back({lx, lz, 0, 0, IM_COL32(96, 178, 226, 255), "LAKE", false});
+        ms.push_back({tx, tz, 0, 0, IM_COL32(120, 200, 110, 255), "RIVER", false});
+        if (mission_->canal() && !mission_->joined()) {
+            const auto [wx, wz] = mission_->front();
+            ms.push_back({wx, wz, 0, 0, IM_COL32(170, 220, 250, 255), "water front", false});
+        }
+    }
+    map_->minimap = !help_ && !(mission_ && mission_ui_.card_open());
     map_->draw(ms);
 }
 

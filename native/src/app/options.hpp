@@ -23,6 +23,7 @@ struct Options {
     uint32_t warmup = 60;       // --warmup N: frames left out of the run's measurements (loading, first uploads)
     std::string trace;          // --trace FILE: one CSV row per measured frame
     std::optional<std::pair<double, double>> look;  // --look X Z: the camera's target there (default: the trench)
+    bool mission = false;       // --mission: the mission in a smoke run too (it is on in play on the highland map)
     bool map_open = false;      // --map: the full map open from the start (for its picture in a smoke run)
     double look_dist = 0;       // --look-dist D: with --look, the camera D m away (a landscape view: no machines asked for)
     bool drive = false;         // --drive: the first machine drives itself (full throttle, a gentle turn), the camera on it

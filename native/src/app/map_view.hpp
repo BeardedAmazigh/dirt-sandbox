@@ -33,6 +33,7 @@ public:
     void draw(const std::vector<Marker>& markers);
 
     bool full = false;     // the whole map is open (P)
+    std::vector<std::pair<double, double>> path;  // a dotted line (the mission's suggested route), world x, z
     bool minimap = true;   // the corner map is shown
     double view_m = 160;   // the minimap's width in metres
     int blocks_drawn() const { return blocks_; }

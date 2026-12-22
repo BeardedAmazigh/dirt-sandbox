@@ -124,6 +124,7 @@ void MapView::draw(const std::vector<Marker>& markers) {
         if (cu1 > cu0 && cv1 > cv0)
             dl->AddImageRounded(tex, {sx(cu0), sy(cv0)}, {sx(cu1), sy(cv1)}, {float(cu0), float(cv0)}, {float(cu1), float(cv1)}, IM_COL32_WHITE, 4);
         dl->PushClipRect(a, b, true);
+        for (const auto& [x, z] : path) dl->AddCircleFilled({sx(mapview::to_px(x) / mapview::kPx), sy(mapview::to_px(z) / mapview::kPx)}, 2.f, kGold);
         for (int pass = 0; pass < 2; ++pass)
             for (const auto& m : markers) {
                 if (m.self != (pass == 1)) continue;
@@ -153,6 +154,7 @@ void MapView::draw(const std::vector<Marker>& markers) {
         dl->AddImageRounded(tex, a, b, {0, 0}, {1, 1}, IM_COL32_WHITE, 6);
         const float k = side / float(mapview::kPx);  // screen pixels per metre
         auto at = [&](double x, double z) { return ImVec2{a.x + float(mapview::to_px(x)) * k, a.y + float(mapview::to_px(z)) * k}; };
+        for (const auto& [x, z] : path) dl->AddCircleFilled(at(x, z), 2.5f, kGold);
         for (int pass = 0; pass < 2; ++pass)
             for (const auto& m : markers) {
                 if (m.self != (pass == 1)) continue;

@@ -6,9 +6,9 @@ and the win declared when the water arrives; a map view showing where everyone i
 
 | Step | What | Status |
 |---|---|---|
-| M1 | The highland lake: the lake, its shore and the land round it moved higher than the river (native map only) | this branch |
+| M1 | The highland lake: the lake, its shore and the land round it moved higher than the river (native map only) | done (Windows check pending) |
 | M2 | The map view (minimap and full map) | done (Windows check pending) |
-| M3 | The mission in single player: briefing, tracker, markers, slope helper, hints, messages, win | to do |
+| M3 | The mission in single player: briefing, tracker, markers, slope helper, hints, messages, win | done (Windows check pending) |
 | M4 | Multiplayer groundwork: relay, lobby and join codes, one machine per player, machine sync | to do |
 | M5 | Terrain, grain and tree sync; joining mid-game | to do |
 | M6 | The mission in multiplayer: shared progress, credit per player, win broadcast | to do |
@@ -64,3 +64,58 @@ The minimap hides while the help panel (H) is open, since both sit at the bottom
   is blue and the yard is not, and that earth dumped in one place redraws only one block. `app_smoke_map` runs
   the game with the map open (`--map`) and checks the texture was uploaded; its last frame is the release's
   `ci_map_ui.bmp`.
+
+## M3: the mission in single player
+
+On the highland map the game now carries its first mission, **Bring the lake to the river**.
+
+- **Briefing:** a card the first time you drive. It says what to do and how: open the lake's rim, keep the
+  canal's floor below the lake's surface and sloping down, follow the stakes or find your own line, and keep the
+  flow going for 10 s. Enter, Esc or the button closes it.
+- **Objective tracker** (top left):
+  - the mission's state in words;
+  - a progress bar, with the 10 s count over it once the water has reached the river;
+  - the slope helper: how far the ground under your machine is above or below the lake's surface;
+  - the distance to the river, and the time.
+- **Markers in the 3D view:**
+  - LAKE and RIVER beacons with their distances, kept at the screen's edge when out of view;
+  - the suggested route's stakes (yellow posts within 90 m);
+  - once water is in the canal, a WATER FRONT beacon at the water nearest the river.
+  - The map (M2) shows the route as a dotted line and the same places.
+- **Messages:**
+  - "Lake water has entered the canal!";
+  - 25, 50 and 75 % of the way;
+  - "reached the river, keep it flowing";
+  - "the flow was cut";
+  - "Mission complete".
+- **Tips** (bottom centre, one at a time, hidden while the controls panel is open):
+  - switch to a digging machine;
+  - follow the LAKE marker or open the map;
+  - dig until the floor is below the lake's surface;
+  - deepen the high spot where the water stopped.
+- **Win:** a card with the time taken. The game goes on afterwards.
+
+**How it decides** (`src/app/mission.hpp`, plain CPU code):
+- Twice a second it floods from the lake through every cell of the read-back water deeper than 5 cm (0.5 m
+  cells). That region is the lake's water.
+- It has reached the river when that region touches a river cell. The lake's springs keep the lake at its
+  level, so a joined region means water is flowing.
+- The mission is won after 10 s joined without a break.
+- Progress is how much nearer the river the lake's water has got than the lake's own shore was: nearness, not
+  length of canal. Water half way along the suggested route, which first runs east along the slope, shows
+  about 20 %.
+- The suggested route is the cheapest canal on the starting ground (3 m wide, its floor 0.5 m below the lake),
+  as `highland` measures it. It is 281 m long and needs about 530 m³ dug.
+- The flood visits only wet cells joined to the lake (about 23 000 at the start), well under a millisecond.
+
+**Checks:**
+- `mission` (Linux and Windows) lays the water by hand on the highland map:
+  - the lake alone: no progress and no messages;
+  - water down half the route: "entered the canal" and part progress;
+  - all the way: milestones and "reached", not yet won;
+  - cut before 10 s: "lost", and the count starts again;
+  - 9 s joined: not won; over 10 s: won, and it stays won.
+- `app_smoke_mission` runs the game with the mission (`--mission`; smoke runs leave it off otherwise, so the
+  other pictures are unchanged). Its last frame, with the briefing, is the release's `ci_mission_ui.bmp`.
+- Not yet checked: the whole thing played, with real digging and the GPU water running down a canal. That needs
+  a real PC: the WARP software GPU on CI is too slow to run water 280 m.

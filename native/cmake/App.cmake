@@ -101,7 +101,7 @@ target_link_libraries(dirt_world PUBLIC Tracy::TracyClient)
 # The icon and version resource (installer/dirt_native.rc.in).
 set(DIRT_ICON ${CMAKE_CURRENT_SOURCE_DIR}/../desktop/build/icon.ico)
 configure_file(installer/dirt_native.rc.in ${CMAKE_CURRENT_BINARY_DIR}/dirt_native.rc @ONLY)
-add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/screens.cpp src/app/game_sound.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp src/app/map_view.cpp
+add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/screens.cpp src/app/game_sound.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp src/app/map_view.cpp src/app/mission_ui.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/dirt_native.rc)
 target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models dirt_audio dirt_imgui SDL3::SDL3-static Tracy::TracyClient pdh)
 # The model packs and machine models the 3D view draws (and their credits), beside the program: models/.
@@ -164,6 +164,8 @@ add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 --warp --garage -
 # Phase 7.3b: the yard at GRAPHICS LOW: the scene drawn at 80% and filtered up, a 1024 shadow map, no outlines,
 # fewer tufts, shorter shadow distances; the capture checks must still see every kind of thing.
 add_test(NAME app_smoke_low COMMAND dirt_native --smoke 120 --warp --look 10 4 --graphics low --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_low.json)
+# The first mission (docs/NATIVE_MISSION.md, M3): its briefing over the game.
+add_test(NAME app_smoke_mission COMMAND dirt_native --smoke 120 --warp --mission --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_mission.json)
 # The map view (docs/NATIVE_MISSION.md, M2): the full map open over the game, with the machines on it.
 add_test(NAME app_smoke_map COMMAND dirt_native --smoke 120 --warp --map --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_map.json)
 # The highland lake (docs/NATIVE_MISSION.md) from afar: its water held up in the basin, the ridge and the slope to

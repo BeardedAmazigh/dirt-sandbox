@@ -90,6 +90,11 @@ add_executable(dirt_map_image_tests tests/map_image_tests.cpp)
 target_include_directories(dirt_map_image_tests PRIVATE src)
 target_link_libraries(dirt_map_image_tests PRIVATE dirt_terrain)
 add_test(NAME map_image COMMAND dirt_map_image_tests)
+# The first mission's rules (src/app/mission.hpp): plain CPU, on every platform.
+add_executable(dirt_mission_tests tests/mission_tests.cpp)
+target_include_directories(dirt_mission_tests PRIVATE src)
+target_link_libraries(dirt_mission_tests PRIVATE dirt_terrain)
+add_test(NAME mission COMMAND dirt_mission_tests)
 # The starting water (river and lake) against the browser's WaterSim constructor.
 add_executable(dirt_water_init_tests tests/water_init_tests.cpp)
 target_link_libraries(dirt_water_init_tests PRIVATE dirt_terrain)
@@ -380,7 +385,7 @@ add_test(NAME bench_scenarios COMMAND dirt_bench_tests ${CMAKE_CURRENT_SOURCE_DI
 #   app         the game itself, run headless for a few hundred frames
 #   bench       timings (meaningful only on real hardware)
 set(_dirt_labels
-  "ffi:parity" "slump:parity|invariants" "water:parity|invariants" "terrain:parity" "mapgen:parity" "highland:invariants" "map_image:unit"
+  "ffi:parity" "slump:parity|invariants" "water:parity|invariants" "terrain:parity" "mapgen:parity" "highland:invariants" "map_image:unit" "mission:unit"
   "water_init:parity" "ground_colour:parity" "forest:parity" "js_pow:parity" "js_math:parity" "machines:parity"
   "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
   "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"
@@ -388,7 +393,7 @@ set(_dirt_labels
   "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit" "gpu_requirements:unit" "quality:unit"
   "gpu:gpu|unit" "gpu_slump:gpu|invariants" "gpu_water:gpu|parity|invariants" "gpu_grains:gpu|parity|invariants"
   "gpu_world:gpu|invariants" "water_bench:bench|gpu" "slump_bench:bench|gpu" "app_smoke:app" "app_smoke_machines:app"
-  "app_smoke_drive:app" "app_smoke_garage:app" "app_smoke_low:app|gpu" "app_smoke_lake:app|gpu" "app_smoke_map:app" "app_smoke_diag:app" "app_bench:app|bench")
+  "app_smoke_drive:app" "app_smoke_garage:app" "app_smoke_low:app|gpu" "app_smoke_lake:app|gpu" "app_smoke_map:app" "app_smoke_mission:app" "app_smoke_diag:app" "app_bench:app|bench")
 foreach(_entry IN LISTS _dirt_labels)
   string(REPLACE ":" ";" _parts "${_entry}")
   list(GET _parts 0 _name)
