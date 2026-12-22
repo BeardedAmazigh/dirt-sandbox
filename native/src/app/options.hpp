@@ -1,0 +1,39 @@
+// Command line of dirt_native.
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace app {
+
+struct Options {
+    bool warp = false;          // --warp: the software adapter
+    bool debug = false;         // --debug: the D3D12 debug layer
+    bool vsync = true;          // --no-vsync
+    uint32_t width = 1280, height = 720;
+    bool diag = false;          // --diag: the Phase 2 diagnostic scene instead of the game's world
+    bool cpu_grains = false;    // --cpu-grains: the world's grains on the CPU solver (default: the GPU's)
+    uint32_t grains = 1470;     // --grains N (the Phase 2 scene's grain column)
+    uint32_t smoke_frames = 0;  // --smoke N: run N frames, write the report, exit (0 when all checks pass)
+    std::string report;         // --report FILE (JSON)
+    uint32_t warmup = 60;       // --warmup N: frames left out of the run's measurements (loading, first uploads)
+    std::string trace;          // --trace FILE: one CSV row per measured frame
+    std::optional<std::pair<double, double>> look;  // --look X Z: the camera's target there (default: the trench)
+    bool drive = false;         // --drive: the first machine drives itself (full throttle, a gentle turn), the camera on it
+    bool garage = false;        // --garage: in a smoke run, the loading screen and the garage as at a normal start
+    std::string graphics;       // --graphics auto|low|medium|high: this GRAPHICS level, whatever is saved
+    int adapter = -1;           // --adapter N: that graphics adapter (dirt_native --gpu-info lists them)
+    std::string gpu_info;       // --gpu-info FILE: write what every graphics adapter can do, and exit
+    std::vector<std::string> bench;   // --bench all|dig,water,...: the browser's benchmark scenarios (docs/NATIVE_PHASE7.md)
+    double bench_scale = 1;           // --bench-scale S: each scenario S times as long (CI: short runs to check the scripts)
+    std::string bench_out = "bench_native.json";  // --bench-out FILE
+};
+
+/// Parses argv; on a bad argument returns nullopt and sets `error`.
+std::optional<Options> parse(int argc, char** argv, std::string& error);
+const char* usage();
+
+}  // namespace app

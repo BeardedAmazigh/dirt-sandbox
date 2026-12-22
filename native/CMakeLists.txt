@@ -1,0 +1,391 @@
+# Dirt Sandbox native engine (Phase 2: foundation). See docs/NATIVE_PHASE2.md.
+#
+# Targets:
+#   dirt_engine      C++ library: the boundary with the Rust libraries (src/ffi), and engine code
+#   dirt_ffi_tests   tests of that boundary and of browser parity (any platform)
+#   dirt_world       the app's diagnostic world, driving Rapier and dirt_core (any platform; + tests)
+#   dirt_native      the application: SDL3 window and input, Direct3D 12, HLSL, Dear ImGui (Windows)
+#   dirt_gpu_tests   Direct3D 12 compute tests, run on WARP in CI (Windows)
+cmake_minimum_required(VERSION 3.25)
+# Windows: the C/C++ runtime linked in (/MT), so dirt_native.exe runs without the Visual C++
+# redistributable. The Rust library is built to match (+crt-static below).
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+project(dirt_native VERSION 0.7.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(DIRT_BUILD_APP "Build the SDL3 + Direct3D 12 application and GPU tests" ${WIN32})
+option(DIRT_TRACY "Instrument with the Tracy profiler (on demand: no cost until a viewer connects)" ON)
+
+include(FetchContent)
+set(FETCHCONTENT_QUIET ON)
+
+# ---- Rust: engine/dirt_ffi (Rapier + dirt_core), built by Cargo with the `native` profile
+# (release optimisations; panics unwind, so the C ABI catches them).
+FetchContent_Declare(Corrosion GIT_REPOSITORY https://github.com/corrosion-rs/corrosion.git GIT_TAG v0.6.1 GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(Corrosion)
+corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../engine/Cargo.toml
+                       CRATES dirt_ffi PROFILE native CRATE_TYPES staticlib)
+if(MSVC)
+  corrosion_add_target_rustflags(dirt_ffi "-Ctarget-feature=+crt-static")
+endif()
+
+add_library(dirt_engine STATIC src/ffi/dirt.cpp)
+target_include_directories(dirt_engine PUBLIC src ${CMAKE_CURRENT_SOURCE_DIR}/../engine/dirt_ffi/include)
+target_link_libraries(dirt_engine PUBLIC dirt_ffi)
+if(MSVC)
+  target_compile_options(dirt_engine PUBLIC /W4 /permissive- /utf-8 /Zc:__cplusplus)
+else()
+  target_compile_options(dirt_engine PUBLIC -Wall -Wextra)
+endif()
+
+enable_testing()
+add_executable(dirt_ffi_tests tests/ffi_tests.cpp)
+target_link_libraries(dirt_ffi_tests PRIVATE dirt_engine)
+add_test(NAME ffi COMMAND dirt_ffi_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+
+# Terrain: ground slumping (the browser's reference port; the flux versions), portable.
+add_library(dirt_terrain STATIC src/terrain/slump_reference.cpp src/terrain/slump_flux.cpp src/core/jobs.cpp
+  src/water/water_mirror.cpp src/water/water_init.cpp src/terrain/mapgen.cpp src/core/metrics.cpp)
+target_include_directories(dirt_terrain PUBLIC src)
+target_compile_features(dirt_terrain PUBLIC cxx_std_23)
+# The reference port must round exactly as JavaScript does: no fused multiply-adds.
+if(MSVC)
+  target_compile_options(dirt_terrain PRIVATE /W4 /permissive- /utf-8 /fp:precise)
+else()
+  target_compile_options(dirt_terrain PRIVATE -Wall -Wextra -ffp-contract=off)
+endif()
+add_executable(dirt_slump_tests tests/slump_tests.cpp)
+target_include_directories(dirt_slump_tests PRIVATE tests)
+target_link_libraries(dirt_slump_tests PRIVATE dirt_terrain)
+add_test(NAME slump COMMAND dirt_slump_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+add_executable(dirt_water_tests tests/water_tests.cpp)
+target_include_directories(dirt_water_tests PRIVATE tests)
+target_link_libraries(dirt_water_tests PRIVATE dirt_terrain)
+add_test(NAME water COMMAND dirt_water_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+add_executable(dirt_terrain_tests tests/terrain_tests.cpp)
+target_link_libraries(dirt_terrain_tests PRIVATE dirt_terrain)
+if(MSVC)
+  target_compile_options(dirt_terrain_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_terrain_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME terrain COMMAND dirt_terrain_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+add_executable(dirt_mapgen_tests tests/mapgen_tests.cpp)
+target_link_libraries(dirt_mapgen_tests PRIVATE dirt_terrain)
+if(MSVC)
+  target_compile_options(dirt_mapgen_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_mapgen_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME mapgen COMMAND dirt_mapgen_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+# The starting water (river and lake) against the browser's WaterSim constructor.
+add_executable(dirt_water_init_tests tests/water_init_tests.cpp)
+target_link_libraries(dirt_water_init_tests PRIVATE dirt_terrain)
+add_test(NAME water_init COMMAND dirt_water_init_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+# The ground's per-vertex colours against the browser's Terrain.colorFor (Phase 6).
+add_executable(dirt_ground_colour_tests tests/ground_colour_tests.cpp)
+target_link_libraries(dirt_ground_colour_tests PRIVATE dirt_terrain)
+if(MSVC)
+  target_compile_options(dirt_ground_colour_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_ground_colour_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME ground_colour COMMAND dirt_ground_colour_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+# Models: glTF model packs (cgltf), and the trees' placement (Phase 6.3).
+FetchContent_Declare(cgltf GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git GIT_TAG v1.15 GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(cgltf)
+add_library(dirt_models STATIC src/render/model_pack.cpp)
+target_include_directories(dirt_models PUBLIC src ${cgltf_SOURCE_DIR})
+target_compile_features(dirt_models PUBLIC cxx_std_23)
+if(MSVC)
+  target_compile_options(dirt_models PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_models PRIVATE -ffp-contract=off)
+endif()
+add_executable(dirt_forest_tests tests/forest_tests.cpp)
+target_link_libraries(dirt_forest_tests PRIVATE dirt_terrain dirt_models)
+if(MSVC)
+  target_compile_options(dirt_forest_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_forest_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME forest COMMAND dirt_forest_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+add_executable(dirt_js_pow_tests tests/js_pow_tests.cpp)
+target_include_directories(dirt_js_pow_tests PRIVATE src)
+if(MSVC)
+  target_compile_options(dirt_js_pow_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_js_pow_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME js_pow COMMAND dirt_js_pow_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+add_executable(dirt_js_math_tests tests/js_math_tests.cpp)
+target_include_directories(dirt_js_math_tests PRIVATE src)
+if(MSVC)
+  target_compile_options(dirt_js_math_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_js_math_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME js_math COMMAND dirt_js_math_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+add_executable(dirt_machines_tests tests/machines_tests.cpp)
+target_link_libraries(dirt_machines_tests PRIVATE dirt_models)
+target_include_directories(dirt_machines_tests PRIVATE src)
+if(MSVC)
+  target_compile_options(dirt_machines_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_machines_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME machines COMMAND dirt_machines_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+add_executable(dirt_rocks_tests tests/rocks_tests.cpp)
+target_link_libraries(dirt_rocks_tests PRIVATE dirt_terrain dirt_models)
+if(MSVC)
+  target_compile_options(dirt_rocks_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_rocks_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME rocks COMMAND dirt_rocks_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+# The 3D view's CPU side: half floats, packed ground colours, camera, chunks (Phase 6).
+add_executable(dirt_render_tests tests/render_tests.cpp)
+target_link_libraries(dirt_render_tests PRIVATE dirt_terrain)
+if(MSVC)
+  target_compile_options(dirt_render_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_render_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME render COMMAND dirt_render_tests)
+# Run measurements (frame-time summaries, process CPU and RAM).
+add_executable(dirt_metrics_tests tests/metrics_tests.cpp)
+target_link_libraries(dirt_metrics_tests PRIVATE dirt_terrain)
+add_test(NAME metrics COMMAND dirt_metrics_tests)
+# The ground's physics collider: native terrain -> Rapier through the FFI, against the browser.
+add_executable(dirt_colliders_tests tests/colliders_tests.cpp)
+target_link_libraries(dirt_colliders_tests PRIVATE dirt_engine dirt_terrain)
+if(MSVC)
+  target_compile_options(dirt_colliders_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_colliders_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME colliders COMMAND dirt_colliders_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+
+# Sound: the recordings decoded (dr_mp3, pinned) and the browser's sound graph as a software mixer (no audio API).
+FetchContent_Declare(dr_libs GIT_REPOSITORY https://github.com/mackron/dr_libs.git GIT_TAG dfbebc36e7a17a0f9511798c1bd77d96f0e74413
+                      SOURCE_SUBDIR no-cmake)  # headers only: its own CMakeLists (tests) is not built
+FetchContent_MakeAvailable(dr_libs)
+add_library(dirt_audio STATIC src/audio/sound_bank.cpp src/audio/sound_system.cpp)
+target_include_directories(dirt_audio PUBLIC src PRIVATE ${dr_libs_SOURCE_DIR})
+target_compile_features(dirt_audio PUBLIC cxx_std_23)
+add_executable(dirt_audio_tests tests/audio_tests.cpp)
+target_link_libraries(dirt_audio_tests PRIVATE dirt_audio)
+add_test(NAME audio COMMAND dirt_audio_tests ${CMAKE_CURRENT_SOURCE_DIR}/../public/sounds)
+
+# Soil grains: the game side (granular) and the CPU solver on the job pool (dirt_core through the FFI).
+add_library(dirt_sim STATIC src/sim/granular.cpp src/sim/thread_grains.cpp src/sim/grains_mirror.cpp src/sim/world.cpp)
+target_link_libraries(dirt_sim PUBLIC dirt_engine dirt_terrain)
+if(MSVC)
+  target_compile_options(dirt_sim PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_sim PRIVATE -ffp-contract=off)
+endif()
+add_executable(dirt_grains_tests tests/grains_tests.cpp)
+target_link_libraries(dirt_grains_tests PRIVATE dirt_sim)
+if(MSVC)
+  target_compile_options(dirt_grains_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_grains_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME grains COMMAND dirt_grains_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+# The GPU grain solver's C++ mirror against the browser's WebGPU solver (the Direct3D 12 run is in cmake/App.cmake).
+add_executable(dirt_grains_mirror_tests tests/gpu_grains_tests.cpp)
+target_link_libraries(dirt_grains_mirror_tests PRIVATE dirt_sim)
+if(MSVC)
+  target_compile_options(dirt_grains_mirror_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_grains_mirror_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME grains_mirror COMMAND dirt_grains_mirror_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+
+# The game loop (sim::World): terrain, Rapier, grains and slumping in the browser's order, against the browser.
+# The wheeled machines driven in the native loop, against the browser's own classes (driving_ref.f64).
+add_executable(dirt_driving_tests tests/driving_tests.cpp)
+target_link_libraries(dirt_driving_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_driving_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_driving_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME driving COMMAND dirt_driving_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
+# The excavator driven, digging and loading a truck in the native loop, against the browser's own (excavator_ref.f64).
+add_executable(dirt_excavator_tests tests/excavator_tests.cpp)
+target_link_libraries(dirt_excavator_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_excavator_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_excavator_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME excavator COMMAND dirt_excavator_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+# The boulders and rocks as bodies, pushed by a dozer and dug among by an excavator, against the browser's own (boulders_ref.f64).
+add_executable(dirt_boulders_tests tests/boulders_tests.cpp)
+target_link_libraries(dirt_boulders_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_boulders_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_boulders_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME boulders COMMAND dirt_boulders_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+# The trees as bodies, driven through, leant on, swung into, their logs broken, against the browser's own (trees_ref.f64).
+add_executable(dirt_trees_tests tests/trees_tests.cpp)
+target_link_libraries(dirt_trees_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_trees_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_trees_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME trees COMMAND dirt_trees_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+# The props as bodies (the yard, the farm, the fences, the power line, the bridge), shoved and broken by machines,
+# against the browser's own (props_ref.f64).
+add_executable(dirt_props_tests tests/props_tests.cpp)
+target_link_libraries(dirt_props_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_props_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_props_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME props COMMAND dirt_props_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+# The walking excavator walking, digging and keeping its arm off its legs, against the browser's own (walker_ref.f64).
+add_executable(dirt_walker_tests tests/walker_tests.cpp)
+target_link_libraries(dirt_walker_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_walker_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_walker_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME walker COMMAND dirt_walker_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
+# The dozers cutting, pushing heaps and a truck in the native loop, against the browser's own (dozer_ref.f64).
+add_executable(dirt_dozer_tests tests/dozer_tests.cpp)
+target_link_libraries(dirt_dozer_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_dozer_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_dozer_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME dozer COMMAND dirt_dozer_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
+# The wheel loader digging, loading and pushing a truck in the native loop, against the browser's own (loader_ref.f64).
+add_executable(dirt_loader_tests tests/loader_tests.cpp)
+target_link_libraries(dirt_loader_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_loader_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_loader_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME loader COMMAND dirt_loader_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
+# The motor grader grading, ripping and pushing a truck in the native loop, against the browser's own (grader_ref.f64).
+add_executable(dirt_grader_tests tests/grader_tests.cpp)
+target_link_libraries(dirt_grader_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_grader_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_grader_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME grader COMMAND dirt_grader_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
+# The backhoe loader digging with both ends on its stabilisers in the native loop, against the browser's own (backhoe_ref.f64).
+add_executable(dirt_backhoe_tests tests/backhoe_tests.cpp)
+target_link_libraries(dirt_backhoe_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_backhoe_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_backhoe_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME backhoe COMMAND dirt_backhoe_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
+# The two wheeled cranes setting up, slewing, hoisting and lifting a car in the native loop, against the browser's own (crane_ref.f64).
+add_executable(dirt_crane_tests tests/crane_tests.cpp)
+target_link_libraries(dirt_crane_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_crane_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_crane_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME crane COMMAND dirt_crane_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
+# The recovery crane lifting a car on both hooks in the native loop, against the browser's own (recovery_ref.f64).
+add_executable(dirt_recovery_tests tests/recovery_tests.cpp)
+target_link_libraries(dirt_recovery_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_recovery_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_recovery_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME recovery COMMAND dirt_recovery_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
+# The transporter driving and folding its ramps in the native loop, against the browser's own (transporter_ref.f64).
+add_executable(dirt_transporter_tests tests/transporter_tests.cpp)
+target_link_libraries(dirt_transporter_tests PRIVATE dirt_sim dirt_models)
+if(MSVC)
+  target_compile_options(dirt_transporter_tests PRIVATE /fp:precise)
+else()
+  target_compile_options(dirt_transporter_tests PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME transporter COMMAND dirt_transporter_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+
+add_executable(dirt_sim_world_tests tests/sim_world_tests.cpp)
+target_link_libraries(dirt_sim_world_tests PRIVATE dirt_sim)
+add_test(NAME sim_world COMMAND dirt_sim_world_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+
+# The application's diagnostic world (portable: no window or GPU), and its tests.
+add_library(dirt_world STATIC src/app/diag_world.cpp)
+target_link_libraries(dirt_world PUBLIC dirt_engine)
+add_executable(dirt_world_tests tests/world_tests.cpp)
+target_link_libraries(dirt_world_tests PRIVATE dirt_world)
+add_test(NAME world COMMAND dirt_world_tests)
+
+if(DIRT_BUILD_APP)
+  include(cmake/App.cmake)
+endif()
+
+# What the game needs of a graphics card, and what it says when one falls short (src/gpu/requirements.hpp).
+add_executable(dirt_gpu_requirements_tests tests/gpu_requirements_tests.cpp)
+target_include_directories(dirt_gpu_requirements_tests PRIVATE src)
+add_test(NAME gpu_requirements COMMAND dirt_gpu_requirements_tests)
+add_executable(dirt_quality_tests tests/quality_tests.cpp)
+target_include_directories(dirt_quality_tests PRIVATE src)
+add_test(NAME quality COMMAND dirt_quality_tests)
+
+# The benchmark's scenarios (src/app/bench.hpp, the browser's bench.ts) played headless at a tenth of their length.
+add_executable(dirt_bench_tests tests/bench_tests.cpp)
+target_link_libraries(dirt_bench_tests PRIVATE dirt_sim dirt_models)
+add_test(NAME bench_scenarios COMMAND dirt_bench_tests ${CMAKE_CURRENT_SOURCE_DIR}/../public/models 0.1)
+
+# The correctness suite (docs/NATIVE_PHASE7.md), by label: `ctest -L <label>`. A test may carry several.
+#   parity      the browser's own results, recorded from its code, matched bit for bit or to a stated tolerance
+#   invariants  physics that must hold whatever the reference says: volume kept, angles of repose, no grain
+#               lost or made twice, no directional bias, the same result on any thread count
+#   gpu         Direct3D 12 (WARP in CI; `--hardware` on a real GPU, check_this_pc.bat in the download)
+#   unit        the engine's own pieces (renderer helpers, measurements, audio, the diagnostic world)
+#   app         the game itself, run headless for a few hundred frames
+#   bench       timings (meaningful only on real hardware)
+set(_dirt_labels
+  "ffi:parity" "slump:parity|invariants" "water:parity|invariants" "terrain:parity" "mapgen:parity"
+  "water_init:parity" "ground_colour:parity" "forest:parity" "js_pow:parity" "js_math:parity" "machines:parity"
+  "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
+  "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"
+  "walker:parity" "dozer:parity" "loader:parity|invariants" "grader:parity" "backhoe:parity" "crane:parity"
+  "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit" "gpu_requirements:unit" "quality:unit"
+  "gpu:gpu|unit" "gpu_slump:gpu|invariants" "gpu_water:gpu|parity|invariants" "gpu_grains:gpu|parity|invariants"
+  "gpu_world:gpu|invariants" "water_bench:bench|gpu" "slump_bench:bench|gpu" "app_smoke:app" "app_smoke_machines:app"
+  "app_smoke_drive:app" "app_smoke_garage:app" "app_smoke_low:app|gpu" "app_smoke_diag:app" "app_bench:app|bench")
+foreach(_entry IN LISTS _dirt_labels)
+  string(REPLACE ":" ";" _parts "${_entry}")
+  list(GET _parts 0 _name)
+  list(GET _parts 1 _labels)
+  string(REPLACE "|" ";" _labels "${_labels}")
+  if(TEST ${_name})
+    set_tests_properties(${_name} PROPERTIES LABELS "${_labels}")
+  endif()
+endforeach()

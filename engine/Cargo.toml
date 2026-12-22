@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["dirt_core", "dirt_wasm"]
+members = ["dirt_core", "dirt_wasm", "dirt_ffi"]
 
 [profile.release]
 opt-level = 3
@@ -8,3 +8,16 @@ lto = true
 codegen-units = 1
 panic = "abort"
 debug = false
+
+# The native engine's libraries (engine/dirt_ffi, linked into the C++ application): as release, but a
+# panic unwinds, so the C ABI can catch it and report an error instead of ending the program.
+[profile.native]
+inherits = "release"
+panic = "unwind"
+
+# glamx 0.3.1 with its 3×3 symmetric eigen solver (Rapier's principal inertia) calling acos and cos
+# through the libm crate: WebAssembly's f32::acos and f32::cos are that same port of musl, while a
+# native build would call the platform's (glibc, MSVC), which can differ in the last bit. See
+# vendor/glamx/DIRT.md.
+[patch.crates-io]
+glamx = { path = "vendor/glamx" }

@@ -1,0 +1,201 @@
+name: Native engine
+
+# Builds the native engine (native/: C++23, SDL3, Direct3D 12, HLSL, Dear ImGui, Tracy, with the Rust
+# libraries of engine/ linked in) and runs its tests. CI checks that it compiles and that it is
+# correct; WARP (the software GPU) and shared runners say nothing about performance.
+on:
+  push:
+    branches: ['native/**', main]
+    paths: ['native/**', 'engine/**', '.github/workflows/native.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write  # the preview release (Windows job, last step)
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+      - name: Toolchain
+        shell: bash
+        run: |
+          rustc --version && cargo --version && cmake --version
+      - name: Configure
+        run: cmake -S native -B native/build -A x64 -DDIRT_BUILD_APP=ON
+      - name: Build
+        run: cmake --build native/build --config Release --parallel
+      - name: Tests (boundary, browser parity, diagnostic world, Direct3D 12 on WARP, app smoke run)
+        run: ctest --test-dir native/build -C Release --output-on-failure --verbose
+      - name: GPU grain solver spread (diagnostic, docs/NATIVE_PHASE7.md)
+        # The GPU run 20 times in one process: how often its lowest grain ends far from the browser's, and where.
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: native/build/Release/dirt_gpu_grains_tests.exe --warp native/tests/data --gpu-repeat 20
+      - name: Smoke report
+        if: always()
+        shell: bash
+        run: cat native/build/smoke_report.json native/build/smoke_machines.json native/build/smoke_drive.json native/build/smoke_garage.json native/build/slump_bench.json native/build/water_bench.json native/build/bench_native_ci.json || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dirt-native-windows
+          path: |
+            native/build/Release/dirt_native.exe
+            native/build/smoke_report.json
+            native/build/smoke_report.bmp
+            native/build/smoke_machines.json
+            native/build/smoke_machines.bmp
+            native/build/smoke_drive.json
+            native/build/smoke_drive.bmp
+            native/build/smoke_drive_ui.bmp
+            native/build/smoke_garage.json
+            native/build/smoke_garage_ui.bmp
+            native/build/smoke_trace.csv
+            native/build/slump_bench.json
+            native/build/water_bench.json
+            native/build/bench_native_ci.json
+          if-no-files-found: warn
+      - name: NSIS on PATH (the installer, Phase 7.4)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/native/')
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+            "${env:ProgramFiles(x86)}\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Append
+          }
+      - name: Preview release (direct download of dirt_native.exe)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/native/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p preview
+          cp native/build/Release/dirt_native.exe preview/
+          cp -r native/build/Release/models preview/
+          cp -r native/build/Release/sounds preview/
+          cp native/build/smoke_report.json preview/ci_smoke_report.json
+          cp native/build/smoke_report.bmp ci_smoke_frame.bmp
+          cp native/build/smoke_machines.bmp ci_machines_frame.bmp
+          cp native/build/smoke_drive.bmp ci_driving_frame.bmp
+          cp native/build/smoke_drive_ui.bmp ci_driving_ui.bmp
+          cp native/build/smoke_garage_ui.bmp ci_garage_ui.bmp
+          cp native/build/Release/dirt_slump_bench.exe preview/
+          cp native/build/Release/dirt_water_bench.exe preview/
+          # The correctness checks for a real graphics card (docs/NATIVE_PHASE7.md): the GPU tests, their data, and
+          # check_this_pc.bat, which runs them on the first hardware GPU and writes checks_report.txt.
+          mkdir -p preview/checks/data
+          for t in gpu gpu_slump gpu_water gpu_grains gpu_world; do cp native/build/Release/dirt_${t}_tests.exe preview/checks/; done
+          for f in water_ref.f32 grains_stream.f32 grains_gpu_ref.f32 world_ref.f64; do cp native/tests/data/$f preview/checks/data/; done
+          cp native/tools/check_this_pc.bat preview/checks/
+          cp native/tools/bench_compare.html preview/
+          # The packed folder must work on its own: run it as shipped, on the software GPU.
+          (cd preview/checks && cmd //c "check_this_pc.bat --warp") || { cat preview/checks/checks_report.txt; exit 1; }
+          grep -q '"game_picks"' preview/checks/checks_report.txt || { echo "the check report has no adapter list"; cat preview/checks/checks_report.txt; exit 1; }
+          sed -n '/==== graphics adapters/,/^}/p' preview/checks/checks_report.txt
+          tail -n 8 preview/checks/checks_report.txt
+          rm preview/checks/checks_report.txt
+          cat > preview/README.txt <<'TXT'
+          Dirt Sandbox native engine - preview (the game's world and 3D view; all 15 machines drive)
+
+          Double-click dirt_native.exe. Needs Windows 10/11 64-bit and a Direct3D 12 GPU.
+          (Or install it: DirtSandboxNative-Setup.exe on the release page puts this same folder in
+          %LOCALAPPDATA%\Programs\Dirt Sandbox Native, with Start menu and desktop shortcuts. Settings
+          are kept in %APPDATA%\DirtSandbox either way.)
+          It runs the game's simulation in one loop (terrain, slumping, grains on the GPU, GPU water,
+          Rapier) on a scripted scene: a trench dug into the river, its spoil heaped and grains poured,
+          shown in 3D as the browser draws it (ground colours, levels of detail, sky, fog, sunlight).
+          Trees, boulders and rocks from the browser's model packs (models/: keep it beside dirt_native.exe), the land beyond the map, ink outlines.
+          The 15 machines stand at their spawn spots (--look 10 4 to see the yard) and all drive as in the
+          browser: W/S throttle and brake, A/D steer, V or Tab next machine (the camera follows it).
+          Excavator: E/Q swing, I/K boom, J/L stick, U/O bucket; it digs and can load a dump truck.
+          Wheel loader: I/K arm, U/O bucket. Backhoe loader: C turns the seat round; facing the loader it
+          drives, I/K arm, U/O bucket; facing the backhoe it is braked, E/Q swing, I/K boom, J/L dipper,
+          U/O bucket; T/G stabilisers down/up. Dozers: I/K lift the blade (let go and it holds its depth),
+          U/O pitch, E/Q tilt; they cut and push heaps. Grader: I/K blade lift, U/O bank, J/L circle, E/Q
+          side shift, G/T blade pitch, B/N ripper. Dump trucks: I/K tip the body. Truck cranes (TC-16,
+          MC-60) and the RC-30 recovery crane: E/Q slew, I/K boom, J/L hoist, U/O take hold / let go;
+          the truck cranes T/G outriggers (the MC-60 lifts machines, the recovery crane any its limiter
+          allows). Transporter: K/I ramps down/up; machines drive up onto the deck and ride along.
+          Walking excavator: W/S walk, A/D turn on its four legs; its arm as the excavator's.
+          It opens in the garage (pick a machine, DRIVE); Esc opens the menu (resume, garage, reset,
+          settings, sound, controls, quit). 1-4 gears, F cruise, R reset the machine, H help, M mute.
+          Sound: the browser's field recordings (sounds/: keep it beside dirt_native.exe, credits inside).
+          Mouse: drag to orbit, wheel to zoom. Keys: X contours, F1 overlay, F2 vsync.
+          --drive: the excavator drives itself.
+          Options: --cpu-grains (grains on the CPU threads), --diag (the earlier Phase 2 test scene).
+
+          Performance report (open a terminal in this folder), about 20 seconds:
+            dirt_native.exe --smoke 1200 --no-vsync --report report.json --trace trace.csv
+          then send report.json and trace.csv. They hold FPS (average and 1% low), frame, CPU, GPU and
+          per-pass times, CPU and GPU use, RAM and VRAM. Also once with vsync (leave out --no-vsync).
+          Other options: --warmup N (frames left out, default 60)  --warp (software GPU)  --size W H
+
+          Correctness checks on your graphics card, about two minutes: open the checks folder and
+          double-click check_this_pc.bat. It runs the same GPU tests CI runs on a software GPU (ground
+          slumping, water, grains, the whole loop) on your real GPU, and writes checks_report.txt:
+          send that file. A friend's PC (other GPU brands) is just as useful.
+
+          Graphics card: the game picks the first high-performance card that meets its needs (Direct3D 12
+          feature level 12_0, shader model 6.0, 512 MB of video memory; 1 GB is comfortable) and says why
+          when none does. On a laptop with two GPUs:
+            dirt_native.exe --gpu-info gpu.json     lists every adapter, what it can do, which one is picked
+            dirt_native.exe --adapter 1             runs on adapter 1 of that list
+          Settings > GRAPHICS: AUTO (MEDIUM on integrated graphics, HIGH otherwise, lowering the resolution
+          while the graphics card cannot keep up), LOW, MEDIUM or HIGH. --graphics low forces one for a run.
+
+          Benchmark against the browser build (Phase 7.2), same PC, about 5 minutes each:
+            1. dirt_native.exe --bench all          (writes bench_native.json; leave the window in front)
+            2. the browser game with ?bench=all at the end of its address, then SAVE AS FILE:
+               https://beardedamazigh.github.io/dirt-sandbox/?bench=all
+            3. open bench_compare.html and load both files; send both files.
+          The nine scenarios are the browser's own (idle, dig, dozer, haul, water, grains 3k-24k), with the
+          same scripted controls. Also once with --no-vsync (vsync caps both at the screen's refresh rate).
+
+          Ground slumping benchmark (browser method vs new CPU threads vs GPU), takes about a minute:
+            dirt_slump_bench.exe --json slump_bench.json
+          then send slump_bench.json.
+
+          GPU water benchmark (cost of one water tick on your graphics card), takes a few seconds:
+            dirt_water_bench.exe --json water_bench.json
+          then send water_bench.json.
+          TXT
+          (cd preview && 7z a -tzip ../dirt-native-windows.zip . > /dev/null)
+          # The installer (Phase 7.4), built from the same folder; installed, run, updated and removed here first.
+          ver=$(sed -n 's/^project(dirt_native VERSION \([0-9.]*\).*/\1/p' native/CMakeLists.txt)
+          makensis -V2 -DSRC="$(cygpath -w "$PWD/preview")" -DVERSION="$ver" -DBUILD="$GITHUB_RUN_NUMBER" \
+            -DOUT="$(cygpath -w "$PWD")\\DirtSandboxNative-Setup.exe" native/installer/dirt_native.nsi
+          pwsh -NoProfile -File native/installer/test_installer.ps1 -Setup "$(cygpath -w "$PWD/DirtSandboxNative-Setup.exe")" \
+            -Dir "$(cygpath -w "$RUNNER_TEMP")\\dsn_install"
+          tag=native-preview
+          notes="Native engine preview from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}: the game's world and 3D view, the excavator, loaders, dozers, grader, dump trucks and cars driving (docs/NATIVE_PHASE6.md). ci_smoke_frame.bmp, ci_machines_frame.bmp and ci_driving_frame.bmp are the CI smoke runs' last frames (software GPU). Install: DirtSandboxNative-Setup.exe (for your Windows account, no administrator rights; Start menu and desktop shortcuts; uninstall from Installed apps). Or without installing: download dirt-native-windows.zip, unzip, run dirt_native.exe."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_garage_ui.bmp --clobber
+            gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"
+          else
+            gh release create "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_garage_ui.bmp --prerelease --target "$GITHUB_SHA" \
+              --title "Native engine preview (Windows)" --notes "$notes"
+          fi
+
+  linux:
+    # The portable part (the C ABI, browser parity, the diagnostic world) on a second compiler.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+      - name: Configure
+        run: cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release -DDIRT_BUILD_APP=OFF
+      - name: Build
+        run: cmake --build native/build --parallel
+      - name: Tests
+        run: ctest --test-dir native/build --output-on-failure --verbose

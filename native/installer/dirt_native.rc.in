@@ -1,0 +1,28 @@
+// The program's icon (the desktop build's) and its version, shown by Explorer and the taskbar.
+#include <winver.h>
+
+1 ICON "@DIRT_ICON@"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "ProductName", "Dirt Sandbox (native engine)"
+      VALUE "FileDescription", "Dirt Sandbox"
+      VALUE "FileVersion", "@PROJECT_VERSION@"
+      VALUE "ProductVersion", "@PROJECT_VERSION@"
+      VALUE "InternalName", "dirt_native"
+      VALUE "OriginalFilename", "dirt_native.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

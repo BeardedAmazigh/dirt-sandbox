@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dirt Sandbox: benchmark comparison</title>
+<style>
+  :root { color-scheme: dark; --bg: #16140f; --panel: #211e17; --line: #3a352a; --ink: #f1e8d6; --dim: #a89f8c; --amber: #e8b04a; --good: #7fc27a; --bad: #e07a5f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h1 span { color: var(--amber); }
+  p.lead { color: var(--dim); margin: 0 0 22px; }
+  .drops { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 18px; }
+  .drop { border: 1.5px dashed var(--line); border-radius: 10px; padding: 16px; background: var(--panel); min-height: 118px; }
+  .drop.over { border-color: var(--amber); }
+  .drop.ok { border-style: solid; border-color: #5c5340; }
+  .drop h2 { font-size: 14px; margin: 0 0 6px; color: var(--amber); letter-spacing: .03em; }
+  .drop small { color: var(--dim); display: block; margin-top: 6px; }
+  .drop .env { color: var(--dim); font-size: 12px; margin-top: 8px; word-break: break-word; }
+  input[type=file] { color: var(--dim); max-width: 100%; }
+  .notes { background: #2a2418; border-left: 3px solid var(--amber); padding: 10px 14px; border-radius: 6px; margin: 0 0 18px; }
+  .notes:empty { display: none; }
+  .notes li { margin: 2px 0; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  thead th { color: var(--amber); font-weight: 600; font-size: 12px; position: sticky; top: 0; background: var(--bg); }
+  tbody tr.scn td { border-top: 2px solid var(--line); font-weight: 600; color: var(--ink); text-align: left; padding-top: 12px; }
+  td.b, td.n { color: var(--dim); }
+  td.r.good { color: var(--good); font-weight: 600; }
+  td.r.bad { color: var(--bad); font-weight: 600; }
+  .wrap { overflow-x: auto; }
+  .muted { color: var(--dim); }
+  button { background: var(--amber); color: #1d1a14; border: 0; border-radius: 6px; padding: 7px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  .bar { display: flex; gap: 10px; align-items: center; margin: 14px 0; }
+  @media (max-width: 720px) { .drops { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Dirt Sandbox <span>benchmark comparison</span></h1>
+  <p class="lead">The browser build and the native build, same scenarios, same machine. Load both reports: nothing leaves this page.</p>
+
+  <div class="drops">
+    <div class="drop" id="drop-b">
+      <h2>BROWSER REPORT</h2>
+      <input type="file" accept=".json,application/json" id="file-b">
+      <small>From the browser game opened with <b>?bench=all</b> at the end of its address: SAVE AS FILE when it is done.</small>
+      <div class="env" id="env-b"></div>
+    </div>
+    <div class="drop" id="drop-n">
+      <h2>NATIVE REPORT</h2>
+      <input type="file" accept=".json,application/json" id="file-n">
+      <small>From <b>dirt_native.exe --bench all</b>: bench_native.json, beside the program.</small>
+      <div class="env" id="env-n"></div>
+    </div>
+  </div>
+
+  <ul class="notes" id="notes"></ul>
+  <div class="bar"><button id="copy" disabled>COPY AS TEXT</button><span class="muted" id="msg"></span></div>
+  <div class="wrap"><table id="table"></table></div>
+</main>
+<script>
+"use strict";
+const reports = { b: null, n: null };
+
+// What is compared, per scenario: [label, path in a result, higher is better?, digits].
+const ROWS = [
+  ["FPS (average)", r => r.fpsAvg, true, 1],
+  ["FPS (1% low)", r => r.fps1Low, true, 1],
+  ["Simulation speed (1 = real time)", r => r.simSpeed, true, 2],
+  ["Frame time p95 (ms)", r => r.frameMs && r.frameMs.p95, false, 2],
+  ["Physics step, total (ms)", r => r.stepMs && r.stepMs.total && r.stepMs.total.avg, false, 2],
+  ["  grains (ms a step)", r => r.stepMs && r.stepMs.grains && r.stepMs.grains.avg, false, 2],
+  ["  Rapier (ms a step)", r => r.stepMs && r.stepMs.rapier && r.stepMs.rapier.avg, false, 2],
+  ["  machines (ms a step)", r => r.stepMs && r.stepMs.machines && r.stepMs.machines.avg, false, 2],
+  ["  slumping (ms a step)", r => r.stepMs && r.stepMs.relax && r.stepMs.relax.avg, false, 2],
+  ["Main thread: simulation (ms a frame)", r => r.frameCpuMs && r.frameCpuMs.sim, false, 2],
+  ["Main thread: drawing (ms a frame)", r => r.frameCpuMs && r.frameCpuMs.render, false, 2],
+  ["GPU (ms a frame)", r => r.gpuMs && r.gpuMs.avg, false, 2],
+  ["Grains in play (average)", r => r.grains && r.grains.avg, null, 0],
+];
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmt = (v, d) => (typeof v === "number" && isFinite(v)) ? v.toFixed(d) : "–";
+
+function load(side, file) {
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      const j = JSON.parse(rd.result);
+      if (!Array.isArray(j.results)) throw new Error("no \"results\" in it");
+      const native = j.build === "native";
+      if ((side === "n") !== native) {
+        // Put it where it belongs.
+        side = native ? "n" : "b";
+      }
+      reports[side] = j;
+      const e = j.env || {};
+      $("env-" + side).innerHTML = esc([e.gpu, e.cores ? e.cores + " threads" : "", e.canvas, e.mode].filter(Boolean).join(" · ")) +
+        "<br>" + j.results.length + " scenarios";
+      $("drop-" + side).classList.add("ok");
+      render();
+    } catch (err) {
+      $("env-" + side).textContent = "Not a benchmark report: " + err.message;
+    }
+  };
+  rd.readAsText(file);
+}
+
+for (const side of ["b", "n"]) {
+  $("file-" + side).addEventListener("change", e => e.target.files[0] && load(side, e.target.files[0]));
+  const d = $("drop-" + side);
+  d.addEventListener("dragover", e => { e.preventDefault(); d.classList.add("over"); });
+  d.addEventListener("dragleave", () => d.classList.remove("over"));
+  d.addEventListener("drop", e => { e.preventDefault(); d.classList.remove("over"); e.dataTransfer.files[0] && load(side, e.dataTransfer.files[0]); });
+}
+
+function notes() {
+  const out = [], b = reports.b, n = reports.n;
+  if (!b || !n) { if (b || n) out.push("Load the other report too."); return out; }
+  const eb = b.env || {}, en = n.env || {};
+  if (eb.gpu && en.gpu && !String(eb.gpu).toLowerCase().includes(String(en.gpu).toLowerCase().split(" ")[0] || "#"))
+    out.push("The two reports name different GPUs (" + esc(eb.gpu) + " / " + esc(en.gpu) + "). Compare runs from the same machine only.");
+  if (eb.cores && en.cores && String(eb.cores) !== String(en.cores)) out.push("The thread counts differ (" + esc(eb.cores) + " / " + esc(en.cores) + "): not the same machine?");
+  if (String(en.mode || "").startsWith("shortened")) out.push("The native report is a shortened run (--bench-scale): its timings are not comparable.");
+  if (String(en.softwareGpu) === "true") out.push("The native report ran on the software GPU (--warp): its timings say nothing about real hardware.");
+  if (String(eb.mode || "").startsWith("simulation only")) out.push("The browser report ran in simulation-only mode: its frame rates are not meaningful.");
+  const capped = b.results.filter(r => r.fpsAvg > 55 && r.fpsAvg < 62).length + n.results.filter(r => r.fpsAvg > 55 && r.fpsAvg < 62).length;
+  if (capped > 4) out.push("Many scenarios run at about 60 FPS in both: the display's refresh rate caps them (vsync). Where both are capped, compare the step and main-thread times instead, or run the native build with --no-vsync.");
+  out.push("The browser's step total also counts its input, objects and sleeper sections; the native one counts machines, grains, Rapier and slumping (the others are in machines or not separate). The grain counts show whether both carried the same load.");
+  return out;
+}
+
+let text = "";
+function render() {
+  $("notes").innerHTML = notes().map(s => "<li>" + s + "</li>").join("");
+  const b = reports.b, n = reports.n;
+  const names = [];
+  for (const r of [...(b ? b.results : []), ...(n ? n.results : [])]) if (!names.includes(r.name)) names.push(r.name);
+  if (!names.length) { $("table").innerHTML = ""; return; }
+  let h = "<thead><tr><th>Scenario / measure</th><th>Browser</th><th>Native</th><th>Native vs browser</th></tr></thead><tbody>";
+  text = "scenario\tmeasure\tbrowser\tnative\tratio\n";
+  for (const name of names) {
+    const rb = b && b.results.find(r => r.name === name), rn = n && n.results.find(r => r.name === name);
+    h += '<tr class="scn"><td colspan="4">' + esc(name) + ((rb || rn) && (rb || rn).what ? ' <span class="muted" style="font-weight:400">' + esc((rb || rn).what) + "</span>" : "") + "</td></tr>";
+    for (const [label, get, higher, d] of ROWS) {
+      const vb = rb ? get(rb) : undefined, vn = rn ? get(rn) : undefined;
+      if (vb == null && vn == null) continue;
+      let ratio = "–", cls = "";
+      if (typeof vb === "number" && typeof vn === "number" && vb > 0 && vn > 0 && higher !== null) {
+        const better = higher ? vn / vb : vb / vn;  // above 1: the native build does better
+        ratio = better >= 1 ? better.toFixed(2) + "× better" : (1 / better).toFixed(2) + "× worse";
+        cls = better >= 1.05 ? "good" : better <= 0.95 ? "bad" : "";
+        if (cls === "") ratio = "about the same";
+      }
+      h += "<tr><td" + (label.startsWith("  ") ? ' style="padding-left:26px;color:var(--dim)"' : "") + ">" + esc(label.trim()) + '</td><td class="b">' + fmt(vb, d) + '</td><td class="n">' + fmt(vn, d) + '</td><td class="r ' + cls + '">' + ratio + "</td></tr>";
+      text += name + "\t" + label.trim() + "\t" + fmt(vb, d) + "\t" + fmt(vn, d) + "\t" + ratio + "\n";
+    }
+  }
+  $("table").innerHTML = h + "</tbody>";
+  $("copy").disabled = !(b && n);
+}
+
+$("copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(text); $("msg").textContent = "copied"; }
+  catch { $("msg").textContent = "copy blocked by the browser: select the table and copy it"; }
+});
+</script>
+</body>
+</html>

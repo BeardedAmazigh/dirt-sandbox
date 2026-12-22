@@ -1,0 +1,218 @@
+// What every driven machine is to the app and the world loop (Phase 6.5): a body, a step with the driver's
+// controls (before the grains and the world step), a visual update after the physics, a rig drawn at
+// `root`. Also the controls, the collision groups (src/groups.ts) and the register of machines pushed by
+// another's tool (machineContact.ts), which all machines share.
+#pragma once
+
+#include "ffi/dirt.hpp"
+#include "machines/rig.hpp"
+#include "machines/traces.hpp"
+#include "sim/three_math.hpp"
+
+#include <array>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace sim { class Bucket; }
+
+namespace machines {
+
+using three::Mat4;
+using three::Quat;
+using three::Vec3;
+
+/// The driver's controls (ExcavatorInput): throttle W/S, steer A/D (+ right), boom I/K (a truck's tipping).
+struct Input {
+    double throttle = 0, steer = 0, swing = 0, boom = 0, stick = 0, bucket = 0, aux1 = 0, aux2 = 0;
+};
+
+/// Rapier collision groups (src/groups.ts): memberships << 16 | filter.
+namespace groups {
+constexpr uint32_t TERRAIN = 1, VEHICLE = 2, PARTICLE = 4, PROP = 8, TOOL = 16, DEBRIS = 32, DECK = 64;
+constexpr uint32_t g(uint32_t member, uint32_t filter) { return (member << 16) | filter; }
+constexpr uint32_t vehicle = g(VEHICLE, TERRAIN | PARTICLE | PROP | VEHICLE | DECK);
+constexpr uint32_t vehicle_no_ground = g(VEHICLE, PROP | VEHICLE | DECK);
+constexpr uint32_t tyre = g(VEHICLE, PROP | VEHICLE);
+constexpr uint32_t ground_query = g(VEHICLE, TERRAIN | PROP | DECK);
+/// Ray queries for what stands on the ground (boulders, logs, decks), the ground itself read from the height grid.
+constexpr uint32_t prop_query = g(VEHICLE, PROP | DECK);
+/// A transporter's deck and ramps (GROUPS_EXTRA.deck): machines stand on it through their wheel and track rays.
+constexpr uint32_t deck = g(DECK, VEHICLE | PROP | PARTICLE);
+constexpr uint32_t tool = g(TOOL, PARTICLE | PROP | DEBRIS);
+constexpr uint32_t machine_query = g(VEHICLE, VEHICLE);
+/// A crawler dozer's hull and track frames: they crush through dirt clods rather than riding on them.
+constexpr uint32_t crawler = g(VEHICLE, TERRAIN | PROP | VEHICLE | DECK);
+}  // namespace groups
+
+/// The solver contacts of a tool collider's contact pairs (world.contactPairsWith, world.contactPair), as the
+/// machines' propReaction reads them; empty for no collider. The buffer is reused by the next call.
+inline const std::vector<DirtContactPoint>& tool_contacts(dirt::Physics& phys, DirtCollider c) {
+    static thread_local std::vector<DirtContactPoint> buf;
+    buf.clear();
+    if (c == DIRT_NONE) return buf;
+    if (auto r = phys.contacts_with(c, buf); !r) throw std::runtime_error("tool contacts: " + r.error().message);
+    return buf;
+}
+
+/// What props push back on a tool with (propReaction, Tool.react): minus the sum of its contact impulses along
+/// their normals (from the tool to the prop), and the last contact point that took an impulse.
+struct PropPush {
+    three::Vec3 imp, at;
+};
+inline PropPush prop_push(dirt::Physics& phys, DirtCollider c) {
+    PropPush r;
+    for (const auto& k : tool_contacts(phys, c)) {
+        const double sgn = k.flipped ? -1 : 1, j = k.impulse;
+        if (j <= 0) continue;
+        r.imp.x -= double(k.normal[0]) * j * sgn;
+        r.imp.y -= double(k.normal[1]) * j * sgn;
+        r.imp.z -= double(k.normal[2]) * j * sgn;
+        r.at = three::Vec3{k.point[0], k.point[1], k.point[2]};
+    }
+    return r;
+}
+
+/// propLoad.ts onDeck: whether a wheel or track ray's hit is a transporter's deck or ramp (no ruts, prints or
+/// digging there). DIRT_NONE: nothing hit.
+inline bool on_deck(dirt::Physics& phys, DirtCollider c) {
+    if (c == DIRT_NONE) return false;
+    DirtColliderInfo info{};
+    if (!phys.collider_info(std::span(&c, 1), std::span(&info, 1))) return false;
+    return ((info.groups >> 16) & groups::DECK) != 0;
+}
+/// propLoad.ts PropLoad: what machines put on one loose prop this step through their wheel and track rays
+/// (force as applied to the machine, N, and the points it bore at, summed, with their count).
+struct PropLoad { double fx = 0, fy = 0, fz = 0, px = 0, py = 0, pz = 0, n = 0; };
+/// propLoad.ts `loads`: this step's loads by collider, in the order first pressed (a JavaScript Map). The
+/// browser keeps it as module state; so does this, one for the process (the forest takes and clears it each
+/// step, and clears it when it is built).
+class PropLoads {
+public:
+    void press(DirtCollider c, const Vec3& f, const Vec3& p) {
+        PropLoad* l = nullptr;
+        for (auto& e : list_) if (e.first == c) { l = &e.second; break; }
+        if (!l) { list_.emplace_back(c, PropLoad{}); l = &list_.back().second; }
+        l->fx += f.x; l->fy += f.y; l->fz += f.z;
+        l->px += p.x; l->py += p.y; l->pz += p.z; l->n++;
+    }
+    /// takePropLoads: this step's loads, cleared for the next.
+    std::vector<std::pair<DirtCollider, PropLoad>> take() { return std::exchange(list_, {}); }
+    void clear() { list_.clear(); }
+
+private:
+    std::vector<std::pair<DirtCollider, PropLoad>> list_;
+};
+inline PropLoads& prop_loads() {
+    static PropLoads loads;
+    return loads;
+}
+/// propLoad.ts pressProp: a machine bears on collider c with force f (N, as applied to the machine) at point p;
+/// only a dynamic body's collider takes it.
+inline void press_prop(dirt::Physics& phys, DirtCollider c, const Vec3& f, const Vec3& p) {
+    if (c == DIRT_NONE) return;
+    DirtColliderInfo info{};
+    if (!phys.collider_info(std::span(&c, 1), std::span(&info, 1)) || info.body == DIRT_NONE || !info.dynamic) return;
+    prop_loads().press(c, f, p);
+}
+/// propLoad.ts surfaceVel: the velocity of what a wheel or track stands on at point p: zero on the ground, a
+/// moving body's own there (a transporter's deck), so a machine parked on a moving deck rides along with it.
+inline three::Vec3 surface_vel(dirt::Physics& phys, DirtCollider c, const three::Vec3& p) {
+    if (c == DIRT_NONE) return {0, 0, 0};
+    DirtColliderInfo info{};
+    if (!phys.collider_info(std::span(&c, 1), std::span(&info, 1)) || !info.dynamic) return {0, 0, 0};
+    const float in[3] = {float(p.x), float(p.y), float(p.z)};
+    float out[3] = {0, 0, 0};
+    if (!phys.velocity_at_points(info.body, in, out)) return {0, 0, 0};
+    return {out[0], out[1], out[2]};
+}
+
+/// Machines being pushed by another's tool just now (body -> steps left): a parked truck lets its brakes
+/// off while it is pushed (machineContact.ts `pushed`, shared by every machine in the world).
+class PushedRegistry {
+public:
+    /// beingPushed: whether a body is being pushed (counts down once per step it is asked).
+    bool being_pushed(DirtBody b) {
+        auto it = left_.find(b);
+        if (it == left_.end() || it->second == 0) return false;
+        if (it->second <= 1) left_.erase(it);
+        else --it->second;
+        return true;
+    }
+    void set(DirtBody b, int steps) { left_[b] = steps; }
+    void clear() { left_.clear(); }
+
+private:
+    std::unordered_map<DirtBody, int> left_;
+};
+
+/// The triangles of a node's subtree in the node's own frame, as GranularSim's BucketShape gathers them from
+/// the world matrices as they stand (meshes drawn instanced left out): 9 values a triangle.
+inline std::vector<double> subtree_tris(Rig& rig, int node) {
+    Mat4 inv = rig.at(node).world;
+    inv.invert();
+    std::vector<double> tris;
+    std::vector<int> stack{node};
+    while (!stack.empty()) {
+        const int i = stack.back();
+        stack.pop_back();
+        const Node& n = rig.at(i);
+        if (n.mesh >= 0 && rig.meshes[size_t(n.mesh)].instances.empty()) {
+            Mat4 m;
+            m.multiply_matrices(inv, n.world);
+            const auto& pos = rig.meshes[size_t(n.mesh)].geo.position;
+            for (size_t k = 0; k + 3 <= pos.size(); k += 3) {
+                Vec3 v{pos[k], pos[k + 1], pos[k + 2]};
+                v.apply_matrix4(m);
+                tris.insert(tris.end(), {v.x, v.y, v.z});
+            }
+        }
+        for (size_t c = n.children.size(); c-- > 0;) stack.push_back(n.children[c]);
+    }
+    return tris;
+}
+
+/// A world matrix's translation (getWorldPosition).
+inline Vec3 world_pos(const Mat4& m) { return {m.e[12], m.e[13], m.e[14]}; }
+/// A world matrix's rotation (getWorldQuaternion).
+inline Quat world_quat(const Mat4& m) {
+    Vec3 p, s;
+    Quat q;
+    m.decompose(p, q, s);
+    return q;
+}
+
+class Machine {
+public:
+    virtual ~Machine() = default;
+    Machine() = default;
+    Machine(const Machine&) = delete;
+    Machine& operator=(const Machine&) = delete;
+    /// One fixed step with the driver's controls (before the grains and the world step).
+    virtual void step(double dt, const Input& in) = 0;
+    /// After the physics: the root and the rig's pose (and any drawn-only motion).
+    virtual void update_visual() = 0;
+    /// The machine's rig (drawn at `root`).
+    virtual Rig& model() = 0;
+    /// The body's translation as Rapier has it (f32).
+    virtual std::array<double, 3> translation() const = 0;
+    /// Ground speed (m/s), from the velocities read at the last step.
+    virtual double speed() const = 0;
+    /// How fast the machine swings or steers (the browser's `swingSpeed`): the trees and props count a
+    /// machine as moving while it does.
+    virtual double swing_speed() const { return 0; }
+    /// Its digging tools (the browser's `tools`), in order; none for a machine without.
+    virtual std::vector<sim::Bucket*> tools() { return {}; }
+
+    DirtBody body = DIRT_NONE;
+    Mat4 root;  // the machine's frame in the world (the browser's root group), from the body's pose
+    /// The world's register of machines pushed by tools (machineContact.ts beingPushed); null: none.
+    PushedRegistry* pushed = nullptr;
+    /// The world's tyre and track prints (traces.ts `traces`); null: none printed.
+    Traces* traces = nullptr;
+};
+
+}  // namespace machines

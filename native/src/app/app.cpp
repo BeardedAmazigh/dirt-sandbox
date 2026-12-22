@@ -1,0 +1,1675 @@
+#include "app/app.hpp"
+#include "app/hud.hpp"
+#include "app/screens.hpp"
+
+#include "profile.hpp"
+#include "terrain/mapgen.hpp"
+
+#include <SDL3/SDL.h>
+#include <imgui.h>
+#include <imgui_impl_dx12.h>
+#include <imgui_impl_sdl3.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <thread>
+#include <numbers>
+
+namespace app {
+namespace {
+constexpr uint32_t kFrames = gpu::FrameRing::kFrames;
+constexpr uint32_t kMaxBodies = 64;
+constexpr double kStep = 1.0 / 60;
+constexpr int kMaxStepsPerFrame = 4;
+constexpr float kViewCentreX = 4.f, kViewCentreZ = 0.f;  // between the Rapier tile (0, 0) and the grains (8, 0)
+constexpr uint32_t kMaxViewGrains = 32768;  // sim::grain::MAX
+
+std::string err(const gpu::Error& e) { return gpu::describe(e); }
+std::string err(const dirt::Error& e) { return std::format("{} ({})", e.message, dirt::status_name(e.status)); }
+
+struct DiagConstants {
+    uint32_t width, height, n_bodies, cells;
+    float extent, metres_per_px, centre_x, centre_z;
+    uint32_t n_grains;
+    float grain_r, pad[2];
+};
+static_assert(sizeof(DiagConstants) == 12 * 4);
+
+float metres_per_px(uint32_t w, uint32_t h) { return std::max(19.f / float(w), 10.f / float(h)); }
+
+// ImGui allocates its textures' descriptors from the app's shader-visible heap.
+void imgui_alloc(ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu) {
+    auto* heap = static_cast<gpu::DescriptorHeap*>(info->UserData);
+    auto s = heap->alloc();
+    *cpu = s ? s->cpu : D3D12_CPU_DESCRIPTOR_HANDLE{};
+    *gpu = s ? s->gpu : D3D12_GPU_DESCRIPTOR_HANDLE{};
+}
+void imgui_free(ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE cpu, D3D12_GPU_DESCRIPTOR_HANDLE) {
+    auto* heap = static_cast<gpu::DescriptorHeap*>(info->UserData);
+    const auto first = heap->at(0).cpu.ptr;
+    const auto stride = heap->at(1).cpu.ptr - first;
+    heap->free(static_cast<uint32_t>((cpu.ptr - first) / stride));
+}
+
+std::string json_escape(std::string_view s) {
+    std::string o;
+    for (char c : s) {
+        if (c == '"' || c == '\\') o += '\\';
+        if (static_cast<unsigned char>(c) < 0x20) continue;
+        o += c;
+    }
+    return o;
+}
+}  // namespace
+
+std::expected<std::unique_ptr<App>, std::string> App::create(const Options& o) {
+    std::unique_ptr<App> a(new App());
+    if (auto r = a->init(o); !r) return std::unexpected(r.error());
+    return a;
+}
+
+std::expected<void, std::string> App::init(const Options& o) {
+    ZoneScoped;
+    opt_ = o;
+
+    // ---- The Rust libraries first: nothing else matters if the boundary is wrong.
+    if (auto r = dirt::check_abi(); !r) return std::unexpected("Rust library: " + err(r.error()));
+    versions_ = std::string(dirt::versions());
+    if (o.diag) {
+        auto w = DiagWorld::create(o.grains);
+        if (!w) return std::unexpected("diagnostic world: " + err(w.error()));
+        world_.emplace(std::move(*w));
+    }
+
+    // ---- Window
+    if (!SDL_Init(SDL_INIT_VIDEO)) return std::unexpected(std::string("SDL_Init: ") + SDL_GetError());
+    window_ = SDL_CreateWindow(o.diag ? "Dirt Sandbox (native, Phase 2 diagnostics)" : "Dirt Sandbox (native, Phase 6 view)",
+                               int(o.width), int(o.height),
+                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!window_) return std::unexpected(std::string("SDL_CreateWindow: ") + SDL_GetError());
+    auto hwnd = static_cast<HWND>(
+        SDL_GetPointerProperty(SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    if (!hwnd) return std::unexpected("the window has no HWND");
+    int pw = 0, ph = 0;
+    SDL_GetWindowSizeInPixels(window_, &pw, &ph);
+
+    // ---- GPU
+    auto dev = gpu::Device::create({o.warp, o.debug, o.adapter});
+    if (!dev) return std::unexpected("Direct3D 12: " + err(dev.error()));
+    dev_.emplace(std::move(*dev));
+    auto& d = *dev_;
+    gpu_warnings_ = gpu::req::check(gpu::caps_of(d.info(), true)).warnings;
+    integrated_ = gpu::req::integrated(gpu::caps_of(d.info(), true));
+    for (const auto& w : gpu_warnings_) std::fprintf(stderr, "graphics: %s\n", w.c_str());
+    auto ring = gpu::FrameRing::create(d.raw());
+    if (!ring) return std::unexpected(err(ring.error()));
+    ring_.emplace(std::move(*ring));
+    auto swap = gpu::Swapchain::create(d, hwnd, uint32_t(std::max(pw, 1)), uint32_t(std::max(ph, 1)));
+    if (!swap) return std::unexpected(err(swap.error()));
+    swap_.emplace(std::move(*swap));
+    auto srv = gpu::DescriptorHeap::create(d.raw(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 64, true);
+    if (!srv) return std::unexpected(err(srv.error()));
+    srv_.emplace(std::move(*srv));
+    auto timer = gpu::GpuTimer::create(d);
+    if (!timer) return std::unexpected(err(timer.error()));
+    timer_.emplace(std::move(*timer));
+
+    auto blit = gpu::fullscreen_pipeline(d.raw(), gpu::shaders::blit_vs(), gpu::shaders::blit_ps(),
+                                         gpu::Swapchain::kFormat, L"blit");
+    if (!blit) return std::unexpected(err(blit.error()));
+    blit_ = std::move(*blit);
+
+    auto uav = srv_->alloc();
+    auto srv_slot = srv_->alloc();
+    if (!uav || !srv_slot) return std::unexpected("descriptor heap");
+    scene_uav_ = *uav;
+    scene_srv_ = *srv_slot;
+    if (auto r = create_scene_texture(swap_->width(), swap_->height()); !r) return std::unexpected(err(r.error()));
+
+    gpu_usage_ = std::make_unique<GpuUsage>();
+    if (!o.trace.empty()) {
+        trace_.open(o.trace);
+        if (!trace_) return std::unexpected("cannot write the trace file " + o.trace);
+        trace_ << "frame,wall_ms,cpu_ms,world_ms,steps,gpu_ms,gpu_busy_percent,grains\n";
+    }
+    if (!o.diag) {
+        if (auto r = init_world(); !r) return r;
+    } else {
+        auto diag = gpu::compute_pipeline(d.raw(), gpu::shaders::diagnostic_cs(), L"diagnostic view");
+        auto grains = gpu::compute_pipeline(d.raw(), gpu::shaders::diagnostic_grains_cs(), L"diagnostic grains");
+        if (!diag) return std::unexpected(err(diag.error()));
+        if (!grains) return std::unexpected(err(grains.error()));
+        diag_ = std::move(*diag);
+        grains_ = std::move(*grains);
+        // Upload buffers. The heights never change: written once.
+        auto hs = world_->heights();
+        auto heights = d.buffer(hs.size_bytes(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                D3D12_RESOURCE_FLAG_NONE, L"heights");
+        auto bodies = d.buffer(kFrames * kMaxBodies * 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                               D3D12_RESOURCE_FLAG_NONE, L"bodies");
+        auto gbuf = d.buffer(uint64_t(kFrames) * std::max(o.grains, 1u) * 16, D3D12_HEAP_TYPE_UPLOAD,
+                             D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, L"grains");
+        if (!heights) return std::unexpected(err(heights.error()));
+        if (!bodies) return std::unexpected(err(bodies.error()));
+        if (!gbuf) return std::unexpected(err(gbuf.error()));
+        heights_ = std::move(*heights);
+        bodies_ = std::move(*bodies);
+        grains_buf_ = std::move(*gbuf);
+        void* p = nullptr;
+        D3D12_RANGE none{0, 0};
+        if (auto r = gpu::check(heights_.res->Map(0, &none, &p), "Map heights"); !r) return std::unexpected(err(r.error()));
+        std::memcpy(p, hs.data(), hs.size_bytes());
+        heights_.res->Unmap(0, nullptr);
+        if (auto r = gpu::check(bodies_.res->Map(0, &none, &p), "Map bodies"); !r) return std::unexpected(err(r.error()));
+        bodies_map_ = static_cast<float*>(p);
+        if (auto r = gpu::check(grains_buf_.res->Map(0, &none, &p), "Map grains"); !r) return std::unexpected(err(r.error()));
+        grains_map_ = static_cast<float*>(p);
+    }
+
+    // ---- Dear ImGui
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::StyleColorsDark();
+    fonts_ = hud::load_fonts();
+    if (!ImGui_ImplSDL3_InitForD3D(window_)) return std::unexpected("ImGui SDL3 backend");
+    ImGui_ImplDX12_InitInfo ii;
+    ii.Device = d.raw();
+    ii.CommandQueue = d.queue();
+    ii.NumFramesInFlight = int(kFrames);
+    ii.RTVFormat = gpu::Swapchain::kFormat;
+    ii.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    ii.UserData = &*srv_;
+    ii.SrvDescriptorHeap = srv_->raw();
+    ii.SrvDescriptorAllocFn = imgui_alloc;
+    ii.SrvDescriptorFreeFn = imgui_free;
+    if (!ImGui_ImplDX12_Init(&ii)) return std::unexpected("ImGui Direct3D 12 backend");
+    imgui_ = true;
+    return {};
+}
+
+std::expected<void, std::string> App::update_props() {
+    // The props' bodies where they are: the renderer places the movers, the loose things and the broken pieces.
+    auto poses = [this](auto& list, std::vector<float>& out) -> dirt::Result<> {
+        prop_bodies_.clear();
+        for (const auto& e : list) prop_bodies_.push_back(e.body);
+        out.resize(prop_bodies_.size() * 7);
+        return sim_->physics().read_poses(prop_bodies_, out);
+    };
+    if (auto r = poses(props_->movers, mover_poses_); !r) return std::unexpected("props: " + r.error().message);
+    if (auto r = poses(props_->loose, loose_poses_); !r) return std::unexpected("props: " + r.error().message);
+    if (auto r = poses(props_->debris, debris_poses_); !r) return std::unexpected("props: " + r.error().message);
+    renderer_->set_prop_poses(*props_, mover_poses_, loose_poses_, debris_poses_);
+    return {};
+}
+
+std::expected<void, std::string> App::init_world() {
+    ZoneScopedN("World init");
+    auto& d = *dev_;
+    jobs_ = std::make_unique<core::Jobs>();
+    sim::World::Options wo{jobs_.get(), 4, {}};
+    if (!opt_.cpu_grains)
+        wo.backend = [this](sim::GrainGround g) -> dirt::Result<std::unique_ptr<sim::GrainBackend>> {
+            auto r = gpu::GpuGrains::create(*dev_, sim::grain::params(), std::move(g));
+            if (!r) return std::unexpected(dirt::Error{DIRT_ERR_INVALID, "GPU grain solver: " + gpu::describe(r.error())});
+            gpu_grains_ = r->get();
+            return std::unique_ptr<sim::GrainBackend>(std::move(*r));
+        };
+    auto w = sim::World::create(mapgen::build_map(jobs_.get()), std::move(wo));
+    if (!w) return std::unexpected("world: " + err(w.error()));
+    sim_ = std::move(*w);
+    auto wg = gpu::WorldGpu::create(d, *ring_, *sim_);
+    if (!wg) return std::unexpected("world (GPU): " + err(wg.error()));
+    wgpu_ = std::move(*wg);
+    // The model packs, in models/ beside the program.
+    const char* base = SDL_GetBasePath();
+    const std::string models = std::string(base ? base : "") + "models";
+    auto rd = Renderer::create(d, *ring_, *srv_, *sim_, jobs_.get(), swap_->width(), swap_->height(), models);
+    if (!rd) return std::unexpected("3D view: " + err(rd.error()));
+    renderer_ = std::move(*rd);
+    // As main.ts: the forest first (its trunks on one fixed body), on the trees the renderer placed.
+    if (const auto* veg = renderer_->vegetation(); veg && !renderer_->trees().empty()) {
+        try {
+            forest_ = std::make_unique<scenery::Forest>(sim_->physics(), sim_->terrain(), renderer_->trees(), *veg, [this] {
+                return std::uniform_real_distribution<double>(0, 1)(random_);
+            });
+        } catch (const std::exception& e) {
+            return std::unexpected(std::string("forest: ") + e.what());
+        }
+    }
+    // As main.ts: the boulders (bodies, asleep where they are seated) and the bedded rocks before the machines;
+    // the boulders surface after each physics step.
+    if (const auto shapes = renderer_->rock_shapes(); !shapes.empty()) {
+        try {
+            boulders_ = std::make_unique<scenery::Boulders>(sim_->physics(), sim_->terrain(), shapes);
+            rocks_ = std::make_unique<scenery::Rocks>(sim_->physics(), sim_->terrain(), shapes);
+        } catch (const std::exception& e) {
+            return std::unexpected(std::string("boulders: ") + e.what());
+        }
+    }
+    // As main.ts: the props (the yard, the farm, the fences, the power line, the bridge) before the machines.
+    try {
+        props_ = std::make_unique<scenery::Props>(sim_->physics(), sim_->terrain());
+        crops_ = std::make_unique<scenery::Crops>(sim_->terrain());
+    } catch (const std::exception& e) {
+        return std::unexpected(std::string("props: ") + e.what());
+    }
+    if (auto r = renderer_->set_props(*ring_, *props_, *crops_); !r) return std::unexpected("props (meshes): " + err(r.error()));
+    // As main.ts: the grass and flowers round the view, the bushes over the map.
+    cover_ = std::make_unique<scenery::GroundCover>(sim_->terrain());
+    if (auto r = update_props(); !r) return std::unexpected(r.error());
+    // After each physics step, as main.ts: the boulders surface, then the forest (trees smashed, struck, dug
+    // out; logs bent and broken), then the props (what the machines broke).
+    sim_->after_physics = [this](sim::World& world) {
+        if (boulders_) boulders_->surface(world.terrain(), sim::World::STEP);
+        if (forest_) forest_->step(sim::World::STEP, tree_hitters_);
+        if (props_) props_->step(sim::World::STEP, tree_hitters_);
+    };
+    // The driving machines on the fleet's rigs, stepped where the browser steps its machines.
+    if (auto* fleet = renderer_->fleet()) {
+        try {
+            driven_ = std::make_unique<machines::Driven>(*sim_, *fleet);
+        } catch (const std::exception& e) {
+            return std::unexpected(std::string("machines: ") + e.what());
+        }
+        if (driven_->empty()) driven_.reset();
+    }
+    // The prints (traces.ts): one set on this ground, touched by every machine's tyres and tracks, drawn from now on.
+    traces_.attach([this](double x, double z) { return sim_->terrain().height_at(x, z); });
+    if (driven_)
+        for (const auto& e : driven_->entries()) e.machine->traces = &traces_;
+    if (auto r = renderer_->set_traces(*ring_, traces_); !r) return std::unexpected("prints: " + err(r.error()));
+    // The stones the machines turn up come out as boulders; the grains report the native soil buckets cut.
+    if (driven_ && boulders_) {
+        driven_->stones().spawn_boulder = [this](double x, double y, double z, double s, double vx, double vy, double vz) {
+            return boulders_->spawn(x, y, z, s, vx, vy, vz) != nullptr;
+        };
+        sim_->grains().on_native_cut = [this](double x, double y, double z, double vol, double spread) {
+            driven_->stones().from_bucket(x, y, z, vol, spread);
+        };
+    }
+    // What fells trees and breaks props (main.ts treeHitters): every machine's tools, then the machines that have none.
+    if (driven_) {
+        sim::World& W = *sim_;
+        for (const auto& e : driven_->entries())
+            for (sim::Bucket* bk : e.machine->tools())
+                tree_hitters_.push_back({e.machine->body,
+                                         [&W, bk](double x, double z, double r, double y0, double y1) { return W.grains().bucket_touches(*bk, x, z, r, y0, y1); },
+                                         [bk] { return machines::world_pos(bk->world); }, [m = e.machine.get()] { return m->swing_speed(); }});
+        for (const auto& e : driven_->entries())
+            if (e.machine->tools().empty())
+                tree_hitters_.push_back({e.machine->body, [](double, double, double, double, double) { return false; },
+                                         [m = e.machine.get(), &W] {
+                                             float p[7];
+                                             (void)W.physics().read_poses(std::span(&m->body, 1), p);
+                                             return three::Vec3{p[0], p[1], p[2]};
+                                         },
+                                         [m = e.machine.get()] { return m->swing_speed(); }});
+    }
+    if (forest_) sim_->before_physics = [this](sim::World&) { forest_->before_step(tree_hitters_); };
+    // --bench: the browser's scenarios drive the machines (their controls follow the fixed steps, bench.ts).
+    if (!opt_.bench.empty()) {
+        if (!driven_) return std::unexpected("--bench needs the machines (models/ beside dirt_native.exe)");
+        bench_ = std::make_unique<bench::Bench>(*sim_, *driven_, opt_.bench, opt_.bench_scale);
+        if (!bench_->unknown().empty()) return std::unexpected("--bench: no scenario called " + bench_->unknown()[0]);
+        sim_->after_step = [this](sim::World&) { bench_->after_step(); };
+    }
+    sim_->before_step = [this](sim::World& world) {
+        // The scripted trench (a test scene, not gameplay) runs only in the smoke runs, which check it.
+        if (opt_.smoke_frames) demo_(world, world.stats().steps);
+        if (bench_ && driven_) {
+            // main.ts: the benchmark's controls replace the player's, then the active machine's gear applies.
+            controls_ = bench_->before_step();
+            hud::apply_gear(driven_->active(), gears_[driven_->active_index()], controls_);
+        }
+        if (driven_) driven_->step(sim::World::STEP, controls_);
+    };
+    follow_ = opt_.drive && driven_;
+    if (driven_) gears_.assign(driven_->size(), {});
+    // The sound: sounds/ beside the program; a device unless this is a smoke run (which renders it into nothing).
+    if (driven_) {
+        const char* sb = SDL_GetBasePath();
+        sound_ = GameSound::create(std::string(sb ? sb : "") + "sounds", *driven_, !opt_.smoke_frames, sound_error_);
+        if (!sound_error_.empty()) SDL_Log("sound: %s", sound_error_.c_str());
+    }
+    show_overlay_ = !driven_;  // the engine's diagnostics on F1 once there is a game HUD
+    // The player's settings (smoke runs keep the defaults, and save nothing).
+    if (!opt_.smoke_frames && !bench_) settings_ = Settings::load();  // a benchmark runs on the defaults, as every run
+    if (!opt_.graphics.empty()) settings_.quality = opt_.graphics;
+    apply_settings();
+    // The garage at the start, behind the loading screen while the machines' pictures are taken (not in smoke
+    // runs, unless --garage).
+    if (driven_ && !bench_ && (!opt_.smoke_frames || opt_.garage)) {
+        for (size_t i = 0; i < driven_->size(); ++i) {
+            auto& e = driven_->at(i);
+            screens::Card c;
+            c.info = hud::info_of(e);
+            if (auto mp = sim_->physics().read_mass_props(e.machine->body)) c.mass_t = (*mp)[0] / 1000.0;
+            cards_.push_back(c);
+        }
+        constexpr uint32_t kW = 156 * 2, kH = 96 * 2;
+        auto t = d.texture2d(kW, kH * uint32_t(cards_.size()), DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE,
+                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"machine pictures");
+        auto slot = srv_->alloc();
+        if (t && slot && swap_->width() >= kW && swap_->height() >= kH) {
+            thumbs_ = std::move(*t);
+            D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+            sv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            // The view's alpha says what each pixel shows (scene.hlsl): the pictures are opaque.
+            sv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(0, 1, 2, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1);
+            sv.Texture2D.MipLevels = 1;
+            d.raw()->CreateShaderResourceView(thumbs_.get(), &sv, slot->cpu);
+            for (size_t i = 0; i < cards_.size(); ++i) {
+                cards_[i].picture = ImTextureID(slot->gpu.ptr);
+                cards_[i].uv0 = {0, float(i) / float(cards_.size())};
+                cards_[i].uv1 = {1, float(i + 1) / float(cards_.size())};
+            }
+            shooting_ = true;
+        }
+        garage_.open = true;
+        garage_.selected = driven_->active_index();
+        radii_.assign(driven_->size(), 0);
+    }
+    // The camera starts on the demo's trench, as the browser's starts on the excavator (--look: elsewhere, from
+    // farther away).
+    if (opt_.look) cam_.dist = 28;
+    {
+        const auto [ax, az] = look_at_xz();
+        cam_.target = {ax, sim_->terrain().height_at(ax, az) + 2.2, az};
+    }
+    auto gb = d.buffer(uint64_t(kFrames) * kMaxViewGrains * 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                       D3D12_RESOURCE_FLAG_NONE, L"view grains");
+    if (!gb) return std::unexpected(err(gb.error()));
+    view_grains_buf_ = std::move(*gb);
+    void* p = nullptr;
+    D3D12_RANGE none{0, 0};
+    if (auto r = gpu::check(view_grains_buf_.res->Map(0, &none, &p), "Map view grains"); !r) return std::unexpected(err(r.error()));
+    view_grains_map_ = static_cast<float*>(p);
+    return {};
+}
+
+App::~App() {
+    if (dev_) (void)dev_->wait_idle();
+    if (imgui_) {
+        ImGui_ImplDX12_Shutdown();
+        ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+    }
+    if (bodies_map_) bodies_.res->Unmap(0, nullptr);
+    if (grains_map_) grains_buf_.res->Unmap(0, nullptr);
+    if (view_grains_map_) view_grains_buf_.res->Unmap(0, nullptr);
+    // The world's GPU half and its grain solver go before the device.
+    renderer_.reset();
+    wgpu_.reset();
+    sim_.reset();
+    // GPU objects go before the window they present to.
+    swap_.reset();
+    if (window_) SDL_DestroyWindow(window_);
+    SDL_Quit();
+}
+
+gpu::Result<> App::create_scene_texture(uint32_t w, uint32_t h) {
+    auto t = dev_->texture2d(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"diagnostic view");
+    if (!t) return std::unexpected(t.error());
+    scene_ = std::move(*t);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
+    u.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    u.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    dev_->raw()->CreateUnorderedAccessView(scene_.get(), nullptr, &u, scene_uav_.cpu);
+    D3D12_SHADER_RESOURCE_VIEW_DESC s{};
+    s.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    s.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    s.Texture2D.MipLevels = 1;
+    dev_->raw()->CreateShaderResourceView(scene_.get(), &s, scene_srv_.cpu);
+    return {};
+}
+
+int App::run() {
+    uint64_t last = SDL_GetPerformanceCounter();
+    const double freq = double(SDL_GetPerformanceFrequency());
+    while (!quit_) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            ImGui_ImplSDL3_ProcessEvent(&e);
+            switch (e.type) {
+                case SDL_EVENT_QUIT:
+                case SDL_EVENT_WINDOW_CLOSE_REQUESTED: quit_ = true; break;
+                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
+                    const uint32_t w = uint32_t(std::max(e.window.data1, 1)), h = uint32_t(std::max(e.window.data2, 1));
+                    if (auto r = swap_->resize(*dev_, w, h); !r) {
+                        failures_.push_back("resize: " + err(r.error()));
+                        quit_ = true;
+                    } else if (auto r2 = create_scene_texture(w, h); !r2) {
+                        failures_.push_back("resize: " + err(r2.error()));
+                        quit_ = true;
+                    } else if (renderer_) {
+                        if (auto r3 = renderer_->resize(w, h); !r3) {
+                            failures_.push_back("resize: " + err(r3.error()));
+                            quit_ = true;
+                        }
+                    }
+                    break;
+                }
+                case SDL_EVENT_MOUSE_MOTION:
+                    // Orbit with either button held, as the browser (input.ts).
+                    if ((e.motion.state & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK)) && !ImGui::GetIO().WantCaptureMouse)
+                        cam_.orbit(e.motion.xrel * settings_.sensitivity,
+                                   e.motion.yrel * settings_.sensitivity * (settings_.invert_y ? -1 : 1), 0);
+                    break;
+                case SDL_EVENT_MOUSE_WHEEL:
+                    // A wheel notch is about 100 pixels of the browser's deltaY (positive away from the user).
+                    if (!ImGui::GetIO().WantCaptureMouse) cam_.orbit(0, 0, -e.wheel.y * 100.0);
+                    break;
+                case SDL_EVENT_KEY_DOWN:
+                    if (e.key.key == SDLK_ESCAPE) escape();
+                    else if (e.key.key == SDLK_F1) show_overlay_ = !show_overlay_;
+                    else if (driven_ && !world_ && (loading() || menu_.open)) {
+                        // The menu takes its own keys; the loading screen none.
+                    } else if (driven_ && !world_ && garage_.open) {
+                        // welcome.ts: arrows browse the fleet, Enter drives the one chosen.
+                        const auto sc = e.key.scancode;
+                        const size_t n = cards_.size();
+                        if ((sc == SDL_SCANCODE_RIGHT || sc == SDL_SCANCODE_LEFT) && n) {
+                            garage_.selected = (garage_.selected + (sc == SDL_SCANCODE_RIGHT ? 1 : n - 1)) % n;
+                            garage_.scroll = true;
+                            driven_->select(garage_.selected);
+                        } else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER) drive_selected();
+                    }
+                    else if (e.key.key == SDLK_R && world_) (void)world_->reset();
+                    else if ((e.key.scancode == SDL_SCANCODE_V || e.key.scancode == SDL_SCANCODE_TAB) && driven_) {
+                        driven_->next();  // the browser's machine switch (input.ts: KeyV, Tab)
+                        follow_ = true;
+                    } else if (e.key.key == SDLK_F2 || (e.key.key == SDLK_V && !driven_)) opt_.vsync = !opt_.vsync;
+                    else if (e.key.scancode == SDL_SCANCODE_X && !e.key.repeat) {  // input.ts: KeyX
+                        settings_.contours = !settings_.contours;
+                        settings_changed();
+                    }
+                    else if (e.key.scancode == SDL_SCANCODE_C && driven_ && driven_->active().backhoe)
+                        driven_->active().backhoe->toggle_seat();  // input.ts: KeyC turns the seat round
+                    else if (driven_ && !e.key.repeat) {
+                        // input.ts: Digit1-4 gears, KeyF cruise, KeyR reset, KeyH help, KeyM mute (by key position).
+                        auto& g = gears_[driven_->active_index()];
+                        const auto sc = e.key.scancode;
+                        if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_4) g.gear = int(sc - SDL_SCANCODE_1) + 1;
+                        else if (sc == SDL_SCANCODE_F) g.cruise = !g.cruise;
+                        else if (sc == SDL_SCANCODE_R) hud::reset_machine(*sim_, driven_->active());
+                        else if (sc == SDL_SCANCODE_H) help_ = !help_;
+                        else if (sc == SDL_SCANCODE_M) {
+                            settings_.muted = !settings_.muted;
+                            settings_changed();
+                        }
+                    }
+                    break;
+                default: break;
+            }
+        }
+        if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) {
+            SDL_Delay(16);
+            last = SDL_GetPerformanceCounter();
+            continue;
+        }
+        const uint64_t now = SDL_GetPerformanceCounter();
+        const double wall_ms = double(now - last) * 1000.0 / freq;                // measured, in every mode
+        wall_s_ = wall_ms / 1000.0;
+        // Smoke runs are deterministic; the menu holds the game still (main.ts: nothing simulated, still drawn).
+        const double dt = menu_.open ? 0.0 : opt_.smoke_frames ? kStep : double(now - last) / freq;
+        last = now;
+        const uint64_t steps_before = steps_;
+        if (auto r = frame(dt); !r) {
+            failures_.push_back("frame: " + err(r.error()));
+            // A lost device (driver reset, hang, card removed) says why, in words, rather than closing silently.
+            if (const HRESULT why = dev_->removed_reason(); why != S_OK) {
+                device_lost_ = gpu::req::removed_reason(uint32_t(why));
+                failures_.push_back("device lost: " + device_lost_);
+                const auto msg = gpu::req::removed_message(uint32_t(why), dev_->info().vendor_id);
+                std::fprintf(stderr, "%s\n", msg.c_str());
+                if (!opt_.smoke_frames) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Dirt Sandbox", msg.c_str(), window_);
+            }
+            break;
+        }
+        ++frames_;
+        const double ms = double(SDL_GetPerformanceCounter() - now) * 1000.0 / freq;
+        cpu_frame_ms_ += (ms - cpu_frame_ms_) * 0.05;
+        frame_ms_ += (wall_ms - frame_ms_) * 0.05;
+        measure(wall_ms, ms, steps_before);
+        // Automatic resolution (main.ts): not while a menu, the garage or the loading screen is up (their frames
+        // say little), nor in smoke runs and benchmarks (held, as bench.ts holds it).
+        if (auto_scale_ && renderer_ && !bench_ && !opt_.smoke_frames && !menu_.open && !garage_.open && !loading() && wall_ms < 500 &&
+            auto_scale_->update(wall_ms / 1000, std::max(0.0, ms - wait_ms_))) {
+            set_render_scale(auto_scale_->scale);
+            menu_.auto_level = quality::auto_label(*preset_, auto_scale_->scale);
+        }
+        if (bench_) {
+            bench_frame(wall_ms, ms);
+            if (bench_->done()) break;
+        }
+        if (opt_.smoke_frames && frames_ >= opt_.smoke_frames) break;
+        FrameMark;
+    }
+
+    if (opt_.smoke_frames) {
+        if (auto r = capture_check(); !r) failures_.push_back("capture: " + err(r.error()));
+        smoke_checks();
+    }
+    const int code = failures_.empty() ? 0 : 1;
+    write_report(code);
+    return code;
+}
+
+void App::read_controls() {
+    // input.ts: W/S throttle, A/D steer, E/Q swing, I/K the boom (a dump truck's body), J/L the stick, U/O
+    // the bucket, by key position (event.code), so the same keys on AZERTY. With --drive, the first machine drives itself.
+    controls_ = {};
+    if (!driven_) return;
+    // In the garage and while loading the machines stand idle (main.ts: idle input while not playing).
+    if (garage_.open || loading()) return;
+    read_keys();
+    // main.ts applyGear: the active machine's gear and cruise control.
+    hud::apply_gear(driven_->active(), gears_[driven_->active_index()], controls_);
+}
+
+void App::read_keys() {
+    if (bench_) return;  // the benchmark's controls, set each step
+    if (opt_.drive) {
+        controls_.throttle = 1;
+        controls_.steer = 0.25;  // D a quarter: a gentle turn, clear of the HT-30
+        return;
+    }
+    if (ImGui::GetIO().WantCaptureKeyboard) return;
+    const bool* k = SDL_GetKeyboardState(nullptr);
+    auto axis = [&](SDL_Scancode neg, SDL_Scancode pos) { return (k[pos] ? 1.0 : 0.0) - (k[neg] ? 1.0 : 0.0); };
+    controls_.throttle = axis(SDL_SCANCODE_S, SDL_SCANCODE_W);
+    controls_.steer = axis(SDL_SCANCODE_A, SDL_SCANCODE_D);
+    controls_.swing = axis(SDL_SCANCODE_E, SDL_SCANCODE_Q);
+    controls_.boom = axis(SDL_SCANCODE_K, SDL_SCANCODE_I);
+    controls_.stick = axis(SDL_SCANCODE_J, SDL_SCANCODE_L);
+    controls_.bucket = axis(SDL_SCANCODE_U, SDL_SCANCODE_O);
+    controls_.aux1 = axis(SDL_SCANCODE_G, SDL_SCANCODE_T);  // input.ts: blade push, stabilisers
+    controls_.aux2 = axis(SDL_SCANCODE_N, SDL_SCANCODE_B);  // input.ts: ripper
+    if (controls_.throttle != 0 || controls_.steer != 0 || controls_.swing != 0 || controls_.boom != 0 || controls_.stick != 0 ||
+        controls_.bucket != 0 || controls_.aux1 != 0 || controls_.aux2 != 0)
+        follow_ = true;
+}
+
+gpu::Result<> App::frame(double dt) {
+    ZoneScopedN("Frame");
+    const uint64_t t0 = SDL_GetPerformanceCounter();
+    std::optional<std::array<int, 4>> surface;
+    if (world_) {
+        // Fixed 60 Hz simulation steps, at most 4 per frame (slower machines run slower, not unstable).
+        accumulator_ = std::min(accumulator_ + dt, kStep * kMaxStepsPerFrame);
+        while (accumulator_ >= kStep - 1e-9) {
+            if (auto r = world_->step(); !r) return std::unexpected(gpu::Error{E_FAIL, "diagnostic world: " + err(r.error())});
+            accumulator_ -= kStep;
+            ++steps_;
+        }
+    } else {
+        // The game's loop: its fixed steps (at most two a frame, as the browser), then the terrain's frame half.
+        read_controls();
+        dirt::Result<sim::World::Frame> fr;
+        try {
+            fr = sim_->frame(dt);
+        } catch (const std::exception& e) {  // a machine's physics call failed (chassis.hpp must)
+            return std::unexpected(gpu::Error{E_FAIL, std::string("machines: ") + e.what()});
+        }
+        if (!fr) return std::unexpected(gpu::Error{E_FAIL, "world: " + err(fr.error())});
+        if (driven_) {
+            try {
+                driven_->sync();
+            } catch (const std::exception& e) {
+                return std::unexpected(gpu::Error{E_FAIL, std::string("machines: ") + e.what()});
+            }
+            renderer_->machines_moved();
+        }
+        if (forest_) {
+            try {
+                // Per frame, as main.ts: where the ground changed (Terrain.update, the rect widened by 3), the chips.
+                if (fr->surface) {
+                    const auto& sr = *fr->surface;
+                    forest_->on_surface_changed(sim_->terrain(), sr[0], sr[1], sr[2], sr[3]);
+                }
+                const auto& T = sim_->terrain();
+                forest_->update(dt, [&T](double x, double z) { return T.height_at(x, z); });
+                if (fr->steps > 0 || !forest_->chips.parts.empty()) renderer_->set_forest(*forest_);
+            } catch (const std::exception& e) {
+                return std::unexpected(gpu::Error{E_FAIL, std::string("forest: ") + e.what()});
+            }
+        }
+        if (cover_ && fr->surface) {
+            const auto& sr = *fr->surface;
+            if (cover_->on_surface_changed(sim_->terrain(), sr[0], sr[1], sr[2], sr[3])) cover_dirty_ = true;
+        }
+        if (props_ && fr->surface) {
+            try {
+                const auto& sr = *fr->surface;
+                props_->on_surface_changed(sim_->terrain(), sr[0], sr[1], sr[2], sr[3]);
+                if (crops_->on_surface_changed(sim_->terrain(), sr[0], sr[1], sr[2], sr[3])) renderer_->set_crops(*crops_);
+            } catch (const std::exception& e) {
+                return std::unexpected(gpu::Error{E_FAIL, std::string("props: ") + e.what()});
+            }
+        }
+        if (props_ && fr->steps > 0)
+            if (auto r = update_props(); !r) return std::unexpected(gpu::Error{E_FAIL, r.error()});
+        traces_.update(std::min(0.1, dt));  // per frame, as main.ts (its frame time, at most 0.1 s)
+        if (boulders_ && fr->steps > 0) {
+            try {
+                renderer_->set_boulders(boulders_->items, boulders_->read_poses());
+            } catch (const std::exception& e) {
+                return std::unexpected(gpu::Error{E_FAIL, std::string("boulders: ") + e.what()});
+            }
+        }
+        steps_ += uint64_t(fr->steps);
+        surface = fr->surface;
+        if (sim_->grains().backend().lost())
+            return std::unexpected(gpu::Error{E_FAIL, "the grain solver was lost" + (gpu_grains_ ? ": " + gpu_grains_->error() : std::string())});
+    }
+    const double wms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+    world_ms_ += (wms - world_ms_) * 0.05;
+    last_world_ms_ = wms;
+
+    const uint32_t slot = ring_->slot();
+    const uint64_t w0 = SDL_GetPerformanceCounter();
+    auto cl_r = ring_->begin(*dev_);  // waits for this slot's previous frame on the GPU
+    wait_ms_ = double(SDL_GetPerformanceCounter() - w0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+    if (!cl_r) return std::unexpected(cl_r.error());
+    ID3D12GraphicsCommandList* cl = *cl_r;
+    timer_->collect(slot);
+    if (timer_->total_ms() > 0) gpu_ms_ += (timer_->total_ms() - gpu_ms_) * 0.05;
+
+    ImGui_ImplDX12_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
+    ImGui::NewFrame();
+    if (!world_ && driven_) draw_screens();
+    if (bench_) bench_panel();
+    if (show_overlay_) {
+        if (world_) overlay();
+        else world_overlay();
+    }
+    ImGui::Render();
+
+    ID3D12DescriptorHeap* heaps[] = {srv_->raw()};
+    cl->SetDescriptorHeaps(1, heaps);
+    if (auto r = world_ ? diag_view(cl, slot) : world_view(cl, slot, surface, dt); !r) return r;
+    if (sound_ && !world_) {
+        // audio.ts: quiet while the menu holds the game; the camera listens.
+        ZoneScopedN("Sound");
+        sound_->set_paused(menu_.open);
+        GameSound::Listen l;
+        l.dt = dt;
+        l.wall = wall_s_;
+        l.eye[0] = listen_eye_.x; l.eye[1] = listen_eye_.y; l.eye[2] = listen_eye_.z;
+        l.at[0] = listen_at_.x; l.at[1] = listen_at_.y; l.at[2] = listen_at_.z;
+        l.driving = !garage_.open && !loading();
+        l.controls = controls_;
+        sound_->update(*sim_, l);
+    }
+
+    const uint32_t w = swap_->width(), h = swap_->height();
+    scene_.transition(cl, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    auto& back = swap_->back();
+    back.transition(cl, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    {
+        gpu::Marker m(cl, L"Blit and overlay");
+        timer_->begin(cl, slot, "blit + overlay");
+        const auto rtv = swap_->rtv();
+        cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        D3D12_VIEWPORT vp{0, 0, float(w), float(h), 0, 1};
+        D3D12_RECT sc{0, 0, LONG(w), LONG(h)};
+        cl->RSSetViewports(1, &vp);
+        cl->RSSetScissorRects(1, &sc);
+        cl->SetGraphicsRootSignature(blit_.root.Get());
+        cl->SetGraphicsRootDescriptorTable(0, scene_srv_.gpu);
+        cl->SetPipelineState(blit_.pso.Get());
+        cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        cl->DrawInstanced(3, 1, 0, 0);
+        ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), cl);
+        timer_->end(cl, slot);
+    }
+    // The last frame of a smoke run, HUD and all, for the report's second picture.
+    if (opt_.smoke_frames && frames_ + 1 == opt_.smoke_frames && !opt_.report.empty() && !world_) {
+        D3D12_RESOURCE_DESC desc = back.res->GetDesc();
+        UINT64 total = 0;
+        dev_->raw()->GetCopyableFootprints(&desc, 0, 1, 0, &ui_fp_, nullptr, nullptr, &total);
+        auto rb = dev_->buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, L"ui capture");
+        if (!rb) return std::unexpected(rb.error());
+        ui_rb_ = std::move(*rb);
+        back.transition(cl, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+        dst.pResource = ui_rb_.get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint = ui_fp_;
+        src.pResource = back.get();
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    }
+    back.transition(cl, D3D12_RESOURCE_STATE_PRESENT);
+    scene_.transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    timer_->resolve(cl, slot);
+    if (auto r = ring_->end(*dev_); !r) return r;
+    const uint64_t p0 = SDL_GetPerformanceCounter();
+    auto pr = swap_->present(opt_.vsync);  // may wait for a free back buffer (the GPU, or vsync)
+    wait_ms_ += double(SDL_GetPerformanceCounter() - p0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+    return pr;
+}
+
+gpu::Result<> App::diag_view(ID3D12GraphicsCommandList* cl, uint32_t slot) {
+    // This frame's data, straight into its region of the upload buffers.
+    float* bodies = bodies_map_ + size_t(slot) * kMaxBodies * 4;
+    if (auto r = world_->body_spheres(std::span(bodies, kMaxBodies * 4)); !r)
+        return std::unexpected(gpu::Error{E_FAIL, err(r.error())});
+    auto grains = world_->grains();
+    if (!grains) return std::unexpected(gpu::Error{E_FAIL, err(grains.error())});
+    float* gdst = grains_map_ + size_t(slot) * opt_.grains * 4;
+    std::memcpy(gdst, grains->data(), grains->size_bytes());
+
+    const uint32_t w = swap_->width(), h = swap_->height();
+    DiagConstants c{w, h, DiagWorld::kBodies, DiagWorld::kCells, DiagWorld::kExtent, metres_per_px(w, h),
+                    kViewCentreX, kViewCentreZ, world_->grain_count(), DiagWorld::kGrainR, {0, 0}};
+    gpu::Marker m(cl, L"Diagnostic view");
+    timer_->begin(cl, slot, "diagnostic view");
+    cl->SetComputeRootSignature(diag_.root.Get());
+    cl->SetComputeRoot32BitConstants(0, 12, &c, 0);
+    cl->SetComputeRootShaderResourceView(1, heights_.res->GetGPUVirtualAddress());
+    cl->SetComputeRootShaderResourceView(2, bodies_.res->GetGPUVirtualAddress() + uint64_t(slot) * kMaxBodies * 16);
+    cl->SetComputeRootShaderResourceView(3, grains_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * opt_.grains * 16);
+    cl->SetComputeRootDescriptorTable(4, scene_uav_.gpu);
+    cl->SetPipelineState(diag_.pso.Get());
+    cl->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+    D3D12_RESOURCE_BARRIER uavb{};
+    uavb.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    uavb.UAV.pResource = scene_.get();
+    cl->ResourceBarrier(1, &uavb);
+    cl->SetPipelineState(grains_.pso.Get());  // same root signature: bindings stay
+    cl->Dispatch((world_->grain_count() + 63) / 64, 1, 1);
+    timer_->end(cl, slot);
+    return {};
+}
+
+gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, const std::optional<std::array<int, 4>>& surface,
+                              double dt) {
+    // The world's GPU half: read-back depths in, the changed ground up, the water's ticks.
+    {
+        timer_->begin(cl, slot, "water + ground");
+        auto r = wgpu_->record(cl, slot, dt, surface);
+        timer_->end(cl, slot);
+        if (!r) return r;
+    }
+    // The grains as the game side has them now, into this frame's region (x, y, z, 0).
+    const auto& x = sim_->grains().positions();
+    view_count_ = std::min(sim_->grains().count(), kMaxViewGrains);
+    float* g = view_grains_map_ + size_t(slot) * kMaxViewGrains * 4;
+    for (uint32_t i = 0; i < view_count_; ++i) {
+        g[i * 4] = x[size_t(i) * 3];
+        g[i * 4 + 1] = x[size_t(i) * 3 + 1];
+        g[i * 4 + 2] = x[size_t(i) * 3 + 2];
+        g[i * 4 + 3] = 0;
+    }
+    // The camera (main.ts): its target eases towards the trench, the eye orbits it, clear of the ground.
+    using T = sim::World::Terrain;
+    auto& t = sim_->terrain();
+    auto ground = [&](double gx, double gz) {
+        return std::abs(gx) < T::HALF - T::CELL && std::abs(gz) < T::HALF - T::CELL ? t.height_at(gx, gz) : -1e9;
+    };
+    const auto [ax, az] = look_at_xz();
+    render::Vec3 aim{ax, ground(ax, az) + 2.2, az};
+    if (garage_.open && driven_) {
+        // welcome.ts: in the garage the camera circles the chosen machine slowly.
+        const double k = 1 - std::exp(-dt * 1.5);
+        cam_.yaw += dt * 0.12;
+        cam_.dist += (std::clamp(radius_of(driven_->active_index()) * 2.3, 9.0, 45.0) - cam_.dist) * k;
+        cam_.pitch += (0.3 - cam_.pitch) * k;
+        follow_ = true;
+    }
+    if (bench_) follow_ = !bench_->focus();  // bench.ts setFocus: a point, else the machine being driven
+    if (follow_ && driven_) {
+        const auto p = driven_->active().machine->translation();
+        aim = {p[0], p[1] + 2.2, p[2]};
+    } else if (bench_ && bench_->focus()) {
+        const auto& f = *bench_->focus();
+        aim = {f[0], f[1] + 2.2, f[2]};
+    }
+    cam_.target = cam_.target + (aim - cam_.target) * (1 - std::exp(-dt * 6));
+    view_time_ += dt;
+    // Grass.update: the tufts re-seeded round the view once it has moved 12 m.
+    if (cover_) {
+        if (cover_->update(sim_->terrain(), cam_.target.x, cam_.target.z)) cover_dirty_ = true;
+        if (cover_grass_ != settings_.grass) cover_dirty_ = true;
+        if (cover_dirty_) {
+            renderer_->set_cover(*cover_, settings_.grass);
+            cover_grass_ = settings_.grass;
+            cover_dirty_ = false;
+        }
+    }
+    Renderer::View v;
+    listen_eye_ = cam_.eye(ground);
+    listen_at_ = cam_.target;
+    v.camera = render::Camera::look_at(listen_eye_, cam_.target, double(swap_->width()) / double(std::max(swap_->height(), 1u)));
+    v.lod_centre = cam_.target;
+    v.time = view_time_;
+    v.grains = view_count_ ? view_grains_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * kMaxViewGrains * 16 : 0;
+    v.n_grains = view_count_;
+    v.grain_r = float(sim::grain::R);
+    v.contours = settings_.contours;
+    v.contour_step = settings_.contour_step;
+    v.shadows = settings_.shadows;
+    v.outlines = preset_->outlines;
+    v.tree_shadows = preset_->tree_shadows;
+    v.machine_shadows = preset_->machine_shadows;
+    // A machine's picture for the garage (main.ts shoot): this frame drawn from its front quarter with the other
+    // machines out of sight, the middle of it kept (the loading screen covers the frame).
+    std::vector<std::pair<size_t, machines::Mat4>> hidden;
+    std::optional<size_t> shot;
+    auto* fleet = renderer_->fleet();
+    if (shooting_ && fleet && frames_ >= 20 && next_shot_ < driven_->size()) {
+        shot = next_shot_;
+        auto& e = driven_->at(*shot);
+        std::vector<bool> mine(fleet->placed.size(), false);
+        mine[e.placed] = true;
+        for (const auto& [k, w] : e.parts) mine[k] = true;
+        for (size_t k = 0; k < fleet->placed.size(); ++k)
+            if (!mine[k]) {
+                hidden.push_back({k, fleet->placed[k].root});
+                fleet->placed[k].root.e[13] -= 10000;
+            }
+        renderer_->machines_moved();
+        const auto [c, r] = bounds_of(*shot);
+        const auto q = machines::world_quat(e.machine->root);
+        const double yaw = std::atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y)) + 0.75, pitch = 0.42;
+        const double half_v = 13 * std::numbers::pi / 180, dist = r * 0.72 / std::sin(half_v);
+        const render::Vec3 eye{c.x + std::sin(yaw) * std::cos(pitch) * dist, c.y + std::sin(pitch) * dist, c.z + std::cos(yaw) * std::cos(pitch) * dist};
+        v.camera = render::Camera::look_at(eye, c, double(swap_->width()) / double(std::max(swap_->height(), 1u)));
+        // The picture's height spans the snapshot camera's 26 degrees.
+        v.camera.fov_y = 2 * std::atan(std::tan(half_v) * double(swap_->height()) / 192.0);
+        v.lod_centre = c;
+    }
+    auto rec = renderer_->record(cl, slot, *timer_, *wgpu_, surface, v, scene_, scene_uav_.gpu);
+    for (const auto& [k, m] : hidden) fleet->placed[k].root = m;
+    if (shot) {
+        renderer_->machines_moved();
+        if (rec) {
+            const uint32_t w = swap_->width(), h = swap_->height(), x0 = (w - 312) / 2, y0 = (h - 192) / 2;
+            scene_.transition(cl, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            thumbs_.transition(cl, D3D12_RESOURCE_STATE_COPY_DEST);
+            D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+            dst.pResource = thumbs_.get();
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            src.pResource = scene_.get();
+            src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            const D3D12_BOX box{x0, y0, 0, x0 + 312, y0 + 192, 1};
+            cl->CopyTextureRegion(&dst, 0, UINT(*shot) * 192, 0, &src, &box);
+            thumbs_.transition(cl, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            scene_.transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
+        ++next_shot_;
+    }
+    return rec;
+}
+
+void App::overlay() {
+    const auto& info = dev_->info();
+    const auto mem = dev_->memory();
+    const auto& s = world_->stats();
+    ImGui::SetNextWindowPos({10, 10}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowBgAlpha(0.8f);
+    ImGui::Begin("Native engine: Phase 2 diagnostics", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::Text("%.0f FPS  frame %.2f ms  CPU %.2f ms  GPU %.3f ms", frame_ms_ > 0 ? 1000.0 / frame_ms_ : 0.0, frame_ms_,
+                cpu_frame_ms_, gpu_ms_);
+    for (auto& sp : timer_->last()) ImGui::Text("  GPU %-16s %.3f ms", sp.name, sp.ms);
+    ImGui::Separator();
+    ImGui::Text("Adapter: %s%s", info.name.c_str(), info.software ? " (software)" : "");
+    for (const auto& w : gpu_warnings_) ImGui::TextColored({1.0f, 0.8f, 0.3f, 1.0f}, "  %s", w.c_str());
+    ImGui::Text("Feature level %d_%d, shader model %d.%d, binding tier %d, waves %u-%u", (info.feature_level >> 12) & 0x1F,
+                (info.feature_level >> 8) & 0xF, info.shader_model >> 4, info.shader_model & 0xF, int(info.binding_tier),
+                info.wave_lanes_min, info.wave_lanes_max);
+    ImGui::Text("VRAM: %.0f MB used of %.0f MB budget (dedicated %.0f MB)", mem.local_usage / 1048576.0,
+                mem.local_budget / 1048576.0, info.dedicated_vram / 1048576.0);
+    ImGui::Text("Present: %s%s", opt_.vsync ? "vsync" : "no vsync", info.tearing ? ", tearing allowed" : "");
+    ImGui::Text("Graphics: %s -> %s, render scale %.0f%%, shadow map %u%s", settings_.quality.c_str(), preset_->name,
+                renderer_ ? renderer_->scale() * 100 : 100.0, renderer_ ? renderer_->shadow_size() : 0u, integrated_ ? " (integrated GPU)" : "");
+    ImGui::Separator();
+    ImGui::TextUnformatted(versions_.c_str());
+    ImGui::Text("Rapier: %u bodies, %u colliders, %u awake; step %.3f ms", s.rapier.bodies, s.rapier.colliders,
+                s.rapier.awake, s.rapier_ms);
+    ImGui::Text("Ray casts: %u of %u hit the heightfield", s.rays_hit, s.rays);
+    ImGui::Text("Grain solver (dirt_core): %u grains, 2 x 4 substeps %.3f ms; heap %.2f m high; ground misses %u",
+                world_->grain_count(), s.grains_ms, s.heap_top, s.ground_misses);
+    ImGui::Text("Fixed steps: %llu (60 Hz), world %.2f ms per frame", static_cast<unsigned long long>(steps_), world_ms_);
+    ImGui::Separator();
+    ImGui::TextDisabled("F1 overlay  R drop again  V vsync  Esc quit");
+    ImGui::End();
+}
+
+void App::world_overlay() {
+    const auto& info = dev_->info();
+    const auto mem = dev_->memory();
+    const auto& s = sim_->stats();
+    const auto& gs = wgpu_->stats();
+    ImGui::SetNextWindowPos({10, 10}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowBgAlpha(0.8f);
+    ImGui::Begin("Native engine: Phase 6 view", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::Text("%.0f FPS  frame %.2f ms  CPU %.2f ms  GPU %.3f ms", frame_ms_ > 0 ? 1000.0 / frame_ms_ : 0.0, frame_ms_,
+                cpu_frame_ms_, gpu_ms_);
+    for (auto& sp : timer_->last()) ImGui::Text("  GPU %-16s %.3f ms", sp.name, sp.ms);
+    {
+        const auto& u = run_.usage;
+        const auto f = run_.wall_ms.summary();
+        if (run_.measured)
+            ImGui::Text("Run: %.0f FPS average, %.0f FPS 1%% low; CPU %.0f%% of %u threads; RAM %.0f MB (peak %.0f MB); GPU busy %s",
+                        core::fps_of(f.mean), core::fps_of(f.worst_1pct), u.cpu_percent(), u.cores, u.working_set / 1048576.0,
+                        u.peak_working_set / 1048576.0,
+                        run_.gpu_busy_now ? std::format("{:.0f}%", *run_.gpu_busy_now).c_str() : "unavailable");
+        else
+            ImGui::TextDisabled("Run measurements start after %u warm-up frames", opt_.warmup);
+    }
+    ImGui::Separator();
+    ImGui::Text("Adapter: %s%s", info.name.c_str(), info.software ? " (software)" : "");
+    for (const auto& w : gpu_warnings_) ImGui::TextColored({1.0f, 0.8f, 0.3f, 1.0f}, "  %s", w.c_str());
+    ImGui::Text("VRAM: %.0f MB used of %.0f MB budget; ground mirror and water %.0f MB, grains %.1f MB", mem.local_usage / 1048576.0,
+                mem.local_budget / 1048576.0, wgpu_->bytes() / 1048576.0, gpu_grains_ ? gpu_grains_->bytes() / 1048576.0 : 0.0);
+    ImGui::Text("Present: %s%s", opt_.vsync ? "vsync" : "no vsync", info.tearing ? ", tearing allowed" : "");
+    ImGui::Text("Graphics: %s -> %s, render scale %.0f%%, shadow map %u%s", settings_.quality.c_str(), preset_->name,
+                renderer_ ? renderer_->scale() * 100 : 100.0, renderer_ ? renderer_->shadow_size() : 0u, integrated_ ? " (integrated GPU)" : "");
+    ImGui::Separator();
+    ImGui::Text("Fixed steps: %llu (60 Hz, at most 2 a frame); world %.2f ms a frame (CPU)", static_cast<unsigned long long>(s.steps), world_ms_);
+    ImGui::Text("  last step: scene %.2f  grains %.2f  Rapier %.2f  slumping %.2f ms; colliders %.2f ms (%llu tiles rebuilt)",
+                s.actors_ms, s.grains_ms, s.rapier_ms, s.relax_ms, s.colliders_ms, static_cast<unsigned long long>(s.tiles_rebuilt));
+    ImGui::Text("Grains: %u in play on the %s solver (%u poured)", sim_->grains().count(), gpu_grains_ ? "GPU" : "CPU", demo_.spilled);
+    ImGui::Text("Water (GPU): %llu ticks at 30 Hz, %llu bands read back; ground uploads %llu (%.2f MB)",
+                static_cast<unsigned long long>(gs.ticks), static_cast<unsigned long long>(gs.bands),
+                static_cast<unsigned long long>(gs.uploads), gs.uploaded_bytes / 1048576.0);
+    ImGui::Text("  tiles worked: %lld of %u (16 x 16 cells; dry, still tiles are skipped)",
+                static_cast<long long>(wgpu_->water().active_tiles()), gpu::GpuWater::kTiles);
+    ImGui::Text("Trench water depth: %.2f m", double(sim_->depth_at(demo_.x, demo_.z + demo_.dir * 5)));
+    {
+        const auto& r = renderer_->stats();
+        ImGui::Text("View: chunks %u / %u / %u / %u by detail, %u outside the picture; %.2f M ground triangles; %u chunks cast shadows",
+                    r.chunks[0], r.chunks[1], r.chunks[2], r.chunks[3], r.culled, r.triangles / 1e6, r.shadow_chunks);
+        if (!r.models_error.empty()) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "  models: %s", r.models_error.c_str());
+        ImGui::Text("  trees: %u on the map, %u beyond; drawn %u / %u / %u / %u by tier, %u casting shadows, %u left out for the view; %u draws",
+                    r.trees, r.trees_far, r.trees_drawn[0], r.trees_drawn[1], r.trees_drawn[2], r.trees_drawn[3], r.trees_shadow,
+                    r.trees_hidden, r.tree_draws);
+        ImGui::Text("  rocks: %u boulders, %u bedded; %u drawn, %u casting shadows; far terrain %u triangles", r.boulders, r.rocks,
+                    r.rocks_drawn, r.rocks_shadow, r.far_triangles);
+        ImGui::Text("  machines: %u (%u meshes, %u placed); %u draws, %u into the shadow map", r.machines, r.machine_meshes, r.machine_instances,
+                    r.machine_draws, r.machine_shadow_draws);
+        ImGui::Text("  ground colours: whole map in %.0f ms at start; %.2f ms this frame; %.1f M vertices recoloured, %.1f MB up",
+                    r.startup_colour_ms, r.colour_ms, r.recoloured / 1e6, r.uploaded_bytes / 1048576.0);
+    }
+    if (driven_) {
+        const auto& a = driven_->active();
+        const size_t n = [&] {
+            size_t i = 0;
+            while (&driven_->entries()[i] != &a) ++i;
+            return i + 1;
+        }();
+        ImGui::Separator();
+        constexpr double RAD = 180 / std::numbers::pi;
+        if (a.crane) {
+            auto& x = *a.crane;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  slew %.0f  boom %.0f  radius %.1f m  rope %.1f m  hook %.1f of %.1f t%s  %s  "
+                        "lifted %.1f t",
+                        a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.slew * RAD, x.luff * RAD, x.radius(), x.hoist, x.load(),
+                        x.bucket_capacity(), x.overload ? "  LIMIT" : "", x.on_outriggers() ? "on outriggers" : "outriggers in (T/G)", x.moved());
+        } else if (a.recovery) {
+            auto& x = *a.recovery;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  slew %.0f  boom %.0f  radius %.1f m  rope %.1f m  hooks %.1f of %.1f t%s  lifted %.1f t",
+                        a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.slew * RAD, x.luff * RAD, x.radius(), x.hoist, x.load(),
+                        x.bucket_capacity(), x.overload ? "  LIMIT" : "", x.moved());
+        } else if (a.transporter) {
+            auto& x = *a.transporter;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  gear %s  ramps %s (K/I)  deck %.1f of %.0f t  hauled %.1f t", a.name.c_str(), n,
+                        driven_->size(), x.speed() * 3.6, x.gear() >= 0 ? "D" : "R", x.ramps_down ? "down" : "up", x.load(), x.bucket_capacity(),
+                        x.moved());
+        } else if (a.excavator && a.excavator->legs) {
+            const auto& x = *a.excavator;
+            int planted = 0;
+            for (const auto& l : x.legs->feet()) planted += l.planted ? 1 : 0;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h on its legs (%d feet down)  swing %.0f  boom %.0f  stick %.0f  bucket %.0f  "
+                        "load %.2f of %.2f m3%s",
+                        a.name.c_str(), n, driven_->size(), x.legs->speed * 3.6, planted, x.swing.angle * RAD, x.boom_j.angle * RAD,
+                        x.stick_j.angle * RAD, x.bucket_j.angle * RAD, x.load(), x.bucket_capacity(), x.cutting ? "  cutting" : "");
+        } else if (a.chassis) {
+            const auto& c = *a.chassis;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  gear %s  %s%s", a.name.c_str(), n, driven_->size(), c.speed() * 3.6,
+                        c.gear() >= 0 ? "D" : "R", c.brake_pedal() > 0 ? "braking" : "", follow_ ? "" : "  (W/S A/D to drive)");
+        } else if (a.excavator) {
+            const auto& x = *a.excavator;
+            constexpr double DEG = 180 / std::numbers::pi;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  swing %.0f  boom %.0f  stick %.0f  bucket %.0f  load %.2f of %.2f m3%s",
+                        a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.swing.angle * DEG, x.boom_j.angle * DEG,
+                        x.stick_j.angle * DEG, x.bucket_j.angle * DEG, x.load(), x.bucket_capacity(), x.cutting ? "  cutting" : "");
+        } else if (a.dozer) {
+            const auto& x = *a.dozer;
+            constexpr double DEG = 180 / std::numbers::pi;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  blade lift %.0f  pitch %.0f  tilt %.0f  heap %.1f of %.1f m3  dug %.1f m3%s",
+                        a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.j[0] * DEG, x.j[1] * DEG, x.j[2] * DEG, x.load,
+                        x.bucket_capacity(), x.moved, x.cutting ? "  cutting" : "");
+        } else if (a.loader) {
+            const auto& x = *a.loader;
+            constexpr double DEG = 180 / std::numbers::pi;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  steer %.0f  arm %.0f  bucket %.0f  load %.2f of %.2f m3  dug %.1f m3", a.name.c_str(), n,
+                        driven_->size(), x.speed() * 3.6, x.steer * DEG, x.arm * DEG, x.tilt * DEG, x.load(), x.bucket_capacity(), x.moved);
+        } else if (a.backhoe) {
+            const auto& x = *a.backhoe;
+            constexpr double DEG = 180 / std::numbers::pi;
+            if (x.seat == machines::BackhoeLoader::Seat::loader)
+                ImGui::Text("Driving: %s (%zu of %zu)  facing the loader (C turns round)  %.1f km/h  arm %.0f  bucket %.0f  load %.2f of %.2f m3%s",
+                            a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.arm * DEG, x.tilt() * DEG, x.load(), x.bucket_capacity(),
+                            x.cutting() ? "  cutting" : "");
+            else
+                ImGui::Text("Driving: %s (%zu of %zu)  facing the backhoe, braked (C turns round)  swing %.0f  boom %.0f  dipper %.0f  bucket %.0f  "
+                            "stabilisers %.2f/%.2f m (T/G)  load %.2f of %.2f m3%s",
+                            a.name.c_str(), n, driven_->size(), x.swing * DEG, x.boom * DEG, x.dipper * DEG, x.bucket * DEG, x.stab[0], x.stab[1],
+                            x.load(), x.bucket_capacity(), x.cutting() ? "  cutting" : "");
+        } else if (a.grader) {
+            const auto& x = *a.grader;
+            constexpr double DEG = 180 / std::numbers::pi;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  blade lift %.2f  bank %.0f  circle %.0f  shift %.2f  push %.0f (T/G)  ripper %.0f (B/N)  "
+                        "dug %.1f m3",
+                        a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.j[0], x.j[1] * DEG, x.j[2] * DEG, x.j[3], x.j[4] * DEG, x.j[5] * DEG,
+                        x.moved);
+        }
+    }
+    ImGui::Separator();
+    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; every machine drives: excavators, loaders, dozers, grader, trucks, cars, cranes, transporter, walker");
+    ImGui::TextDisabled("W/S throttle  A/D steer  E/Q swing/slew/tilt  I/K boom/blade/tip/ramps  J/L stick/hoist  U/O bucket/pitch/grab  T/G push/stabilisers/outriggers  B/N ripper  C seat  V/Tab next machine  Mouse drag orbit  wheel zoom  X contours  F1 overlay  F2 vsync  Esc quit");
+    ImGui::End();
+}
+
+void App::smoke_checks() {
+    // What the run must show: the window, the GPU and the simulation all worked.
+    auto expect = [&](bool ok, std::string what) { if (!ok) failures_.push_back(std::move(what)); };
+    expect(frames_ == opt_.smoke_frames, std::format("ran {} of {} frames", frames_, opt_.smoke_frames));
+    expect(gpu_ms_ > 0, "no GPU timestamps");
+    expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
+    // --graphics: that level applied (its render scale and shadow map size).
+    if (!opt_.graphics.empty() && renderer_) {
+        expect(std::abs(renderer_->scale() - preset_->max_scale) < 1e-3 && renderer_->shadow_size() == preset_->shadow_map,
+               std::format("GRAPHICS {}: render scale {} and shadow map {}, not {} and {}", opt_.graphics, renderer_->scale(),
+                           renderer_->shadow_size(), preset_->max_scale, preset_->shadow_map));
+    }
+    // --drive: the first machine drove off under its own power, and the camera went with it.
+    if (opt_.drive) {
+        expect(driven_ && driven_->size() == 15, std::format("{} driving machines", driven_ ? driven_->size() : 0));
+        if (driven_) {
+            const double d = machines::Driven::travelled(driven_->active());
+            expect(d > (driven_->active().excavator ? 3 : 5), std::format("the {} drove {:.1f} m", driven_->active().name, d));  // tracks: 1.5 m/s at most
+            for (const auto& e : driven_->entries())
+                if (&e != &driven_->active())
+                    expect(machines::Driven::travelled(e) < 1, std::format("the idle {} moved {:.1f} m", e.name, machines::Driven::travelled(e)));
+        }
+        // Its tyres or tracks printed the ground it drove over (traces.ts).
+        expect(renderer_->stats().print_segments > 0, std::format("{} print segments laid", renderer_->stats().print_segments));
+    }
+    // The run's measurements were taken (their values are only meaningful on real hardware).
+    if (opt_.smoke_frames > opt_.warmup) {
+        const auto f = run_.wall_ms.summary();
+        expect(run_.measured == opt_.smoke_frames - opt_.warmup, std::format("{} frames measured", run_.measured));
+        expect(f.mean > 0 && f.worst_1pct >= f.p50, "frame-time summary");
+        expect(run_.gpu_ms.count() > 0, "no GPU times measured");
+        expect(run_.usage.wall_s > 0 && run_.usage.user_s + run_.usage.kernel_s > 0, "no process CPU time measured");
+        expect(run_.usage.working_set > (64u << 20), std::format("working set {} bytes", run_.usage.working_set));
+        expect(!sim_ || run_.step_grains.count() > 0, "no step times measured");
+    }
+    if (world_) {
+        const auto& s = world_->stats();
+        expect(steps_ >= opt_.smoke_frames, std::format("only {} fixed steps", steps_));
+        expect(s.rapier.bodies == DiagWorld::kBodies + 1, std::format("Rapier has {} bodies", s.rapier.bodies));
+        expect(s.rays == 16 && s.rays_hit == 16, std::format("{} of {} rays hit the heightfield", s.rays_hit, s.rays));
+        expect(s.ground_misses == 0, std::format("{} grain ground misses", s.ground_misses));
+        expect(s.heap_top > 0.f && s.heap_top < 4.5f, std::format("grain column did not collapse ({} m)", s.heap_top));
+        expect(capture_.grain_pixels > 50, std::format("{} grain pixels in the frame", capture_.grain_pixels));
+        return;
+    }
+    // The game's loop: every frame's steps ran (smoke frames are 1/60 s), the demo poured its grains,
+    // the water ran and came back, and the frame shows ground, water and grains.
+    const auto& s = sim_->stats();
+    expect(s.steps + 2 >= opt_.smoke_frames, std::format("only {} fixed steps", s.steps));
+    expect(opt_.smoke_frames < sim::RiverbankDemo::STEPS || demo_.spilled == sim::RiverbankDemo::GRAINS,
+           std::format("{} grains poured", demo_.spilled));
+    expect(wgpu_->stats().ticks * 2 + 2 >= opt_.smoke_frames, std::format("{} water ticks", wgpu_->stats().ticks));
+    expect(wgpu_->stats().bands > 0, "no water bands read back");
+    const int64_t tiles = wgpu_->water().active_tiles();
+    expect(tiles > 0 && tiles < int64_t(gpu::GpuWater::kTiles), std::format("{} water tiles worked", tiles));
+    expect(wgpu_->stats().uploads > 0, "the ground mirror was never updated");
+    expect(s.tiles_rebuilt > 1024, std::format("{} collider tiles rebuilt", s.tiles_rebuilt));
+    // The 3D view: mostly ground, some water in and by the trench, grains, and every pixel drawn by something.
+    const uint64_t px = uint64_t(swap_->width()) * swap_->height();
+    expect(capture_.terrain_pixels > px / 10, std::format("{} ground pixels of {}", capture_.terrain_pixels, px));
+    if (opt_.drive)  // the camera on the driving truck: the machine fills the middle of the picture
+        expect(capture_.machine_pixels > 2000, std::format("{} machine pixels following the truck", capture_.machine_pixels));
+    if (opt_.garage) {  // the garage: every machine's picture taken behind the loading screen, the garage open
+        expect(shooting_ && driven_ && next_shot_ == driven_->size(),
+               std::format("{} of {} machine pictures taken", next_shot_, driven_ ? driven_->size() : 0));
+        expect(garage_.open && !loading(), "the garage is not open");
+        expect(capture_.machine_pixels > 2000, std::format("{} machine pixels in the garage", capture_.machine_pixels));
+    }
+    if (!opt_.look && !opt_.drive && !opt_.garage) {  // the trench: water and grains in the picture
+        expect(capture_.water_pixels > 1000, std::format("{} water pixels in the frame", capture_.water_pixels));
+        // A grain is about 0.1 m across: a pixel or two at the camera's distance, so ask for a quarter of a pixel each.
+        expect(view_count_ == 0 || (capture_.grain_pixels > 0 && capture_.grain_pixels * 4 >= view_count_),
+               std::format("{} grain pixels for {} grains", capture_.grain_pixels, view_count_));
+    }
+    expect(capture_.background_pixels == 0, std::format("{} pixels drawn by nothing", capture_.background_pixels));
+    if (driven_) {  // the sound: every recording decoded, and what it played finite and in range
+        expect(sound_ && sound_->sounds() == 36, std::format("{} recordings loaded ({})", sound_ ? sound_->sounds() : 0, sound_error_));
+        if (sound_) {
+            expect(!sound_->bad() && sound_->peak() <= 1.0f, std::format("sound peak {:.3f}, finite {}", sound_->peak(), !sound_->bad()));
+            expect(sound_->rendered_s() > 0.5 && sound_->peak() > 0.001f, std::format("{:.2f} s of sound rendered, peak {:.4f}", sound_->rendered_s(), sound_->peak()));
+        }
+    }
+    const auto& rs = renderer_->stats();
+    expect(rs.chunks[0] > 0 && rs.culled > 0, std::format("chunks {} {} {} {}, {} culled", rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled));
+    expect(rs.recoloured > 0, "the ground was never recoloured");
+    expect(rs.shadow_chunks > 0, "no chunk was drawn into the shadow map");
+    expect(rs.models_error.empty(), "models: " + rs.models_error);
+    expect(rs.trees > 1000 && capture_.tree_pixels > 100, std::format("{} trees on the map, {} tree pixels", rs.trees, capture_.tree_pixels));
+    expect(rs.grass > 1000 && rs.flowers > 0 && rs.bushes > 100, std::format("ground cover: {} tufts, {} flowers, {} bushes", rs.grass, rs.flowers, rs.bushes));
+    expect(rs.trees_far > 1000, std::format("{} trees beyond the map", rs.trees_far));
+    expect(rs.boulders >= 190 && rs.rocks == 85 && rs.rocks_drawn > 0 && capture_.rock_pixels > 50,
+           std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));
+    expect(rs.far_triangles == 180000, std::format("far terrain: {} triangles", rs.far_triangles));
+    expect(rs.machines == 15 && rs.machine_instances > 300 && rs.machine_meshes > 200,
+           std::format("{} machines, {} meshes, {} placed", rs.machines, rs.machine_meshes, rs.machine_instances));
+    expect(!opt_.look || (rs.machine_draws > 0 && rs.machine_shadow_draws > 0 && capture_.machine_pixels > 2000),
+           std::format("looking at the machines: {} draws, {} into the shadow map, {} machine pixels", rs.machine_draws,
+                       rs.machine_shadow_draws, capture_.machine_pixels));
+}
+
+gpu::Result<> App::capture_check() {
+    // One readback, at the end of a smoke run only: count what the compute passes drew.
+    ZoneScopedN("Capture check");
+    auto& d = *dev_;
+    if (auto r = d.wait_idle(); !r) return r;
+    const uint32_t w = swap_->width(), h = swap_->height();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    UINT64 total = 0;
+    D3D12_RESOURCE_DESC desc = scene_.res->GetDesc();
+    d.raw()->GetCopyableFootprints(&desc, 0, 1, 0, &fp, nullptr, nullptr, &total);
+    auto rb = d.buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, L"capture");
+    if (!rb) return std::unexpected(rb.error());
+    auto cl_r = ring_->begin(d);
+    if (!cl_r) return std::unexpected(cl_r.error());
+    auto* cl = *cl_r;
+    scene_.transition(cl, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+    dst.pResource = rb->get();
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint = fp;
+    src.pResource = scene_.get();
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    scene_.transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (auto r = ring_->end(d); !r) return r;
+    if (auto r = d.wait_idle(); !r) return r;
+    void* p = nullptr;
+    D3D12_RANGE all{0, SIZE_T(total)};
+    if (auto r = gpu::check(rb->res->Map(0, &all, &p), "Map capture"); !r) return r;
+    const auto* bytes = static_cast<const uint8_t*>(p);
+    const float mpp = metres_per_px(w, h);
+    const int bg[3] = {15, 18, 20};  // float3(0.06, 0.07, 0.08) in diagnostic.hlsl, as UNORM8
+    std::vector<uint8_t> bgr(size_t(w) * h * 3);
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint8_t* px = bytes + size_t(y) * fp.Footprint.RowPitch + size_t(x) * 4;
+            const int r = px[0], g = px[1], b = px[2];
+            // The background is one exact colour. Phase 2 scene: anything else east of the terrain tile is a
+            // grain. The world: grains are the only bright orange, water the only blue.
+            const float wx = kViewCentreX + (float(x) + 0.5f - 0.5f * float(w)) * mpp;
+            if (!world_) {
+                // The 3D view: the composite put what each pixel shows in alpha (scene.hlsl).
+                switch (px[3]) {
+                    case 0: ++capture_.sky_pixels; break;
+                    case 1: ++capture_.terrain_pixels; break;
+                    case 2: ++capture_.water_pixels; break;
+                    case 3: ++capture_.grain_pixels; break;
+                    case 4: ++capture_.tree_pixels; break;
+                    case 5: ++capture_.rock_pixels; break;
+                    case 6: ++capture_.machine_pixels; break;
+                    default: ++capture_.background_pixels; break;
+                }
+            } else if (std::abs(r - bg[0]) <= 1 && std::abs(g - bg[1]) <= 1 && std::abs(b - bg[2]) <= 1) ++capture_.background_pixels;
+            else if (wx > 0.5f * DiagWorld::kExtent + 0.2f) ++capture_.grain_pixels;
+            else ++capture_.terrain_pixels;
+            uint8_t* o = &bgr[(size_t(h - 1 - y) * w + x) * 3];
+            o[0] = uint8_t(b);
+            o[1] = uint8_t(g);
+            o[2] = uint8_t(r);
+        }
+    rb->res->Unmap(0, nullptr);
+    capture_.done = true;
+    // The frame as a BMP beside the report (CI keeps it as an artifact); with the HUD, a second one (_ui).
+    auto write_bmp = [&](const std::string& suffix, const std::vector<uint8_t>& bgr) {
+        std::string path = opt_.report;
+        const auto dot = path.find_last_of('.');
+        path = (dot == std::string::npos ? path : path.substr(0, dot)) + suffix + ".bmp";
+        std::ofstream f(path, std::ios::binary);
+        const uint32_t row = (w * 3 + 3) & ~3u, size = 54 + row * h;
+        uint8_t hdr[54]{'B', 'M'};
+        auto put = [&](int at, uint32_t v) { std::memcpy(hdr + at, &v, 4); };
+        put(2, size); put(10, 54); put(14, 40); put(18, w); put(22, h);
+        hdr[26] = 1; hdr[28] = 24; put(34, row * h);
+        f.write(reinterpret_cast<const char*>(hdr), 54);
+        std::vector<char> pad(row - w * 3, 0);
+        for (uint32_t y = 0; y < h; ++y) {
+            f.write(reinterpret_cast<const char*>(&bgr[size_t(y) * w * 3]), std::streamsize(w) * 3);
+            f.write(pad.data(), std::streamsize(pad.size()));
+        }
+    };
+    if (!opt_.report.empty()) write_bmp("", bgr);
+    if (!opt_.report.empty() && ui_rb_.res) {
+        void* q = nullptr;
+        D3D12_RANGE whole{0, SIZE_T(ui_rb_.res->GetDesc().Width)};
+        if (auto r = gpu::check(ui_rb_.res->Map(0, &whole, &q), "Map ui capture"); !r) return r;
+        const auto* ub = static_cast<const uint8_t*>(q);
+        std::vector<uint8_t> ui(size_t(w) * h * 3);
+        for (uint32_t y = 0; y < h && y < ui_fp_.Footprint.Height; ++y)
+            for (uint32_t x = 0; x < w && x < ui_fp_.Footprint.Width; ++x) {
+                const uint8_t* px = ub + size_t(y) * ui_fp_.Footprint.RowPitch + size_t(x) * 4;
+                uint8_t* o = &ui[(size_t(h - 1 - y) * w + x) * 3];
+                o[0] = px[2];
+                o[1] = px[1];
+                o[2] = px[0];
+            }
+        ui_rb_.res->Unmap(0, nullptr);
+        write_bmp("_ui", ui);
+    }
+    return {};
+}
+
+void App::escape() {
+    // menu.ts / welcome.ts Esc: in the menu back a page, then resume; in the garage (once driving) back to the
+    // machine being driven; while driving, the menu. Without the game's screens (--diag, no machines): quit.
+    if (world_ || !driven_) {
+        quit_ = true;
+        return;
+    }
+    if (loading()) return;
+    if (menu_.open) menu_.escape();
+    else if (garage_.open) {
+        if (garage_.started) {
+            garage_.open = false;
+            driven_->select(driving_);
+        }
+    } else menu_.show();
+}
+
+void App::drive_selected() {
+    garage_.started = true;
+    garage_.open = false;
+    driving_ = garage_.selected;
+    driven_->select(driving_);
+    follow_ = true;
+}
+
+// main.ts applySettings, the graphics part: the level (AUTO: MEDIUM on integrated graphics, HIGH otherwise),
+// its resolution, shadow map, grass share; the outlines and shadow distances go in each frame's View.
+void App::apply_graphics() {
+    if (!renderer_) return;
+    const bool is_auto = settings_.quality == "auto";
+    preset_ = &quality::level(settings_.quality, integrated_);
+    if (is_auto) {
+        const double lo = quality::auto_min(integrated_);
+        if (!auto_scale_) auto_scale_.emplace(lo, preset_->max_scale);
+        auto_scale_->min = lo;
+        auto_scale_->max = preset_->max_scale;
+        auto_scale_->scale = std::min(auto_scale_->scale, preset_->max_scale);
+    } else
+        auto_scale_.reset();
+    const double scale = auto_scale_ ? auto_scale_->scale : preset_->max_scale;
+    menu_.auto_level = is_auto ? quality::auto_label(*preset_, scale) : "";
+    if (renderer_->shadow_size() != preset_->shadow_map) {
+        (void)dev_->wait_idle();
+        if (auto r = renderer_->set_shadow_size(preset_->shadow_map); !r) failures_.push_back("shadow map: " + err(r.error()));
+    }
+    set_render_scale(scale);
+    if (cover_ && cover_->density != preset_->grass) {
+        cover_->density = preset_->grass;
+        cover_->reseed();
+        cover_dirty_ = true;
+    }
+}
+
+void App::set_render_scale(double s) {
+    if (!renderer_ || std::abs(renderer_->scale() - s) < 1e-3) return;
+    (void)dev_->wait_idle();  // the scene's targets are remade
+    if (auto r = renderer_->set_scale(s); !r) failures_.push_back("render scale: " + err(r.error()));
+}
+
+void App::apply_settings() {
+    apply_graphics();
+    hud::set_layout(settings_.layout);
+    if (sound_) {
+        sound_->set_volumes(settings_.master, settings_.machines, settings_.ambience);
+        sound_->set_muted(settings_.muted);
+    }
+}
+
+void App::settings_changed() {
+    apply_settings();
+    if (!opt_.smoke_frames) settings_.save();
+}
+
+std::pair<render::Vec3, double> App::bounds_of(size_t i) {
+    // Box3().setFromObject(root): the world box of the model as posed; its centre and half its diagonal.
+    auto& e = driven_->at(i);
+    auto& rig = e.machine->model();
+    const auto tris = machines::subtree_tris(rig, 0);
+    const auto& w = rig.at(0).world.e;
+    double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+    for (size_t k = 0; k + 2 < tris.size(); k += 3) {
+        const double x = tris[k], y = tris[k + 1], z = tris[k + 2];
+        const double p[3] = {w[0] * x + w[4] * y + w[8] * z + w[12], w[1] * x + w[5] * y + w[9] * z + w[13], w[2] * x + w[6] * y + w[10] * z + w[14]};
+        for (int a = 0; a < 3; ++a) {
+            lo[a] = std::min(lo[a], p[a]);
+            hi[a] = std::max(hi[a], p[a]);
+        }
+    }
+    if (lo[0] > hi[0]) {
+        const auto t = e.machine->translation();
+        return {render::Vec3{t[0], t[1], t[2]}, 4.0};
+    }
+    const double dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
+    return {render::Vec3{(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2}, std::sqrt(dx * dx + dy * dy + dz * dz) / 2};
+}
+
+double App::radius_of(size_t i) {
+    if (i >= radii_.size()) radii_.resize(i + 1, 0);
+    if (radii_[i] == 0) radii_[i] = bounds_of(i).second;
+    return radii_[i];
+}
+
+void App::draw_screens() {
+    if (loading()) {
+        screens::draw_loading(fonts_, next_shot_, driven_->size());
+        return;
+    }
+    if (garage_.open) {
+        auto r = screens::draw_garage(fonts_, garage_, cards_, settings_);
+        if (r.select >= 0) driven_->select(size_t(r.select));
+        if (r.layout) settings_changed();
+        if (r.drive) drive_selected();
+    } else {
+        draw_hud();
+    }
+    if (menu_.open) {
+        bool changed = false;
+        const auto act = screens::draw_menu(fonts_, menu_, settings_, changed, hud::info_of(driven_->active()).name);
+        if (changed) settings_changed();
+        // menu.ts: resume closes it; the garage and reset close it too (the garage opens in its place).
+        if (act == screens::Action::garage) {
+            menu_.open = false;
+            garage_.open = true;
+            garage_.selected = driven_->active_index();
+            garage_.scroll = true;
+        } else if (act == screens::Action::resume) menu_.open = false;
+        else if (act == screens::Action::reset) {
+            hud::reset_machine(*sim_, driven_->active());
+            menu_.open = false;
+        }
+        else if (act == screens::Action::quit) quit_ = true;
+    }
+}
+
+void App::draw_hud() {
+    auto& e = driven_->active();
+    hud::Frame fr;
+    fr.info = hud::info_of(e);
+    fr.gear = gears_[driven_->active_index()];
+    fr.fps = frame_ms_ > 0 ? 1000.0 / frame_ms_ : 0.0;
+    fr.grains = sim_->grains().count();
+    fr.sim = std::format("soil {} \xC2\xB7 water GPU", gpu_grains_ ? std::string("GPU") : std::format("CPU {} threads", jobs_ ? jobs_->threads() : 1u));
+    fr.muted = settings_.muted;
+    fr.help = help_;
+    fr.stats = settings_.stats;
+    fr.active = driven_->active_index();
+    for (size_t i = 0; i < driven_->size(); ++i) {
+        const auto in = hud::info_of(driven_->at(i));
+        hud::Frame::Pick pk{in.name, in.model, in.special};
+        if (i < cards_.size() && next_shot_ > i) {
+            pk.picture = static_cast<unsigned long long>(cards_[i].picture);
+            pk.v0 = cards_[i].uv0.y;
+            pk.v1 = cards_[i].uv1.y;
+        }
+        fr.fleet.push_back(pk);
+    }
+    if (const int pick = hud::draw(fonts_, fr); pick >= 0) {
+        driven_->select(size_t(pick));
+        driving_ = size_t(pick);
+        follow_ = true;
+    }
+}
+
+void App::measure(double wall_ms, double cpu_ms, uint64_t steps_before) {
+    // The warm-up (loading, first uploads, shader caches) is left out: the clock starts after it.
+    if (frames_ <= opt_.warmup) {
+        if (frames_ == opt_.warmup) {
+            run_.proc.restart();
+            run_.next_sample_s = 0;
+            if (sim_) run_.prev = sim_->stats();
+        }
+        return;
+    }
+    auto& r = run_;
+    ++r.measured;
+    r.wall_ms.add(wall_ms);
+    r.cpu_ms.add(cpu_ms);
+    r.world_ms.add(last_world_ms_);
+    const double gms = timer_ ? timer_->total_ms() : 0.0;
+    if (gms > 0) r.gpu_ms.add(gms);
+    if (timer_)
+        for (auto& sp : timer_->last()) r.gpu_spans[sp.name].add(sp.ms);
+    if (sim_) {
+        // This frame's steps: the difference of the running totals.
+        const auto& s = sim_->stats();
+        const uint64_t n = steps_ - steps_before;
+        if (n > 0) {
+            r.step_scene.add((s.total_actors_ms - r.prev.total_actors_ms) / double(n));
+            r.step_grains.add((s.total_grains_ms - r.prev.total_grains_ms) / double(n));
+            r.step_rapier.add((s.total_rapier_ms - r.prev.total_rapier_ms) / double(n));
+            r.step_relax.add((s.total_relax_ms - r.prev.total_relax_ms) / double(n));
+        }
+        r.colliders.add(s.total_colliders_ms - r.prev.total_colliders_ms);
+        r.prev = s;
+    }
+    // Twice a second: the process, the GPU's busy share, video memory.
+    r.usage = r.proc.sample();
+    if (r.usage.wall_s >= r.next_sample_s) {
+        r.next_sample_s = r.usage.wall_s + 0.5;
+        r.gpu_busy_now = gpu_usage_ ? gpu_usage_->sample() : std::nullopt;
+        if (r.gpu_busy_now) r.gpu_busy.add(*r.gpu_busy_now);
+        if (dev_) {
+            const auto m = dev_->memory();
+            r.vram_peak = std::max(r.vram_peak, m.local_usage);
+            r.shared_peak = std::max(r.shared_peak, m.shared_usage);
+        }
+    }
+    if (trace_)
+        trace_ << std::format("{},{:.4f},{:.4f},{:.4f},{},{:.4f},{},{}\n", frames_, wall_ms, cpu_ms, last_world_ms_,
+                              steps_ - steps_before, gms, r.gpu_busy_now ? std::format("{:.1f}", *r.gpu_busy_now) : "",
+                              sim_ ? sim_->grains().count() : (world_ ? world_->grain_count() : 0u));
+}
+
+std::string App::run_json() const {
+    const auto& r = run_;
+    const auto& u = r.usage;
+    const auto wall = r.wall_ms.summary();
+    std::string spans;
+    for (auto& [name, sr] : r.gpu_spans) spans += (spans.empty() ? "" : ", ") + core::json_summary(name, sr.summary());
+    std::string steps;
+    if (sim_)
+        steps = std::format(",\n    \"step_ms\": {{{}, {}, {}, {}}},\n    {}", core::json_summary("scene", r.step_scene.summary()),
+                            core::json_summary("grains", r.step_grains.summary()), core::json_summary("rapier", r.step_rapier.summary()),
+                            core::json_summary("slumping", r.step_relax.summary()), core::json_summary("colliders_ms_frame", r.colliders.summary()));
+    const auto busy = r.gpu_busy.summary();
+    const size_t terrain_bytes = sim_ ? sim_->terrain().store().bytes() : 0;
+    return std::format(
+        R"J("run": {{
+    "warmup_frames": {}, "frames_measured": {}, "seconds": {:.3f}, "vsync": {},
+    "fps": {{"average": {:.2f}, "low_1pct": {:.2f}, "from_p99_frame": {:.2f}}},
+    {},
+    {},
+    {},
+    {},
+    "gpu_spans_ms": {{{}}}{},
+    "cpu": {{"process_percent": {:.2f}, "threads": {}, "user_s": {:.3f}, "kernel_s": {:.3f}}},
+    "ram_mb": {{"working_set": {:.1f}, "peak_working_set": {:.1f}, "terrain_store": {:.1f}}},
+    "vram_mb": {{"peak_local_usage": {:.1f}, "peak_shared_usage": {:.1f}}},
+    "gpu_busy_percent": {{"available": {}, "samples": {}, "mean": {:.1f}, "max": {:.1f}}}
+  }},)J",
+        opt_.warmup, r.measured, u.wall_s, opt_.vsync, core::fps_of(wall.mean), core::fps_of(wall.worst_1pct), core::fps_of(wall.p99),
+        core::json_summary("frame_ms", wall), core::json_summary("frame_cpu_ms", r.cpu_ms.summary()),
+        core::json_summary("world_ms", r.world_ms.summary()), core::json_summary("gpu_ms", r.gpu_ms.summary()), spans, steps,
+        u.cpu_percent(), u.cores, u.user_s, u.kernel_s, u.working_set / 1048576.0, u.peak_working_set / 1048576.0,
+        terrain_bytes / 1048576.0, r.vram_peak / 1048576.0, r.shared_peak / 1048576.0, busy.count > 0, busy.count, busy.mean, busy.max);
+}
+
+void App::write_report(int exit_code) {
+    if (opt_.report.empty()) return;
+    const auto& info = dev_ ? dev_->info() : gpu::AdapterInfo{};
+    const auto mem = dev_ ? dev_->memory() : gpu::MemoryInfo{};
+    // What ran: the Phase 2 scene, or the game's world.
+    std::string scene;
+    if (world_) {
+        const auto& s = world_->stats();
+        scene = std::format(
+            R"J("scene": "phase 2 diagnostics",
+  "rapier": {{"bodies": {}, "colliders": {}, "awake": {}, "rays": {}, "rays_hit": {}, "last_step_ms": {:.4f}}},
+  "grains": {{"count": {}, "heap_top_m": {:.3f}, "ground_misses": {}, "last_step_ms": {:.4f}}},)J",
+            s.rapier.bodies, s.rapier.colliders, s.rapier.awake, s.rays, s.rays_hit, s.rapier_ms, world_->grain_count(),
+            s.heap_top, s.ground_misses, s.grains_ms);
+    } else if (sim_) {
+        const auto& s = sim_->stats();
+        const auto& g = wgpu_->stats();
+        auto rc = sim_->physics().counts();
+        // What the world's GPU half holds, by part (sizes as the driver allocates them for the app's own).
+        auto alloc = [&](gpu::Resource& r) -> uint64_t {
+            if (!r.res) return 0;
+            const auto desc = r.res->GetDesc();
+            return dev_->raw()->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+        };
+        const uint64_t water_b = wgpu_->water().bytes(), mirror_b = wgpu_->bytes() - water_b;
+        const uint64_t grains_b = gpu_grains_ ? gpu_grains_->bytes() : 0;
+        const uint64_t view_b = alloc(scene_) + alloc(view_grains_buf_) + renderer_->bytes();
+        const auto& rs = renderer_->stats();
+        scene = std::format(
+            R"J("scene": "phase 6 view of the world (scripted river-bank trench)",
+  "view": {{"chunks_by_detail": [{}, {}, {}, {}], "chunks_culled": {}, "shadow_chunks": {}, "trees": {}, "trees_far": {}, "boulders": {}, "rocks": {}, "rocks_drawn": {}, "rocks_shadow": {}, "far_triangles": {}, "machines": {}, "machine_meshes": {}, "machine_instances": {}, "machine_draws": {}, "machine_shadow_draws": {}, "trees_by_tier": [{}, {}, {}, {}], "trees_shadow": {}, "trees_hidden": {}, "tree_draws": {}, "ground_triangles": {}, "startup_colour_ms": {:.1f},
+            "recoloured_vertices": {}, "colour_uploaded_mb": {:.3f}, "camera": [{:.2f}, {:.2f}, {:.2f}]}},
+  "world": {{"steps": {}, "frames": {}, "collider_tiles_rebuilt": {}, "rapier_bodies": {}, "rapier_colliders": {},
+            "last_step_ms": {{"scene": {:.4f}, "grains": {:.4f}, "rapier": {:.4f}, "slumping": {:.4f}}}, "colliders_ms": {:.4f}}},
+  "grains": {{"solver": "{}", "in_play": {}, "poured": {}}},
+  "water": {{"ticks": {}, "bands": {}, "ground_uploads": {}, "ground_uploaded_mb": {:.3f}, "trench_depth_m": {:.3f},
+            "gpu_mb": {:.1f}, "tiles_worked": {}, "tiles_total": {}}},
+  "gpu_memory_mb": {{"water": {:.1f}, "ground_mirror": {:.1f}, "grains": {:.1f}, "view": {:.1f}, "tracked_total": {:.1f}}},)J",
+            rs.chunks[0], rs.chunks[1], rs.chunks[2], rs.chunks[3], rs.culled, rs.shadow_chunks, rs.trees, rs.trees_far, rs.boulders, rs.rocks, rs.rocks_drawn, rs.rocks_shadow, rs.far_triangles, rs.machines, rs.machine_meshes, rs.machine_instances, rs.machine_draws, rs.machine_shadow_draws, rs.trees_drawn[0], rs.trees_drawn[1], rs.trees_drawn[2], rs.trees_drawn[3], rs.trees_shadow, rs.trees_hidden, rs.tree_draws, rs.triangles, rs.startup_colour_ms, rs.recoloured,
+            rs.uploaded_bytes / 1048576.0, cam_.target.x, cam_.target.y, cam_.target.z,
+            s.steps, s.frames, s.tiles_rebuilt, rc ? rc->bodies : 0, rc ? rc->colliders : 0, s.actors_ms, s.grains_ms,
+            s.rapier_ms, s.relax_ms, s.colliders_ms, gpu_grains_ ? "gpu" : "cpu", sim_->grains().count(), demo_.spilled,
+            g.ticks, g.bands, g.uploads, g.uploaded_bytes / 1048576.0, double(sim_->depth_at(demo_.x, demo_.z + demo_.dir * 5)),
+            wgpu_->bytes() / 1048576.0, wgpu_->water().active_tiles(), gpu::GpuWater::kTiles, water_b / 1048576.0, mirror_b / 1048576.0, grains_b / 1048576.0, view_b / 1048576.0,
+            (water_b + mirror_b + grains_b + view_b) / 1048576.0);
+        if (driven_)
+            scene += std::format("\n  \"sound\": {{\"recordings\": {}, \"device\": {}, \"rendered_s\": {:.2f}, \"peak\": {:.3f}, \"finite\": {}, \"error\": \"{}\"}},",
+                                 sound_ ? sound_->sounds() : 0, sound_ && sound_->has_device(), sound_ ? sound_->rendered_s() : 0.0,
+                                 sound_ ? sound_->peak() : 0.0f, !sound_ || !sound_->bad(), json_escape(sound_error_));
+    }
+    std::string fails;
+    for (auto& f : failures_) fails += std::format("{}\"{}\"", fails.empty() ? "" : ", ", json_escape(f));
+    std::string spans;
+    if (timer_)
+        for (auto& sp : timer_->last())
+            spans += std::format("{}{{\"name\": \"{}\", \"ms\": {:.4f}}}", spans.empty() ? "" : ", ", sp.name, sp.ms);
+    std::string warns;
+    for (const auto& w : gpu_warnings_) warns += (warns.empty() ? "\"" : ", \"") + json_escape(w) + "\"";
+    std::ofstream f(opt_.report);
+    f << std::format(
+        R"({{
+  "ok": {},
+  "failures": [{}],
+  "rust": {{"abi": {}, "versions": "{}"}},
+  "adapter": {{"name": "{}", "software": {}, "vendor_id": {}, "device_id": {}, "dedicated_vram_mb": {:.0f},
+              "feature_level": "{}_{}", "shader_model": "{}.{}", "binding_tier": {}, "wave_lanes": [{}, {}], "tearing": {},
+              "uma": {}, "integrated": {}, "budget_mb": {:.0f}, "warnings": [{}], "device_lost": "{}"}},
+  "graphics": {{"quality": "{}", "preset": "{}", "render_scale": {:.2f}, "shadow_map": {}, "outlines": {}, "grass": {}, "msaa": "none: the native view has no multisampling"}},
+  "memory_mb": {{"local_usage": {:.1f}, "local_budget": {:.1f}, "shared_usage": {:.1f}}},
+  "frames": {}, "fixed_steps": {}, "window": [{}, {}],
+  "timing_ms_smoothed": {{"frame_cpu": {:.3f}, "world": {:.3f}, "gpu": {:.4f}}},
+  "gpu_spans_last_frame": [{}],
+  {}
+  {}
+  "capture": {{"done": {}, "grain_pixels": {}, "terrain_pixels": {}, "water_pixels": {}, "sky_pixels": {}, "tree_pixels": {}, "rock_pixels": {}, "machine_pixels": {}, "background_pixels": {}}},
+  "note": "WARP and CI runners measure correctness, not performance"
+}}
+)",
+        exit_code == 0, fails, DIRT_FFI_ABI_VERSION, json_escape(versions_), json_escape(info.name), info.software,
+        info.vendor_id, info.device_id, info.dedicated_vram / 1048576.0, (info.feature_level >> 12) & 0x1F,
+        (info.feature_level >> 8) & 0xF, info.shader_model >> 4, info.shader_model & 0xF, int(info.binding_tier),
+        info.wave_lanes_min, info.wave_lanes_max, info.tearing, info.uma, gpu::req::integrated(gpu::caps_of(info, true)),
+        info.budget / 1048576.0, warns, json_escape(device_lost_), settings_.quality, preset_->name,
+        renderer_ ? renderer_->scale() : 1.0, renderer_ ? renderer_->shadow_size() : 0u, preset_->outlines, preset_->grass, mem.local_usage / 1048576.0, mem.local_budget / 1048576.0,
+        mem.shared_usage / 1048576.0, frames_, steps_, swap_ ? swap_->width() : 0, swap_ ? swap_->height() : 0,
+        cpu_frame_ms_, world_ms_, gpu_ms_, spans, run_json(), scene, capture_.done,
+        capture_.grain_pixels, capture_.terrain_pixels, capture_.water_pixels, capture_.sky_pixels, capture_.tree_pixels, capture_.rock_pixels, capture_.machine_pixels, capture_.background_pixels);
+}
+
+void App::bench_frame(double wall_ms, double cpu_ms) {
+    bench::FrameSample f;
+    f.wall_ms = wall_ms;
+    f.cpu_ms = cpu_ms;
+    f.world_ms = last_world_ms_;
+    if (timer_ && timer_->total_ms() > 0) f.gpu_ms = timer_->total_ms();
+    bench_->after_frame(f);
+    if (!bench_->done()) return;
+    // The report, in bench.ts's form (its "results" rows have the same names), and a line per scenario.
+    const auto& info = dev_->info();
+    std::map<std::string, std::string> env{
+        {"build", "native"},
+        {"gpu", info.name},
+        {"gpuVendor", std::format("{:04x}", info.vendor_id)},
+        {"softwareGpu", info.software ? "true" : "false"},
+        {"integratedGpu", integrated_ ? "true" : "false"},
+        {"quality", settings_.quality},
+        {"preset", preset_->name},
+        {"renderScale", std::format("{}", renderer_ ? renderer_->scale() : 1.0)},
+        {"cores", std::to_string(std::thread::hardware_concurrency())},
+        {"grainSolver", gpu_grains_ ? "gpu" : "cpu threads"},
+        {"canvas", std::format("{}x{}", swap_->width(), swap_->height())},
+        {"vsync", opt_.vsync ? "true" : "false"},
+        {"scale", std::format("{}", opt_.bench_scale)},
+        {"versions", versions_},
+        {"mode", opt_.bench_scale < 1 ? "shortened (--bench-scale): timings not comparable" : "real time"},
+    };
+    const auto u = run_.proc.sample();
+    std::map<std::string, double> mem{{"workingSetMB", double(u.working_set) / 1048576.0}, {"peakWorkingSetMB", double(u.peak_working_set) / 1048576.0},
+                                      {"peakVramMB", double(run_.vram_peak) / 1048576.0}};
+    std::ofstream out(opt_.bench_out, std::ios::binary);
+    out << bench_->json(env, mem);
+    SDL_Log("benchmark done: %s", opt_.bench_out.c_str());
+    for (const auto& l : bench_->lines()) SDL_Log("  %s", l.c_str());
+    if (!out) failures_.push_back("could not write " + opt_.bench_out);
+}
+
+void App::bench_panel() {
+    // bench.ts progress(): which scenario, settling or measuring, and how long is left.
+    const auto* s = bench_->current();
+    if (!s) return;
+    ImGui::SetNextWindowPos({12, 12});
+    ImGui::SetNextWindowBgAlpha(0.88f);
+    ImGui::Begin("##bench", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+    ImGui::TextColored({0.91f, 0.69f, 0.29f, 1}, "BENCHMARK %zu/%zu: %s", bench_->index(), bench_->total(), s->name);
+    ImGui::SameLine();
+    ImGui::Text(" - %s - %.0f s of simulation left", bench_->measuring() ? "measuring" : "settling", std::ceil(bench_->seconds_left()));
+    ImGui::TextUnformatted(s->what);
+    ImGui::TextDisabled("Leave the window in front and don't touch the controls.");
+    ImGui::End();
+}
+
+}  // namespace app
