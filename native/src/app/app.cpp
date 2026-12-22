@@ -572,6 +572,7 @@ int App::run() {
         if (auto r = capture_check(); !r) failures_.push_back("capture: " + err(r.error()));
         smoke_checks();
     }
+    for (const auto& f : failures_) std::fprintf(stderr, "smoke check failed: %s\n", f.c_str());
     const int code = failures_.empty() ? 0 : 1;
     write_report(code);
     return code;
@@ -1197,7 +1198,8 @@ void App::smoke_checks() {
     const bool landscape = opt_.look && opt_.look_dist > 0;  // a far view of somewhere: no machines or rocks asked for
     if (landscape)
         expect(capture_.water_pixels > 1000, std::format("{} water pixels in the landscape view", capture_.water_pixels));
-    expect(rs.boulders >= 190 && rs.rocks == 85 && (landscape || (rs.rocks_drawn > 0 && capture_.rock_pixels > 50)),
+    // The highland map (docs/NATIVE_MISSION.md) has fewer boulder spots (185) than the browser's.
+    expect(rs.boulders >= (mapgen::highland() ? 180u : 190u) && rs.rocks == 85 && (landscape || (rs.rocks_drawn > 0 && capture_.rock_pixels > 50)),
            std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));
     expect(rs.far_triangles == 180000, std::format("far terrain: {} triangles", rs.far_triangles));
     expect(rs.machines == 15 && rs.machine_instances > 300 && rs.machine_meshes > 200,

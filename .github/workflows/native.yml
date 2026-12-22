@@ -43,7 +43,7 @@ jobs:
       - name: Smoke report
         if: always()
         shell: bash
-        run: cat native/build/smoke_report.json native/build/smoke_machines.json native/build/smoke_drive.json native/build/smoke_garage.json native/build/slump_bench.json native/build/water_bench.json native/build/bench_native_ci.json || true
+        run: cat native/build/smoke_report.json native/build/smoke_machines.json native/build/smoke_drive.json native/build/smoke_garage.json native/build/smoke_low.json native/build/smoke_lake.json native/build/smoke_map.json native/build/smoke_mission.json native/build/slump_bench.json native/build/water_bench.json native/build/bench_native_ci.json || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
