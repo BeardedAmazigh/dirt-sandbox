@@ -11,7 +11,7 @@ made only from benchmarks run on real hardware.
 | **7.1 Correctness suite** | The audit's §11.3 checks completed, grouped by label; a GPU check pack in the download | CI (Linux, Windows on WARP); your GPU through `check_this_pc.bat` |
 | 7.2 Performance comparison | Native `--bench` scenarios with the browser's `bench.ts` scripts, and a script comparing the two reports | Your PC (both builds, same machine) |
 | **7.3 GPU compatibility** | GPU choice, capability checks with clear messages, a GPU report, a low preset for integrated GPUs (Ryzen 5 3400G) | CI for the code paths; your PC and other GPUs for the results |
-| 7.4 Packaging | A Windows installer built by CI | CI; installing it is up to you |
+| 7.4 Packaging | A Windows installer built by CI, installed, updated and removed on the runner | CI; installing it on your PC is up to you |
 
 ## 7.1 Correctness suite
 
@@ -266,3 +266,31 @@ Verified where:
 
 Default runs on WARP now draw at MEDIUM, because WARP counts as integrated: 65% of the tufts and shorter
 shadow distances. Nothing in the simulation changes (requirement 2).
+
+## 7.4 Packaging: the Windows installer
+
+CI builds `DirtSandboxNative-Setup.exe` from the same folder as `dirt-native-windows.zip`, and both go on the
+`native-preview` release. The zip still works without installing.
+
+| | |
+|---|---|
+| Script | `native/installer/dirt_native.nsi` (NSIS, like the browser's desktop build in `desktop/installer.nsi`) |
+| Where | `%LOCALAPPDATA%\Programs\Dirt Sandbox Native`, for the Windows account that runs it, so no administrator prompt. Another folder can be picked |
+| Needs | 64-bit Windows 10 or 11. The installer stops on anything older. The graphics card is checked by the game itself (7.3) |
+| Installs | the game, `models\`, `sounds\`, the GPU checks (`checks\`), the two benchmarks, `bench_compare.html`, `README.txt` |
+| Shortcuts | desktop. Start menu folder: the game, Check this PC (GPU tests), README, Benchmark comparison, Uninstall. All start in the install folder, so reports written with a bare name land there |
+| Updates | running a newer setup over the top closes the game, replaces `models\` and `sounds\` whole, and keeps everything else |
+| Uninstall | Installed apps, or the Start menu. It removes only what it installed. Reports you wrote (`report.json`, `checks\checks_report.txt`, ...) stay, and so does the folder if it holds them. Settings in `%APPDATA%\DirtSandbox` are kept for a later install |
+| Version | `project(... VERSION 0.7.0)` in `native/CMakeLists.txt`, with the CI run number as the fourth part. `dirt_native.exe` now carries the desktop build's icon and a version resource (`installer/dirt_native.rc.in`) |
+| Not signed | no code-signing certificate, so Windows SmartScreen may warn ("Windows protected your PC"): More info, then Run anyway |
+
+### Verified where
+
+| What | Where |
+|---|---|
+| The script compiles | locally with makensis 3 on Linux, and on CI |
+| Silent install, every file and shortcut in place, listed in Installed apps | Windows CI (`native/installer/test_installer.ps1`) |
+| The installed game starts from another folder, finds its models and sounds, and its smoke report says ok (WARP) | Windows CI |
+| An update over the top replaces `models\` and keeps the player's files | Windows CI |
+| Uninstall leaves only the player's files, the registry entry and the shortcuts gone | Windows CI |
+| The installer's pages, SmartScreen, a real GPU | your PC |

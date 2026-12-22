@@ -10,7 +10,7 @@ cmake_minimum_required(VERSION 3.25)
 # Windows: the C/C++ runtime linked in (/MT), so dirt_native.exe runs without the Visual C++
 # redistributable. The Rust library is built to match (+crt-static below).
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-project(dirt_native VERSION 0.1.0 LANGUAGES C CXX)
+project(dirt_native VERSION 0.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

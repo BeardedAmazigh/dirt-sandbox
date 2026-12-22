@@ -98,7 +98,11 @@ target_link_libraries(dirt_gpu_world PUBLIC dirt_gpu dirt_sim)
 # ---- The application
 target_compile_definitions(dirt_world PUBLIC DIRT_HAS_TRACY)
 target_link_libraries(dirt_world PUBLIC Tracy::TracyClient)
-add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/screens.cpp src/app/game_sound.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp)
+# The icon and version resource (installer/dirt_native.rc.in).
+set(DIRT_ICON ${CMAKE_CURRENT_SOURCE_DIR}/../desktop/build/icon.ico)
+configure_file(installer/dirt_native.rc.in ${CMAKE_CURRENT_BINARY_DIR}/dirt_native.rc @ONLY)
+add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/screens.cpp src/app/game_sound.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp
+  ${CMAKE_CURRENT_BINARY_DIR}/dirt_native.rc)
 target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models dirt_audio dirt_imgui SDL3::SDL3-static Tracy::TracyClient pdh)
 # The model packs and machine models the 3D view draws (and their credits), beside the program: models/.
 set(DIRT_MODEL_FILES vegetation.glb rocks.glb excavator.glb loader.glb grader.glb truck.glb truck2.glb car.glb wagon.glb crane.glb
