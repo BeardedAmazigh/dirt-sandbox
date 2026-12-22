@@ -45,3 +45,5 @@ jobs:
           npx wrangler deploy | tee deploy.txt
           grep -o 'https://[a-z0-9.-]*workers.dev' deploy.txt | head -1 > relay_url.txt || true
           echo "Relay: $(cat relay_url.txt)" >> "$GITHUB_STEP_SUMMARY"
+          sleep 5
+          node live.js "$(cat relay_url.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
