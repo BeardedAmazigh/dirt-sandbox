@@ -11,6 +11,7 @@
 #include <imgui_impl_sdl3.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -454,7 +455,19 @@ int App::run() {
     while (!quit_) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
-            ImGui_ImplSDL3_ProcessEvent(&e);
+            {
+                // The interface is laid out in a smaller window (INTERFACE SIZE): the pointer in its units.
+                SDL_Event u = e;
+                const float k = float(1 / ui_scale_);
+                if (u.type == SDL_EVENT_MOUSE_MOTION) {
+                    u.motion.x *= k, u.motion.y *= k, u.motion.xrel *= k, u.motion.yrel *= k;
+                } else if (u.type == SDL_EVENT_MOUSE_BUTTON_DOWN || u.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                    u.button.x *= k, u.button.y *= k;
+                } else if (u.type == SDL_EVENT_MOUSE_WHEEL) {
+                    u.wheel.mouse_x *= k, u.wheel.mouse_y *= k;
+                }
+                ImGui_ImplSDL3_ProcessEvent(&u);
+            }
             switch (e.type) {
                 case SDL_EVENT_QUIT:
                 case SDL_EVENT_WINDOW_CLOSE_REQUESTED: quit_ = true; break;
@@ -738,6 +751,20 @@ gpu::Result<> App::frame(double dt) {
 
     ImGui_ImplDX12_NewFrame();
     ImGui_ImplSDL3_NewFrame();
+    {
+        // INTERFACE SIZE: ImGui lays the interface out in a window `ui_scale_` times smaller and draws it up to
+        // the real one; its fonts are rasterised at the drawn size (ImGui 1.92+), so the text stays sharp.
+        ImGuiIO& io = ImGui::GetIO();
+        menu_.auto_ui = Settings::ui_scale_auto(io.DisplaySize.y);
+        ui_scale_ = opt_.ui_scale > 0 ? opt_.ui_scale : settings_.ui_auto ? menu_.auto_ui : settings_.ui_scale;
+        io.DisplaySize.x /= float(ui_scale_);
+        io.DisplaySize.y /= float(ui_scale_);
+        io.DisplayFramebufferScale.x *= float(ui_scale_);
+        io.DisplayFramebufferScale.y *= float(ui_scale_);
+        // The backend reads the pointer itself when it is off the window, in window pixels: off the window it is
+        // off the interface, whatever the size.
+        if (ui_scale_ != 1 && !SDL_GetMouseFocus()) io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    }
     ImGui::NewFrame();
     if (!world_ && driven_) draw_screens();
     if (bench_) bench_panel();

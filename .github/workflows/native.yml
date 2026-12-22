@@ -62,6 +62,7 @@ jobs:
             native/build/smoke_drive_ui.bmp
             native/build/smoke_garage.json
             native/build/smoke_garage_ui.bmp
+            native/build/smoke_ui_scale_ui.bmp
             native/build/smoke_lake.json
             native/build/smoke_lake.bmp
             native/build/smoke_map.json

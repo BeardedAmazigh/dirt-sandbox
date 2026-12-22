@@ -161,6 +161,8 @@ add_test(NAME app_smoke_machines COMMAND dirt_native --smoke 120 --warp --look 1
 add_test(NAME app_smoke_drive COMMAND dirt_native --smoke 300 --warp --drive --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_drive.json)
 # Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.
 add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 --warp --garage --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_garage.json)
+# INTERFACE SIZE: the garage laid out at 150% (as on a 1440p screen at AUTO), drawn up to the window.
+add_test(NAME app_smoke_ui_scale COMMAND dirt_native --smoke 120 --warp --garage --ui-scale 1.5 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_ui_scale.json)
 # Phase 7.3b: the yard at GRAPHICS LOW: the scene drawn at 80% and filtered up, a 1024 shadow map, no outlines,
 # fewer tufts, shorter shadow distances; the capture checks must still see every kind of thing.
 add_test(NAME app_smoke_low COMMAND dirt_native --smoke 120 --warp --look 10 4 --graphics low --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_low.json)

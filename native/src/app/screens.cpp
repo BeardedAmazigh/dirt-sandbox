@@ -283,6 +283,30 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
                 }
             }
             row_end(y0);
+            row_begin(F, "INTERFACE SIZE", y0);
+            {
+                const std::string opts[] = {"AUTO \xC2\xB7 " + pct(m.auto_ui), s.ui_auto ? std::string("BY HAND") : "BY HAND \xC2\xB7 " + pct(s.ui_scale)};
+                if (const int c = seg(F, "uisize", opts, s.ui_auto ? 0 : 1); c >= 0) {
+                    if (c == 1 && s.ui_auto) s.ui_scale = m.auto_ui;  // start from what AUTO showed
+                    s.ui_auto = c == 0;
+                    changed = true;
+                }
+            }
+            row_end(y0);
+            if (!s.ui_auto) {
+                row_begin(F, "SIZE", y0);
+                // Applied when the slider is let go, so the menu does not resize under the pointer.
+                static double held = 0;
+                static bool dragging = false;
+                if (!dragging) held = s.ui_scale;
+                slider(F, "##uiscale", held, 0.75, 2.5, 0.05, true);
+                dragging = ImGui::IsItemActive();
+                if (!dragging && held != s.ui_scale) {
+                    s.ui_scale = held;
+                    changed = true;
+                }
+                row_end(y0);
+            }
             row_begin(F, "SHADOWS", y0);
             changed |= on_off(F, "shadows", s.shadows);
             row_end(y0);

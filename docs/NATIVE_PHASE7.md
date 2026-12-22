@@ -26,7 +26,7 @@ own with `ctest -L <label>`:
 | `invariants` | Physics that must hold whatever the reference says | slump, water, grains, grains_mirror, loader, sim_world, gpu_slump, gpu_water, gpu_grains, gpu_world |
 | `gpu` | Direct3D 12: WARP in CI, a real GPU with `--hardware` | gpu, gpu_slump, gpu_water, gpu_grains, gpu_world (and the two benchmarks) |
 | `unit` | The engine's own pieces | render, metrics, audio, world, gpu |
-| `app` | The game itself, run headless for a few hundred frames, with screenshots | app_smoke, app_smoke_machines, app_smoke_drive, app_smoke_garage, app_smoke_diag |
+| `app` | The game itself, run headless for a few hundred frames, with screenshots | app_smoke, app_smoke_machines, app_smoke_drive, app_smoke_garage, app_smoke_ui_scale, app_smoke_diag |
 | `bench` | Timings (meaningful only on real hardware) | water_bench, slump_bench |
 
 The `gpu`, `app` and `bench` tests exist only in the Windows build.
@@ -294,3 +294,37 @@ CI builds `DirtSandboxNative-Setup.exe` from the same folder as `dirt-native-win
 | An update over the top replaces `models\` and keeps the player's files | Windows CI |
 | Uninstall leaves only the player's files, the registry entry and the shortcuts gone | Windows CI |
 | The installer on a real PC (pages, install, the game starts) | your PC: works (reported after build 0.7.0.101) |
+
+## 7.5 After play-testing: the dozers' ride and the interface size
+
+### The dozers' ride (`src/machines/crawler.hpp`, `tests/dozer_ride_tests.cpp`)
+
+A player's recording showed the CZ-7 and the BZ-24 rocking, rolling and climbing as they cut. The new test
+`dozer_ride` drives each dozer, with the game's settings, through passes in a trench, blade held in the ground,
+back and forth, with the heap growing. It measures earth cut, worst roll, time pitched over 12°, time moving up
+or down over 0.5 m/s, steps where the body rocks back and forth, and the mean tilt rate. It found three causes:
+
+| Cause | Fix (game only, `Crawler::game_ride`) | Before → after |
+|---|---|---|
+| Once the tracks pressed ruts, the hull rested on its track frames: the tracks bore 21% of the weight, spun, and the CZ-7 stuck | the frames meet machines and props, not the ground | CZ-7 earth cut 14.5 → 32.8 m³ |
+| The track springs' damping used the speed over the last step, so the body rocked from one step to the next | damping uses the speed at the contact now | rocking steps 44-49% → 1-2% |
+| With no steering, passes wandered onto the spill beside the cut and the dozer rolled onto one track | the tracks hold the heading while the steering is released | worst roll 23° (frames fix alone) → 3-4° |
+
+Tracks also crush loose fill under them faster, and pitch and roll rates are capped lower. The browser's ride
+is kept behind the flag, so the `dozer` parity test is unchanged. `dirt_dozer_ride_tests <models> --browser-ride`
+runs the old ride, for comparison. How it feels to drive can only be judged in the game.
+
+### Interface size (Settings, INTERFACE SIZE)
+
+The menus and panels were laid out in pixels for a 1080p window, so they looked small at 1440p and above. The
+settings page now has INTERFACE SIZE:
+
+- **AUTO** (the default) follows the window's height: 1080 pixels or less 100%, 1440p 135% (1440 / 1080, rounded to 5%), 2160p 200%. The button
+  shows what it chose.
+- **BY HAND**: a slider from 75% to 250%, applied when it is let go.
+
+It is saved with the other settings (`uiAuto`, `uiScale`). ImGui lays the interface out in a window that many
+times smaller and draws it up to the real one; the fonts are rasterised at the drawn size, so text stays sharp.
+Everything drawn with ImGui scales: menus, garage, HUD, mission panels, map, multiplayer names. `--ui-scale S`
+forces a size, and the smoke test `app_smoke_ui_scale` draws the garage at 150% on CI
+(`smoke_ui_scale_ui.bmp`).

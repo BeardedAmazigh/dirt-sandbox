@@ -21,6 +21,7 @@ struct Menu {
     bool open = false;
     Page page = Page::main;
     std::string auto_level;  // menu.ts autoLevel: what GRAPHICS AUTO chose ("MEDIUM 80%"), shown on its button
+    double auto_ui = 1;      // what INTERFACE SIZE AUTO chose for this window, shown on its button
     char name[25] = {};      // MULTIPLAYER: this player's name, the code to join
     char code[8] = {};
     /// Esc: back a page, then resume (menu.ts keydown).

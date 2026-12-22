@@ -190,6 +190,7 @@ private:
     uint64_t frames_ = 0, steps_ = 0;
     double frame_ms_ = 0, cpu_frame_ms_ = 0, world_ms_ = 0;  // smoothed
     double gpu_ms_ = 0;
+    double ui_scale_ = 1;  // INTERFACE SIZE in use: the UI laid out in a window this many times smaller, drawn up
     double last_world_ms_ = 0;                               // this frame's
     // The run's measurements (after the warm-up frames; docs/NATIVE_PHASE5.md).
     struct Run {

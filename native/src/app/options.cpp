@@ -15,7 +15,7 @@ static bool to_u32(std::string_view s, uint32_t& out) {
 }
 
 const char* usage() {
-    return "dirt_native [--warp] [--browser-map] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z [--look-dist D]] [--drive] [--garage] [--map] [--mission] [--host [CODE]] [--join CODE] [--relay URL] [--name NAME] [--graphics auto|low|medium|high] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
+    return "dirt_native [--warp] [--browser-map] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z [--look-dist D]] [--drive] [--garage] [--map] [--mission] [--host [CODE]] [--join CODE] [--relay URL] [--name NAME] [--graphics auto|low|medium|high] [--ui-scale S] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
 }
 
 std::optional<Options> parse(int argc, char** argv, std::string& error) {
@@ -71,7 +71,15 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
             ok = i + 1 < argc;
             if (ok) (a == "--join" ? o.join : a == "--relay" ? o.relay : o.name) = argv[++i];
         }
-        else if (a == "--graphics") {
+        else if (a == "--ui-scale") {
+            ok = i + 1 < argc;
+            if (ok) {
+                char* end = nullptr;
+                o.ui_scale = std::strtod(argv[i + 1], &end);
+                ok = end != argv[i + 1] && !*end && o.ui_scale >= 0.75 && o.ui_scale <= 2.5;
+                ++i;
+            }
+        } else if (a == "--graphics") {
             ok = i + 1 < argc && quality::valid(argv[i + 1]);
             if (ok) o.graphics = argv[++i];
         } else if (a == "--adapter") {

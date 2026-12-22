@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 
 #include <charconv>
+#include <cmath>
 #include <fstream>
 #include <string>
 
@@ -25,6 +26,15 @@ struct Settings {
     double contour_step = 1;    // m
     std::string layout = "auto";  // key labels: auto, qwerty, azerty
     std::string player_name;      // the name others see in multiplayer
+    bool ui_auto = true;          // INTERFACE SIZE: AUTO follows the window's height (ui_scale_auto)
+    double ui_scale = 1;          // the size chosen by hand (0.75 .. 2.5), when not AUTO
+
+    /// INTERFACE SIZE AUTO: the menus and panels are laid out for a 1080-pixel-high window; a taller one gets
+    /// them bigger in proportion (1440p: 1.35, 2160p: 2), a smaller one keeps them at 1. Rounded to 5%.
+    static double ui_scale_auto(double window_px_h) {
+        const double k = window_px_h / 1080;
+        return k <= 1 ? 1 : std::fmin(3, std::round(k * 20) / 20);
+    }
 
     /// The file, in the user's settings folder; empty if SDL cannot name one.
     static std::string path() {
@@ -70,6 +80,8 @@ struct Settings {
                 if (d == 0.5 || d == 1 || d == 2) s.contour_step = d;
             } else if (k == "layout" && (v == "auto" || v == "qwerty" || v == "azerty")) s.layout = v;
             else if (k == "playerName" && v.size() <= 24) s.player_name = v;
+            else if (k == "uiAuto") flag(s.ui_auto);
+            else if (k == "uiScale") num(s.ui_scale, 0.75, 2.5);
         }
         return s;
     }
@@ -81,7 +93,8 @@ struct Settings {
         auto b = [](bool v) { return v ? "1" : "0"; };
         f << "quality=" << quality << "\nshadows=" << b(shadows) << "\ngrass=" << b(grass) << "\nstats=" << b(stats) << "\nsensitivity=" << sensitivity << "\ninvertY=" << b(invert_y)
           << "\nmaster=" << master << "\nmachines=" << machines << "\nambience=" << ambience << "\nmuted=" << b(muted)
-          << "\ncontours=" << b(contours) << "\ncontourStep=" << contour_step << "\nlayout=" << layout << "\nplayerName=" << player_name << "\n";
+          << "\ncontours=" << b(contours) << "\ncontourStep=" << contour_step << "\nlayout=" << layout << "\nplayerName=" << player_name
+          << "\nuiAuto=" << b(ui_auto) << "\nuiScale=" << ui_scale << "\n";
     }
 };
 
