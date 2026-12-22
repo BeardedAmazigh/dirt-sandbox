@@ -1506,6 +1506,20 @@ void App::draw_net() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     auto col = [](int r, int g, int b, float a = 1) { return IM_COL32(r, g, b, int(a * 255)); };
     const ImU32 gold = col(232, 176, 74), white = col(236, 238, 236), grey = col(160, 166, 170);
+    if (net_) {
+        // The other players' names over their machines.
+        for (size_t i = 0; i < driven_->size(); ++i) {
+            const auto* p = net_->driver(i);
+            if (!p) continue;
+            const auto t = machine_pos(i);
+            const auto c = view_cam_.view_proj().apply({t[0], t[1] + 4.5, t[2]});
+            if (c[3] <= 0.1) continue;
+            const ImVec2 q{float((c[0] / c[3] + 1) * 0.5 * view.x), float((1 - c[1] / c[3]) * 0.5 * view.y)};
+            const float tw = fonts_.bold->CalcTextSizeA(14, 1e9f, 0, p->name.c_str()).x;
+            dl->AddRectFilled({q.x - tw / 2 - 7, q.y - 11}, {q.x + tw / 2 + 7, q.y + 10}, col(20, 22, 18, 0.78f), 5);
+            dl->AddText(fonts_.bold, 14, {q.x - tw / 2, q.y - 9}, col(255, 196, 80), p->name.c_str());
+        }
+    }
     if (net_ && !help_) {
         // Who plays, top right under the FPS line (hidden, as the minimap, while the key help is open there).
         const float w = 270, x = view.x - w - 18, y0 = 100;
@@ -1524,20 +1538,6 @@ void App::draw_net() {
             const float mw = fonts_.regular->CalcTextSizeA(12, 1e9f, 0, m.c_str()).x;
             dl->AddText(fonts_.regular, 12, {x + w - 12 - mw, y + 1}, grey, m.c_str());
             y += 20;
-        }
-    }
-    if (net_) {
-        // The other players' names over their machines.
-        for (size_t i = 0; i < driven_->size(); ++i) {
-            const auto* p = net_->driver(i);
-            if (!p) continue;
-            const auto t = machine_pos(i);
-            const auto c = view_cam_.view_proj().apply({t[0], t[1] + 4.5, t[2]});
-            if (c[3] <= 0.1) continue;
-            const ImVec2 q{float((c[0] / c[3] + 1) * 0.5 * view.x), float((1 - c[1] / c[3]) * 0.5 * view.y)};
-            const float tw = fonts_.bold->CalcTextSizeA(14, 1e9f, 0, p->name.c_str()).x;
-            dl->AddRectFilled({q.x - tw / 2 - 7, q.y - 11}, {q.x + tw / 2 + 7, q.y + 10}, col(20, 22, 18, 0.78f), 5);
-            dl->AddText(fonts_.bold, 14, {q.x - tw / 2, q.y - 9}, col(255, 196, 80), p->name.c_str());
         }
     }
     // Who joined, left; the room's code: centred, under the top bar, for a few seconds.

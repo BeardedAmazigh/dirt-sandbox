@@ -126,10 +126,10 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
 | Part | State |
 |---|---|
 | Relay: rooms, join codes, 7 players, tests, Cloudflare deploy workflow | done, deployed and checked live |
-| Game client: WebSocket over WinHTTP (built into Windows, TLS by the system); test `net` against the local relay | done (Windows check pending) |
-| Lobby: host / join with a code, player names, one machine per player | done (Windows check pending) |
-| Machine sync, ground sync, joining mid-game | done (Windows check pending) |
-| The mission in multiplayer: shared progress and the win for everyone | done (Windows check pending) |
-| Credit per player: the earth each one moved, in the mission panel and on the win card | done (Windows check pending) |
+| Game client: WebSocket over WinHTTP (built into Windows, TLS by the system); test `net` against the local relay | done |
+| Lobby: host / join with a code, player names, one machine per player | done |
+| Machine sync, ground sync, joining mid-game | done |
+| The mission in multiplayer: shared progress and the win for everyone | done |
+| Credit per player: the earth each one moved, in the mission panel and on the win card | done |
 | Boulders and trees shared, other machines' sounds, track belts on guests | to do |
 | A test with real players over the internet | to do |
