@@ -78,6 +78,8 @@ public:
     void set_depth(uint32_t b0, uint32_t rows, const float* depth, size_t stride_floats = 1);
     /// Water depth at world (x, z) (WaterSim.depthAt), 0 off the map.
     float depth_at(double x, double z) const;
+    /// Every read-back depth (kCoarse x kCoarse, 0.5 m cells, rows north to south): for the map view.
+    const std::vector<float>& depths() const { return depth_; }
 
     Terrain& terrain() { return terrain_; }
     dirt::Physics& physics() { return phys_; }

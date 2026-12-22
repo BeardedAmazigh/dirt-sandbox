@@ -11,6 +11,7 @@
 #include "app/gpu_usage.hpp"
 #include "app/game_sound.hpp"
 #include "app/hud.hpp"
+#include "app/map_view.hpp"
 #include "app/screens.hpp"
 #include "app/settings.hpp"
 #include "core/jobs.hpp"
@@ -94,6 +95,7 @@ private:
     gpu::GpuGrains* gpu_grains_ = nullptr;  // owned by the world's grains, when on the GPU
     sim::RiverbankDemo demo_;
     std::unique_ptr<Renderer> renderer_;  // the 3D view (Phase 6)
+    std::unique_ptr<MapView> map_;        // the minimap and the full map (docs/NATIVE_MISSION.md, M2)
     std::unique_ptr<scenery::Forest> forest_;      // the trees as bodies (Phase 6.6b), on the vegetation pack
     std::vector<scenery::TreeHitter> tree_hitters_;  // what fells them: the machines' tools, then the rest
     std::mt19937 random_{std::random_device{}()};   // Math.random: the chips
@@ -116,6 +118,7 @@ private:
     void read_controls();
     void read_keys();
     void draw_hud();
+    void draw_map();
     hud::Fonts fonts_;
     std::vector<hud::Gear> gears_;  // each machine's (main.ts gearOf)
     bool help_ = true;

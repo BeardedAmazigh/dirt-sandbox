@@ -214,6 +214,7 @@ constexpr HelpRow COMMON[] = {{"14", "gear 1\xE2\x80\x93" "4 (slow \xE2\x80\xA6 
                               {"R", "reset machine"},
                               {"M", "mute"},
                               {"X", "contour lines on / off"},
+                              {"P", "map (the minimap is at the bottom right)"},
                               {"\x01", "orbit camera \xC2\xB7 wheel zoom"}};
 }  // namespace
 

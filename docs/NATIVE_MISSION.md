@@ -7,7 +7,7 @@ and the win declared when the water arrives; a map view showing where everyone i
 | Step | What | Status |
 |---|---|---|
 | M1 | The highland lake: the lake, its shore and the land round it moved higher than the river (native map only) | this branch |
-| M2 | The map view (minimap and full map) | to do |
+| M2 | The map view (minimap and full map) | done (Windows check pending) |
 | M3 | The mission in single player: briefing, tracker, markers, slope helper, hints, messages, win | to do |
 | M4 | Multiplayer groundwork: relay, lobby and join codes, one machine per player, machine sync | to do |
 | M5 | Terrain, grain and tree sync; joining mid-game | to do |
@@ -44,3 +44,23 @@ browser. `dirt_native --browser-map` runs the game on the browser's map, for exa
 `dirt_highland_tests --tune lift full end rim rim0 rim1 wall` tries other shapes; `--dump FILE` writes the 1 m
 heights. The Windows smoke run `app_smoke_lake` draws the lake from 140 m away (`ci_lake_frame.bmp` on the
 preview release).
+
+## M2: the map view
+
+A minimap at the bottom right shows 160 m round the machine you drive, north up, with every machine as an
+arrow pointing the way it faces (yours in gold). **P** (the same key on QWERTY and AZERTY, since the game reads
+key positions) opens the whole 512 m map with the machines' names and your coordinates; P or Esc closes it.
+The minimap hides while the help panel (H) is open, since both sit at the bottom right.
+
+- **The picture** (`src/app/map_image.hpp`) is 512 x 512 pixels, one per metre. It uses the 3D view's ground
+  colours, with hillshade (light from the north-west) and a contour line every 2 m (darker every 10 m). The map
+  is split into 8 m blocks, the terrain's own; twice a second only the blocks whose version changed are drawn
+  again, so digging shows up on the map without redrawing it all. Water comes from the depths the game
+  already reads back from the GPU water (`World::depths()`), blended from light to deep blue.
+- **On screen** (`src/app/map_view.cpp`): one 512 x 512 texture, uploaded only when the picture changed, drawn
+  by the UI. It costs about 1 MB of video memory and, after a dig, a few blocks' work on the CPU. Benchmarks
+  run without it, as the browser has none.
+- **Checks:** `map_image` (Linux and Windows) draws the highland map, checks every pixel is drawn, that the lake
+  is blue and the yard is not, and that earth dumped in one place redraws only one block. `app_smoke_map` runs
+  the game with the map open (`--map`) and checks the texture was uploaded; its last frame is the release's
+  `ci_map_ui.bmp`.

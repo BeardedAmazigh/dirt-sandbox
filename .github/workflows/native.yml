@@ -61,6 +61,8 @@ jobs:
             native/build/smoke_garage_ui.bmp
             native/build/smoke_lake.json
             native/build/smoke_lake.bmp
+            native/build/smoke_map.json
+            native/build/smoke_map_ui.bmp
             native/build/smoke_trace.csv
             native/build/slump_bench.json
             native/build/water_bench.json
@@ -91,6 +93,7 @@ jobs:
           cp native/build/smoke_drive_ui.bmp ci_driving_ui.bmp
           cp native/build/smoke_garage_ui.bmp ci_garage_ui.bmp
           cp native/build/smoke_lake.bmp ci_lake_frame.bmp
+          cp native/build/smoke_map_ui.bmp ci_map_ui.bmp
           cp native/build/Release/dirt_slump_bench.exe preview/
           cp native/build/Release/dirt_water_bench.exe preview/
           # The correctness checks for a real graphics card (docs/NATIVE_PHASE7.md): the GPU tests, their data, and
@@ -181,10 +184,10 @@ jobs:
           tag=native-preview
           notes="Native engine preview from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}: the game's world and 3D view, the excavator, loaders, dozers, grader, dump trucks and cars driving (docs/NATIVE_PHASE6.md). ci_smoke_frame.bmp, ci_machines_frame.bmp and ci_driving_frame.bmp are the CI smoke runs' last frames (software GPU). Install: DirtSandboxNative-Setup.exe (for your Windows account, no administrator rights; Start menu and desktop shortcuts; uninstall from Installed apps). Or without installing: download dirt-native-windows.zip, unzip, run dirt_native.exe."
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_garage_ui.bmp ci_lake_frame.bmp --clobber
+            gh release upload "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp --clobber
             gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"
           else
-            gh release create "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_garage_ui.bmp ci_lake_frame.bmp --prerelease --target "$GITHUB_SHA" \
+            gh release create "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp --prerelease --target "$GITHUB_SHA" \
               --title "Native engine preview (Windows)" --notes "$notes"
           fi
 

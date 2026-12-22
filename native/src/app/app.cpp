@@ -377,6 +377,12 @@ std::expected<void, std::string> App::init_world() {
         garage_.selected = driven_->active_index();
         radii_.assign(driven_->size(), 0);
     }
+    if (driven_ && !bench_) {  // the map view (not in benchmarks: the browser has none)
+        map_ = std::make_unique<MapView>();
+        if (auto r = map_->create(d, *srv_); !r) return std::unexpected(err(r.error()));
+        map_->update(0, sim_->terrain(), sim_->depths(), true);
+        map_->full = opt_.map_open;
+    }
     // The camera starts on the demo's trench, as the browser's starts on the excavator (--look: elsewhere, from
     // farther away).
     if (opt_.look) cam_.dist = opt_.look_dist > 0 ? opt_.look_dist : 28;
@@ -503,6 +509,7 @@ int App::run() {
                         else if (sc == SDL_SCANCODE_F) g.cruise = !g.cruise;
                         else if (sc == SDL_SCANCODE_R) hud::reset_machine(*sim_, driven_->active());
                         else if (sc == SDL_SCANCODE_H) help_ = !help_;
+                        else if (sc == SDL_SCANCODE_P && map_) map_->full = !map_->full;
                         else if (sc == SDL_SCANCODE_M) {
                             settings_.muted = !settings_.muted;
                             settings_changed();
@@ -622,6 +629,7 @@ gpu::Result<> App::frame(double dt) {
             return std::unexpected(gpu::Error{E_FAIL, std::string("machines: ") + e.what()});
         }
         if (!fr) return std::unexpected(gpu::Error{E_FAIL, "world: " + err(fr.error())});
+        if (map_) map_->update(dt, sim_->terrain(), sim_->depths());
         if (driven_) {
             try {
                 driven_->sync();
@@ -683,6 +691,7 @@ gpu::Result<> App::frame(double dt) {
     if (!cl_r) return std::unexpected(cl_r.error());
     ID3D12GraphicsCommandList* cl = *cl_r;
     timer_->collect(slot);
+    if (map_) map_->record(cl, slot);
     if (timer_->total_ms() > 0) gpu_ms_ += (timer_->total_ms() - gpu_ms_) * 0.05;
 
     ImGui_ImplDX12_NewFrame();
@@ -1159,6 +1168,7 @@ void App::smoke_checks() {
         expect(view_count_ == 0 || (capture_.grain_pixels > 0 && capture_.grain_pixels * 4 >= view_count_),
                std::format("{} grain pixels for {} grains", capture_.grain_pixels, view_count_));
     }
+    if (map_) expect(map_->uploads() > 0, "the map view was never uploaded");
     expect(capture_.background_pixels == 0, std::format("{} pixels drawn by nothing", capture_.background_pixels));
     if (driven_) {  // the sound: every recording decoded, and what it played finite and in range
         expect(sound_ && sound_->sounds() == 36, std::format("{} recordings loaded ({})", sound_ ? sound_->sounds() : 0, sound_error_));
@@ -1297,6 +1307,10 @@ void App::escape() {
         return;
     }
     if (loading()) return;
+    if (map_ && map_->full && !menu_.open && !garage_.open) {  // Esc closes the full map first
+        map_->full = false;
+        return;
+    }
     if (menu_.open) menu_.escape();
     else if (garage_.open) {
         if (garage_.started) {
@@ -1403,6 +1417,7 @@ void App::draw_screens() {
         if (r.drive) drive_selected();
     } else {
         draw_hud();
+        draw_map();
     }
     if (menu_.open) {
         bool changed = false;
@@ -1450,6 +1465,27 @@ void App::draw_hud() {
         driving_ = size_t(pick);
         follow_ = true;
     }
+}
+
+void App::draw_map() {
+    if (!map_ || !driven_) return;
+    std::vector<MapView::Marker> ms;
+    for (size_t i = 0; i < driven_->size(); ++i) {
+        auto& e = driven_->at(i);
+        const auto t = e.machine->translation();
+        const auto q = machines::world_quat(e.machine->root);
+        MapView::Marker m;
+        m.x = t[0];
+        m.z = t[2];
+        m.fx = 2 * (q.x * q.z + q.w * q.y);      // the machine's +Z (forward) on the ground
+        m.fz = 1 - 2 * (q.x * q.x + q.y * q.y);
+        m.self = i == driven_->active_index();
+        m.colour = IM_COL32(236, 236, 228, 255);
+        m.label = hud::info_of(e).name;
+        ms.push_back(std::move(m));
+    }
+    map_->minimap = !help_;
+    map_->draw(ms);
 }
 
 void App::measure(double wall_ms, double cpu_ms, uint64_t steps_before) {
