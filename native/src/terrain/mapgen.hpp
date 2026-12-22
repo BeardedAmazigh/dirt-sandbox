@@ -31,6 +31,15 @@ struct RiverPoint { double x, z, level, half_w, dx, dz; };
 /// use as in the browser. Call init() before using the functions from several threads.
 void init();
 
+/// The game's map: the lake, its shore and the land round it lifted so the lake stands above the river, a
+/// rim holding it in until a canal is cut (docs/NATIVE_MISSION.md). Off by default: the browser's map, bit
+/// for bit, which every parity test uses. Call before anything uses the map; throws after.
+void use_highland(bool on);
+bool highland();
+/// The highland's shape (for tools/tests only, before first use): lift (m), full lift out to lakeD `full`,
+/// none past `end`; rim height above the level, from lakeD `rim0` to `rim1`, `wall` more away from the river.
+void tune_highland(double lift, double full, double end, double rim, double rim0, double rim1, double wall);
+
 RiverInfo river_at(double x, double z);
 double water_at(double x, double z);
 std::vector<RiverPoint> river_path(double x0, double x1, double step);

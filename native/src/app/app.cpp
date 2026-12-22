@@ -66,6 +66,9 @@ std::string json_escape(std::string_view s) {
 }  // namespace
 
 std::expected<std::unique_ptr<App>, std::string> App::create(const Options& o) {
+    // The game's map has the highland lake (docs/NATIVE_MISSION.md); --browser-map and the Phase 2 scene keep
+    // the browser's, bit for bit.
+    mapgen::use_highland(!o.browser_map && !o.diag);
     std::unique_ptr<App> a(new App());
     if (auto r = a->init(o); !r) return std::unexpected(r.error());
     return a;
@@ -376,7 +379,7 @@ std::expected<void, std::string> App::init_world() {
     }
     // The camera starts on the demo's trench, as the browser's starts on the excavator (--look: elsewhere, from
     // farther away).
-    if (opt_.look) cam_.dist = 28;
+    if (opt_.look) cam_.dist = opt_.look_dist > 0 ? opt_.look_dist : 28;
     {
         const auto [ax, az] = look_at_xz();
         cam_.target = {ax, sim_->terrain().height_at(ax, az) + 2.2, az};
@@ -1172,12 +1175,15 @@ void App::smoke_checks() {
     expect(rs.trees > 1000 && capture_.tree_pixels > 100, std::format("{} trees on the map, {} tree pixels", rs.trees, capture_.tree_pixels));
     expect(rs.grass > 1000 && rs.flowers > 0 && rs.bushes > 100, std::format("ground cover: {} tufts, {} flowers, {} bushes", rs.grass, rs.flowers, rs.bushes));
     expect(rs.trees_far > 1000, std::format("{} trees beyond the map", rs.trees_far));
-    expect(rs.boulders >= 190 && rs.rocks == 85 && rs.rocks_drawn > 0 && capture_.rock_pixels > 50,
+    const bool landscape = opt_.look && opt_.look_dist > 0;  // a far view of somewhere: no machines or rocks asked for
+    if (landscape)
+        expect(capture_.water_pixels > 1000, std::format("{} water pixels in the landscape view", capture_.water_pixels));
+    expect(rs.boulders >= 190 && rs.rocks == 85 && (landscape || (rs.rocks_drawn > 0 && capture_.rock_pixels > 50)),
            std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));
     expect(rs.far_triangles == 180000, std::format("far terrain: {} triangles", rs.far_triangles));
     expect(rs.machines == 15 && rs.machine_instances > 300 && rs.machine_meshes > 200,
            std::format("{} machines, {} meshes, {} placed", rs.machines, rs.machine_meshes, rs.machine_instances));
-    expect(!opt_.look || (rs.machine_draws > 0 && rs.machine_shadow_draws > 0 && capture_.machine_pixels > 2000),
+    expect(!opt_.look || landscape || (rs.machine_draws > 0 && rs.machine_shadow_draws > 0 && capture_.machine_pixels > 2000),
            std::format("looking at the machines: {} draws, {} into the shadow map, {} machine pixels", rs.machine_draws,
                        rs.machine_shadow_draws, capture_.machine_pixels));
 }

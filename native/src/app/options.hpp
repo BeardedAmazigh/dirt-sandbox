@@ -11,6 +11,7 @@ namespace app {
 
 struct Options {
     bool warp = false;          // --warp: the software adapter
+    bool browser_map = false;   // --browser-map: the browser's map (no highland lake), e.g. to benchmark against it
     bool debug = false;         // --debug: the D3D12 debug layer
     bool vsync = true;          // --no-vsync
     uint32_t width = 1280, height = 720;
@@ -22,6 +23,7 @@ struct Options {
     uint32_t warmup = 60;       // --warmup N: frames left out of the run's measurements (loading, first uploads)
     std::string trace;          // --trace FILE: one CSV row per measured frame
     std::optional<std::pair<double, double>> look;  // --look X Z: the camera's target there (default: the trench)
+    double look_dist = 0;       // --look-dist D: with --look, the camera D m away (a landscape view: no machines asked for)
     bool drive = false;         // --drive: the first machine drives itself (full throttle, a gentle turn), the camera on it
     bool garage = false;        // --garage: in a smoke run, the loading screen and the garage as at a normal start
     std::string graphics;       // --graphics auto|low|medium|high: this GRAPHICS level, whatever is saved

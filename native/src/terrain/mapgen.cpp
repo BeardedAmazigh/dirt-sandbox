@@ -4,10 +4,12 @@
 #include "terrain/mapgen.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <stdexcept>
 
 #include "core/jobs.hpp"
 #include "terrain/js_math.hpp"
@@ -101,6 +103,18 @@ Quarry quarry(double x, double z) {
 constexpr double LAKE_X = -168, LAKE_Z = -150, LAKE_R = 42, LAKE_DEPTH = 3.2;
 double lakeLevel = 0;
 
+// The highland lake (the game's map, not the browser's; docs/NATIVE_MISSION.md): the land round the lake is
+// lifted by HL_LIFT where lakeD < HL_FULL, easing back to the browser's ground by HL_END, so the lake's level
+// (taken from the shore, as before) stands above the river. A rim HL_RIM above the level, between lakeD
+// HL_RIM0 and HL_RIM1, keeps it in its basin until a canal is cut.
+bool gHighland = false;
+std::atomic<bool> gMapUsed{false};
+double HL_LIFT = 6.0, HL_FULL = 1.9, HL_END = 3.2, HL_RIM = 0.8, HL_RIM0 = 1.2, HL_RIM1 = 2.3, HL_WALL = 10;
+double lakeD(double x, double z);
+double highlandLift(double x, double z) {
+    return HL_LIFT * (1 - smooth(lakeD(x, z), HL_FULL, HL_END));
+}
+
 double lakeD(double x, double z) {
     const double dx = x - LAKE_X, dz = z - LAKE_Z;
     const double a = js::atan2(dz, dx);
@@ -143,6 +157,12 @@ double landform(double x, double z) {
         const double t = L < 1 ? lv - LAKE_DEPTH * (1 - L * L) - 0.15 : lv - 0.15 + (L - 1) * LAKE_R * 0.09;
         h = jmin(h, t);
     }
+    if (gHighland && L > HL_RIM0 - 0.1 && L < HL_RIM1 + 0.3) {
+        const double k = smooth(L, HL_RIM0 - 0.1, HL_RIM0 + 0.1) * (1 - smooth(L, HL_RIM1 - 0.1, HL_RIM1 + 0.3));
+        const double dzn = (z - LAKE_Z) / jmax(1e-9, hypot2(x - LAKE_X, z - LAKE_Z));  // 1 facing the river (south)
+        const double rim = lakeLevel + HL_RIM + HL_WALL * (1 - smooth(dzn, 0.25, 0.7));
+        if (rim > h) h += (rim - h) * k;
+    }
     return h;
 }
 
@@ -162,6 +182,7 @@ double landBase(double x, double z) {
         const double gapK = smooth(std::fabs(z - centreZ(x)), 22, 120);
         h += e * (38 + 42 * ridged(x * 0.007 + 1, z * 0.007 - 3, 5)) * gapK;
     }
+    if (gHighland) h += highlandLift(x, z);
     return h;
 }
 
@@ -332,8 +353,19 @@ double fbm(double x, double y, int octaves) {
 
 // ---------------------------------------------------------------- mapgen.ts
 
+void use_highland(bool on) {
+    if (gMapUsed.load() && on != gHighland) throw std::logic_error("mapgen::use_highland after the map was first used");
+    gHighland = on;
+}
+bool highland() { return gHighland; }
+void tune_highland(double lift, double full, double end, double rim, double rim0, double rim1, double wall) {
+    if (gMapUsed.load()) throw std::logic_error("mapgen::tune_highland after the map was first used");
+    HL_LIFT = lift; HL_FULL = full; HL_END = end; HL_RIM = rim; HL_RIM0 = rim0; HL_RIM1 = rim1; HL_WALL = wall;
+}
+
 void init() {
     std::call_once(ready, [] {
+        gMapUsed = true;
         lakeLevel = computeLakeSurface();
         initRiver();
         initPads();

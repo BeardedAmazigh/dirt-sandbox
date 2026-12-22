@@ -15,7 +15,7 @@ static bool to_u32(std::string_view s, uint32_t& out) {
 }
 
 const char* usage() {
-    return "dirt_native [--warp] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z] [--drive] [--garage] [--graphics auto|low|medium|high] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
+    return "dirt_native [--warp] [--browser-map] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z [--look-dist D]] [--drive] [--garage] [--graphics auto|low|medium|high] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
 }
 
 std::optional<Options> parse(int argc, char** argv, std::string& error) {
@@ -29,6 +29,7 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
         };
         bool ok = true;
         if (a == "--warp") o.warp = true;
+        else if (a == "--browser-map") o.browser_map = true;
         else if (a == "--debug") o.debug = true;
         else if (a == "--no-vsync") o.vsync = false;
         else if (a == "--diag") o.diag = true;
@@ -51,6 +52,15 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
             double x = 0, z = 0;
             ok = num(x) && num(z);
             if (ok) o.look = std::pair{x, z};
+        }
+        else if (a == "--look-dist") {
+            ok = i + 1 < argc;
+            if (ok) {
+                char* end = nullptr;
+                o.look_dist = std::strtod(argv[i + 1], &end);
+                ok = end != argv[i + 1] && !*end && o.look_dist >= 5 && o.look_dist <= 400;
+                ++i;
+            }
         }
         else if (a == "--graphics") {
             ok = i + 1 < argc && quality::valid(argv[i + 1]);
