@@ -82,7 +82,7 @@ public:
         for (double side : {-1.0, 1.0}) {
             DirtColliderDesc c{DIRT_SHAPE_CAPSULE, {float(frame_half), float(frame_r), 0}, {float(side * D.half_span), float(frame_y), float(frame_z)},
                                {s2, 0, 0, s2}, 1, 0.05f, 0, DIRT_MASS_GIVEN, float(frame_mass / 2), 1, groups, nullptr, 0, 0};
-            must(phys_.add_collider(body, c));
+            frames_.push_back(must(phys_.add_collider(body, c)));
         }
         // Track contacts along the bottom run, and round the idler's front and the sprocket's back.
         const auto I = D.idler, SP = D.sprocket;
@@ -106,6 +106,19 @@ public:
                 }
             }
         }
+    }
+
+    /// The native game's ride (off in the parity tests, which keep the browser's):
+    /// - the track frames meet machines, props and decks but not the ground, so the tracks alone carry the
+    ///   machine. With the frames on the ground, a crawler that has pressed its own ruts or sunk into fill comes
+    ///   to rest on them; the tracks go light, lose their grip and spin, and the body rocks on the frames;
+    /// - with no steering, the tracks hold the heading (as an operator does, and as modern travel controls do), so
+    ///   pass after pass stays in the cut instead of wandering onto the spill beside it;
+    /// - the tracks crush loose fill under them flat at once rather than riding up on it;
+    /// - pitching and rolling are eased: no faster than 0.5 rad/s.
+    void game_ride() {
+        for (DirtCollider c : frames_) must(phys_.set_collider_groups(c, groups::vehicle_no_ground));
+        game_ride_ = true;
     }
 
     /// Forget remembered contacts and drive state (after a teleport, or waking up).
@@ -167,6 +180,9 @@ protected:
     Travel travel_{};
     double susp_k_ = 0, susp_c_ = 0, seg_len_ = 0.4;
     std::vector<Contact> contacts_;
+    std::vector<DirtCollider> frames_;
+    bool game_ride_ = false;
+    std::optional<double> heading_;
     std::array<double, 2> belt_cmd_{0, 0}, belt_target_{0, 0}, pl_{0, 0}, belt_hold_{0, 0};
     double turn_ease_ = 1, belly_w_ = 0.62, belly_y_ = -0.15;
     std::array<double, 5> belly_z_{-1.6, -0.8, 0, 0.8, 1.6};
@@ -198,8 +214,28 @@ private:
 
 inline void Crawler::tracks(double dt, const Input& in) {
     using namespace crawler_detail;
-    const auto& target = belt_targets(in, travel_.max_speed, travel_.turn_speed, belt_target_);
     const bool travelling = std::fabs(in.throttle) > 0.02 || std::fabs(in.steer) > 0.02;
+    std::array<double, 2> target = belt_targets(in, travel_.max_speed, travel_.turn_speed, belt_target_);
+    if (game_ride_) {
+        // Hold the heading the machine had when the steering was let go: its error and the yaw rate trim the belts.
+        Vec3 u{0, 1, 0}, f{0, 0, 1};
+        u.apply_quaternion(rotation());
+        f.apply_quaternion(rotation());
+        const double yaw = js::atan2(f.x, f.z);
+        if (std::fabs(in.steer) > 0.02 || u.y < 0.7) heading_.reset();
+        else if (!heading_) heading_ = yaw;
+        if (heading_ && std::fabs(in.throttle) > 0.02) {
+            double err = *heading_ - yaw;
+            while (err > 3.141592653589793) err -= 6.283185307179586;
+            while (err < -3.141592653589793) err += 6.283185307179586;
+            if (std::fabs(err) > 0.6) heading_ = yaw, err = 0;  // knocked far round: take the new heading
+            const double yaw_rate = vel_[3] * u.x + vel_[4] * u.y + vel_[5] * u.z;
+            const double lim = 0.35 * travel_.max_speed;
+            const double turn = three::clamp(3.0 * err - D_.half_span * 2.5 * yaw_rate, -lim, lim);
+            target[0] -= turn;
+            target[1] += turn;
+        }
+    }
     ramp_belts(target, belt_cmd_, belt, travel_.ramp, travel_.decel, dt);
     const Vec3 pos{pose_[0], pose_[1], pose_[2]};
     const Quat rot = rotation();
@@ -229,6 +265,13 @@ inline void Crawler::tracks(double dt, const Input& in) {
         Vec3 pv;
         if (ct.prev) { pv = origin; pv.sub(*ct.prev).divide_scalar(dt); }
         ct.prev = origin;
+        if (game_ride_) {
+            // The point's velocity now (the body's, at the point), not over the last step: the springs' damping
+            // a step late rocks a light machine on its tracks from one step to the next.
+            Vec3 r = origin;
+            r.sub(pos);
+            pv = Vec3{vel_[0] + vel_[4] * r.z - vel_[5] * r.y, vel_[1] + vel_[5] * r.x - vel_[3] * r.z, vel_[2] + vel_[3] * r.y - vel_[4] * r.x};
+        }
         // The ground straight from the height grid (always current: the physics collider only catches up with
         // digging a few times a second); anything heavy standing on it (a deck) through a ray.
         const float ray[7] = {float(origin.x), float(origin.y), float(origin.z), float(dir.x), float(dir.y), float(dir.z), float(RAY_LEN)};
@@ -391,7 +434,7 @@ inline void Crawler::steady(const Vec3& up) {
     // Pitch and roll rates (about horizontal axes), not turning.
     const double wy = w[0] * up.x + w[1] * up.y + w[2] * up.z;
     const double hx = w[0] - up.x * wy, hy = w[1] - up.y * wy, hz = w[2] - up.z * wy;
-    const double hm = js::hypot({hx, hy, hz}), lim = 0.9;
+    const double hm = js::hypot({hx, hy, hz}), lim = game_ride_ ? 0.5 : 0.9;
     bool turned = false;
     if (hm > lim) {
         const double k = lim / hm;
@@ -466,7 +509,7 @@ inline void Crawler::work_ground(const Vec3& p, const Ground& g, double slip_spe
     const double ground = tr.height_at(p.x, p.z);
     if (g.loose > 0.06 && normal > 0) {
         const double press = three::jmin(1, normal / area / SINK_PRESSURE);
-        const double vol = three::jmin((g.loose - 0.06) * area, 0.05 * press * dt * area);
+        const double vol = three::jmin((g.loose - 0.06) * area, (game_ride_ ? 0.8 : 0.05) * press * dt * area);
         const double got = tr.cut(p.x, p.z, fwd.x, fwd.z, D_.shoe_w / 2, seg_len_ / 2, ground - (g.loose - 0.06), vol);
         if (got > 0) {
             const double off = D_.shoe_w / 2 + 0.3;

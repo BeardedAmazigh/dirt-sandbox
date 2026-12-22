@@ -115,6 +115,12 @@ public:
     /// (the browser's); the native game's dozers take 0.45, so a pile of rocks in front of the blade no longer
     /// stalls them (a tuning the player asked for).
     double prop_relief = 1;
+    /// The native game's settings (Driven): the tunings above and the ride fixes below. Off in the parity tests.
+    void game_tuning() {
+        prop_relief = 0.45;
+        game_ = true;
+        game_ride();
+    }
 
     void step(double dt, const Input& in) override {
         must(read_body());
@@ -287,6 +293,7 @@ private:
     Quat root_q_;
     double prev_pen_ = 0, blade_f_ = 0, spill_debt_ = 0;
     std::optional<double> hold_ref_;
+    bool game_ = false;
     std::optional<ToolPush> push_;
     std::vector<PushShape> push_shapes_;
 };
