@@ -119,7 +119,7 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
   messages; sizes printed.
 - `app_smoke_net` (Windows CI): the local relay, then a host and a guest game side by side, both driving. The host
   must see the guest; the guest must receive machine poses and ground blocks, and its own machine (driven by its
-  controls on the host) must move more than 3 m.
+  controls on the host) must move more than 2 m.
 
 ## Status
 

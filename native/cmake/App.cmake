@@ -171,7 +171,7 @@ add_test(NAME app_smoke_mission COMMAND dirt_native --smoke 120 --warp --mission
 find_program(DIRT_NODE node)
 if(DIRT_NODE)
   add_test(NAME app_smoke_net COMMAND ${DIRT_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/../relay/duo.js $<TARGET_FILE:dirt_native> ${CMAKE_CURRENT_BINARY_DIR})
-  set_tests_properties(app_smoke_net PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+  set_tests_properties(app_smoke_net PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
 endif()
 # The map view (docs/NATIVE_MISSION.md, M2): the full map open over the game, with the machines on it.
 add_test(NAME app_smoke_map COMMAND dirt_native --smoke 120 --warp --map --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_map.json)

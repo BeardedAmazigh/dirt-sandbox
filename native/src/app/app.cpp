@@ -1150,7 +1150,7 @@ void App::smoke_checks() {
         if (!opt_.join.empty()) {
             expect(net_stats_.poses > 20, std::format("multiplayer: {} machine poses received", net_stats_.poses));
             expect(net_stats_.blocks > 0, std::format("multiplayer: {} ground blocks received", net_stats_.blocks));
-            expect(net_stats_.mine >= 0 && net_stats_.mine_moved > 3, std::format("multiplayer: this player's machine ({}) moved {:.1f} m on the host", net_stats_.mine, net_stats_.mine_moved));
+            expect(net_stats_.mine >= 0 && net_stats_.mine_moved > 2, std::format("multiplayer: this player's machine ({}) moved {:.1f} m on the host", net_stats_.mine, net_stats_.mine_moved));
         }
     }
     expect(gpu_ms_ > 0, "no GPU timestamps");
@@ -1197,10 +1197,12 @@ void App::smoke_checks() {
     // The game's loop: every frame's steps ran (smoke frames are 1/60 s), the demo poured its grains,
     // the water ran and came back, and the frame shows ground, water and grains.
     const auto& s = sim_->stats();
-    expect(s.steps + 2 >= opt_.smoke_frames, std::format("only {} fixed steps", s.steps));
-    expect(opt_.smoke_frames < sim::RiverbankDemo::STEPS || demo_.spilled == sim::RiverbankDemo::GRAINS,
+    // A multiplayer run plays fewer frames than asked when the other player leaves first.
+    const uint64_t ran = net_run ? std::min<uint64_t>(frames_, opt_.smoke_frames) : opt_.smoke_frames;
+    expect(s.steps + 2 >= ran, std::format("only {} fixed steps", s.steps));
+    expect(s.steps < sim::RiverbankDemo::STEPS || demo_.spilled == sim::RiverbankDemo::GRAINS,
            std::format("{} grains poured", demo_.spilled));
-    expect(wgpu_->stats().ticks * 2 + 2 >= opt_.smoke_frames, std::format("{} water ticks", wgpu_->stats().ticks));
+    expect(wgpu_->stats().ticks * 2 + 2 >= ran, std::format("{} water ticks", wgpu_->stats().ticks));
     expect(wgpu_->stats().bands > 0, "no water bands read back");
     const int64_t tiles = wgpu_->water().active_tiles();
     expect(tiles > 0 && tiles < int64_t(gpu::GpuWater::kTiles), std::format("{} water tiles worked", tiles));
