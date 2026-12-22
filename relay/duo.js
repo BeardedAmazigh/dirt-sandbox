@@ -31,9 +31,9 @@ function run(name, args) {
   });
 }
 const common = ["--warp", "--drive", "--size", "800", "450", "--relay", relay];
-const host = run("host", ["--smoke", "300", ...common, "--host", code, "--name", "Host", "--report", path.join(out, "smoke_net_host.json")]);
+const host = run("host", ["--smoke", "600", ...common, "--host", code, "--name", "Host", "--report", path.join(out, "smoke_net_host.json")]);
 await new Promise((r) => setTimeout(r, 4000));
-const guest = run("guest", ["--smoke", "900", ...common, "--join", code, "--name", "Guest", "--report", path.join(out, "smoke_net_guest.json")]);
+const guest = run("guest", ["--smoke", "260", ...common, "--join", code, "--name", "Guest", "--report", path.join(out, "smoke_net_guest.json")]);
 const [h, g] = await Promise.all([host, guest]);
 server.close();
 console.log(`host ${h === 0 ? "passed" : "FAILED"}, guest ${g === 0 ? "passed" : "FAILED"}`);

@@ -1411,6 +1411,7 @@ void App::start_net(bool host, const std::string& code) {
     NetSession::World w{*sim_, *driven_, *renderer_->fleet(), mission_.get(), &gears_, mapgen::highland()};
     net_ = std::make_unique<NetSession>(host ? NetSession::Role::host : NetSession::Role::guest, relay, code, name, w);
     tell(net_->status());
+    if (opt_.smoke_frames) help_ = false;  // the smoke run's picture shows the room panel, which the key help covers
 }
 
 void App::stop_net(const std::string& why) {
@@ -1505,9 +1506,9 @@ void App::draw_net() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     auto col = [](int r, int g, int b, float a = 1) { return IM_COL32(r, g, b, int(a * 255)); };
     const ImU32 gold = col(232, 176, 74), white = col(236, 238, 236), grey = col(160, 166, 170);
-    if (net_) {
-        // Who plays, top right: the room's code and each player's machine.
-        const float w = 270, x = view.x - w - 18, y0 = 66;
+    if (net_ && !help_) {
+        // Who plays, top right under the FPS line (hidden, as the minimap, while the key help is open there).
+        const float w = 270, x = view.x - w - 18, y0 = 100;
         const auto& ps = net_->players();
         const float h = 34 + 20 * float(std::max<size_t>(1, ps.size())) + 8;
         dl->AddRectFilled({x, y0}, {x + w, y0 + h}, col(28, 32, 35, 0.88f), 8);
@@ -1524,6 +1525,8 @@ void App::draw_net() {
             dl->AddText(fonts_.regular, 12, {x + w - 12 - mw, y + 1}, grey, m.c_str());
             y += 20;
         }
+    }
+    if (net_) {
         // The other players' names over their machines.
         for (size_t i = 0; i < driven_->size(); ++i) {
             const auto* p = net_->driver(i);
