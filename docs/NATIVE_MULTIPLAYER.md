@@ -66,6 +66,21 @@ messages that arrived once a frame and sends without waiting on the network.
   - the host leaving closes every guest's connection.
   It runs on Windows (WinHTTP) and Linux. It is skipped where Node or the relay's packages are missing.
 
+## Machine sync: the plan
+
+Every machine is drawn from a rig of nodes (`src/machines/rig.hpp`: each with a position and a rotation under
+its parent). The plan:
+- **On the host:** about 20 times a second, send each machine's root pose and the nodes that moved since the
+  last send. Positions go as 16-bit fixed point, rotations as 16-bit quaternions, and each message says which
+  nodes it holds. This works for all 15 machines with no machine-specific code: arms, blades, tracks, cranes'
+  booms and hooks, the transporter's ramps.
+- **On a guest:** machines are not simulated. Their rigs are posed from the latest two messages, drawn about
+  100 ms behind and blended between them for smooth motion. Their physics bodies follow as kinematic bodies.
+- **Sounds and wheel or track prints** come from the same data: speed from the root's motion, engine load from
+  the driver's controls.
+- **The ground:** the host sends the terrain's changed 8 m blocks (rock, soil, loose), compressed. Guests apply
+  them and their grains and water follow from there.
+
 ## Status
 
 | Part | State |
