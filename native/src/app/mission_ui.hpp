@@ -22,6 +22,7 @@ public:
         double ground_y = 0;         // the ground under it
         std::string machine;         // its name ("EXCAVATOR")
         bool help_open = false;      // the controls panel (H) is open: tips step aside
+        std::vector<std::pair<std::string, double>> team;  // multiplayer: each player and the earth they moved (m3)
     };
 
     void push(const mission::Event& e);

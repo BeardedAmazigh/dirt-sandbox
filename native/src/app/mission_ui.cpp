@@ -138,7 +138,8 @@ void MissionUi::draw(const hud::Fonts& f, const Frame& fr, double dt) {
         else if (m.canal()) status = "Water is in the canal: keep digging towards the river";
         else status = "Cut a canal from the lake down to the river";
         const float st_h = height(f.regular, 14, status, w - 28);
-        const float h = 12 + 16 + 8 + st_h + 10 + 14 + 10 + 18 + 18 + 12;
+        const float team_h = fr.team.empty() ? 0.f : 10 + 16 + 18 * float(fr.team.size());
+        const float h = 12 + 16 + 8 + st_h + 10 + 14 + 10 + 18 + 18 + 12 + team_h;
         dl->AddRectFilled(o, {o.x + w, o.y + h}, PANEL, 10);
         text(dl, f.bold, 11, {x, y}, GOLD, "MISSION 1  \xC2\xB7  BRING THE LAKE TO THE RIVER");
         y += 16 + 8;
@@ -166,6 +167,17 @@ void MissionUi::draw(const hud::Fonts& f, const Frame& fr, double dt) {
         const int s = int(m.elapsed());
         text(dl, f.regular, 13, {x, y}, GREY,
              std::format("River {:.0f} m away  \xC2\xB7  time {}:{:02d}", m.river_distance(fr.you_x, fr.you_z), s / 60, s % 60));
+        if (!fr.team.empty()) {  // who moved what (multiplayer)
+            y += 18 + 10;
+            text(dl, f.bold, 11, {x, y}, GOLD, "THE TEAM  \xC2\xB7  EARTH MOVED");
+            y += 16;
+            for (const auto& [name, moved] : fr.team) {
+                text(dl, f.regular, 13, {x, y}, WHITE, name);
+                const std::string v = std::format("{:.1f} m\xC2\xB3", moved);
+                text(dl, f.bold, 13, {x + w - 28 - width(f.bold, 13, v), y}, WHITE, v);
+                y += 18;
+            }
+        }
     }
 
     // ---- The message feed: under the machine bar, centred.
@@ -262,7 +274,16 @@ void MissionUi::draw(const hud::Fonts& f, const Frame& fr, double dt) {
             const std::string t = std::format("Time: {}:{:02d}", s / 60, s % 60);
             if (!measure) text(cdl, f.regular, 16, {x, y}, rgba(220, 222, 220), t);
             y += 26;
-            if (!measure) text(cdl, f.regular, 14, {x, y}, GREY, "Well dug. The site is yours: keep building.");
+            for (const auto& [name, moved] : fr.team) {  // multiplayer: everyone's share
+                if (!measure) {
+                    text(cdl, f.regular, 15, {x, y}, WHITE, name);
+                    const std::string v = std::format("{:.1f} m\xC2\xB3 moved", moved);
+                    text(cdl, f.bold, 15, {x + 480 - 56 - width(f.bold, 15, v), y}, WHITE, v);
+                }
+                y += 22;
+            }
+            if (!fr.team.empty()) y += 6;
+            if (!measure) text(cdl, f.regular, 14, {x, y}, GREY, fr.team.empty() ? "Well dug. The site is yours: keep building." : "Well dug, all of you. The site is yours: keep building.");
             y += 22 + 16;
             return y + 38 + 18 - o.y;
         });

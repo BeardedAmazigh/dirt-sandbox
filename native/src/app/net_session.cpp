@@ -107,6 +107,13 @@ std::vector<std::string> NetSession::take_notices() {
 }
 std::vector<mission::Event> NetSession::take_events() { return std::exchange(events_, {}); }
 
+std::vector<std::pair<std::string, double>> NetSession::team() const {
+    std::vector<std::pair<std::string, double>> out;
+    for (const auto& p : players_) out.push_back({p.name, p.moved});
+    std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    return out;
+}
+
 // ---- In.
 
 void NetSession::receive(double dt) {
@@ -346,6 +353,14 @@ void NetSession::on_guest_message(const net::Message& m) {
                 if (r.ok()) events_.push_back(std::move(e));
             }
             if (r.ok() && w_.mission) w_.mission->adopt(s);
+            if (!r.done()) {
+                const int np = r.u8();
+                for (int k = 0; k < np && r.ok(); ++k) {
+                    const uint8_t id = r.u8();
+                    const float moved = r.f32();
+                    if (Player* p = player(id); p && r.ok()) p->moved = moved;
+                }
+            }
             break;
         }
         default: break;
@@ -417,6 +432,19 @@ void NetSession::send(double dt) {
             tele_clock_ = 0;
             Writer w;
             const auto& list = w_.driven.entries();
+            // Credit: what each machine moved since the last count goes to whoever drives it.
+            if (last_moved_.size() != list.size()) {
+                last_moved_.assign(list.size(), 0);
+                for (size_t i = 0; i < list.size(); ++i) last_moved_[i] = hud::info_of(w_.driven.at(i)).moved;
+            }
+            for (size_t i = 0; i < list.size(); ++i) {
+                const double now = hud::info_of(w_.driven.at(i)).moved;
+                const double d = now - last_moved_[i];
+                last_moved_[i] = now;
+                if (d <= 0) continue;
+                for (auto& p : players_)
+                    if (p.machine == int(i)) p.moved += d;
+            }
             w.u16(uint16_t(list.size()));
             for (size_t i = 0; i < list.size(); ++i) {
                 auto& e = w_.driven.at(i);
@@ -444,6 +472,11 @@ void NetSession::send(double dt) {
                 w.str(pending_events_[k].text);
             }
             pending_events_.clear();
+            w.u8(uint8_t(players_.size()));
+            for (const auto& p : players_) {
+                w.u8(p.id);
+                w.f32(float(p.moved));
+            }
             link_.send(net::mission, net::kAll, span_of(w.out));
         }
         return;

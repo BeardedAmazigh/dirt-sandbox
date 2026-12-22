@@ -90,7 +90,7 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
 | poses | host to all | 15 a second | each placement's root and the rig nodes that moved (`src/net/machine_sync.hpp`) |
 | blocks | host to all | 5 a second, up to 16 blocks | the ground's changed 8 m blocks (`src/net/terrain_sync.hpp`) |
 | telemetry | host to all | 5 a second | each machine's body pose, speed, load, earth moved (the HUD) |
-| mission | host to all | 2 a second and on events | the mission's state and its messages |
+| mission | host to all | 2 a second and on events | the mission's state, its messages, and the earth each player has moved |
 | select, reset | guest to host | when pressed | another machine; R |
 
 - **Machines.** Every machine is drawn from its rig of nodes (position, rotation, scale, shown). The host sends
@@ -130,5 +130,6 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
 | Lobby: host / join with a code, player names, one machine per player | done (Windows check pending) |
 | Machine sync, ground sync, joining mid-game | done (Windows check pending) |
 | The mission in multiplayer: shared progress and the win for everyone | done (Windows check pending) |
-| Credit per player (earth each one moved), boulders and trees shared, other machines' sounds | to do |
+| Credit per player: the earth each one moved, in the mission panel and on the win card | done (Windows check pending) |
+| Boulders and trees shared, other machines' sounds, track belts on guests | to do |
 | A test with real players over the internet | to do |

@@ -1715,6 +1715,7 @@ void App::draw_mission() {
     fr.ground_y = sim_->terrain().height_at(t[0], t[2]);
     fr.machine = hud::info_of(e).name;
     fr.help_open = help_;
+    if (net_ && net_->phase() == NetSession::Phase::playing) fr.team = net_->team();
     mission_ui_.draw(fonts_, fr, frame_ms_ / 1000.0);
 }
 

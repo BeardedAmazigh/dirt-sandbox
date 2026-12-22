@@ -36,6 +36,7 @@ public:
         int gear = 4;
         bool cruise = false;
         double heard = 0;
+        double moved = 0;   // earth this player has moved, m3 (the host counts; sent with the mission)
     };
     /// What the session works on: the app's, alive while it runs.
     struct World {
@@ -95,6 +96,8 @@ public:
     std::vector<mission::Event> take_events();
     uint64_t bytes_in() const { return link_.bytes_in(); }
     uint64_t bytes_out() const { return link_.bytes_out(); }
+    /// Each player's name and the earth they have moved (m3), most first.
+    std::vector<std::pair<std::string, double>> team() const;
     uint64_t poses_received() const { return pose_rx_.received(); }
     uint64_t blocks_received() const { return blocks_in_; }
 
@@ -132,6 +135,7 @@ private:
     double controls_clock_ = 0;
     std::vector<uint8_t> last_controls_;
     uint64_t blocks_in_ = 0;
+    std::vector<double> last_moved_;  // the host: each machine's MOVED figure at the last count
     int retries_ = 0;
 
 public:
