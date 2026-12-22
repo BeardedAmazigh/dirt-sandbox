@@ -1,0 +1,47 @@
+# The multiplayer relay (docs/NATIVE_MULTIPLAYER.md): its tests on every change, and its deployment to
+# Cloudflare (free plan) from main, or by hand, once the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
+# repository secrets are set.
+name: Relay
+on:
+  push:
+    paths: ["relay/**", ".github/workflows/relay.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  WRANGLER_SEND_METRICS: "false"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: relay } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --no-audit --no-fund
+      - name: Rooms over real WebSockets (local relay)
+        run: node test.js
+      - name: The Worker builds
+        run: npx wrangler deploy --dry-run --outdir /tmp/relay-out
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: relay } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --no-audit --no-fund
+      - name: Deploy to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::No Cloudflare secrets yet: the relay was tested but not deployed (docs/NATIVE_MULTIPLAYER.md)."
+            exit 0
+          fi
+          npx wrangler deploy | tee deploy.txt
+          grep -o 'https://[a-z0-9.-]*workers.dev' deploy.txt | head -1 > relay_url.txt || true
+          echo "Relay: $(cat relay_url.txt)" >> "$GITHUB_STEP_SUMMARY"

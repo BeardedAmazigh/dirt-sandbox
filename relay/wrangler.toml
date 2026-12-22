@@ -1,0 +1,13 @@
+# The multiplayer relay (docs/NATIVE_MULTIPLAYER.md). Deployed by .github/workflows/relay.yml with the
+# CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets. Free plan: Workers and SQLite-backed Durable Objects.
+name = "dirt-sandbox-relay"
+main = "src/worker.js"
+compatibility_date = "2025-06-01"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoomObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomObject"]
