@@ -58,6 +58,31 @@ Measured with the new checks (Linux, CPU):
 `GranularSim::tally()` is three counters bumped where grains are added and removed; nothing reads them in
 the game, so the grains behave as before (the parity tests still match the browser bit for bit).
 
+### The GPU grains' "lowest y" measure (investigated during 7.3b)
+
+`gpu_grains` compares 12 measures over a 600-step replay of the browser's grains with the browser's own run.
+One of them, "lowest y", failed 4 times on CI with exactly 0.125 against an allowance of 0.091. Each time the
+solver code was unchanged. Findings:
+
+- Per step, the GPU solver matches the browser exactly: one step from the browser's state differs by 0. Every
+  pass is followed by a UAV barrier, and no pass reads another grain's data while it is being written.
+- Over a run it varies by design, like the browser's WebGPU solver. A grain's rank in its cell comes from an
+  atomic counter, so contacts are summed in a different order from run to run.
+- "Lowest y" is set by one grain's resting place. Traced on the CPU mirror, the lowest grain lies on the dug
+  ground and stays still for the last ~150 steps. The measure is large when a grain rolled into the deepest dip
+  in the browser's run but not in the native one. The ground and the list of grains removed follow the
+  browser's recording, so once the runs diverge, different physical grains are removed. The other measures
+  (mean height, height above ground, grains in the ground, speeds) stay within tolerance in those runs.
+- The spread, sampled: the CPU mirror with 300 shuffled rank orders (`dirt_grains_mirror_tests tests/data
+  --rank-sweep 300`) gave 0.006 to 0.080. The GPU on WARP, 20 runs on CI (`--gpu-repeat 20`), gave 0 of 20
+  over the allowance, on a few repeated values from 0.0096 to 0.054.
+- The 0.125 outcome did not recur, so it has not been traced. If the check fails again, the test now prints
+  the lowest grain's position, the ground under it and the browser's values for the steps furthest apart.
+
+Decision: the allowance stays as it is. If the check fails again and the trace shows a grain resting in a
+different dip, the floor of that one measure will be raised to 0.15 m (about three grain radii), with every
+other check unchanged. A CI step runs the GPU solver 20 times as a diagnostic; it does not gate the build.
+
 ### On your graphics card: `checks/check_this_pc.bat`
 
 CI runs the GPU tests on WARP, Microsoft's software rasteriser. That proves the shaders and the code are
