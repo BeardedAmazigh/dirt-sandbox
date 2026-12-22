@@ -114,6 +114,22 @@ public:
         return out;
     }
 
+    /// Multiplayer (net/terrain_sync.hpp): vertex (ix, iz) set to the host's values and marked as changed, so it
+    /// is drawn, collided with and run over by the water like any cut. `fresh` only ever sets (it never decays).
+    void set_vertex(int ix, int iz, float rock, float soil, float loose, uint8_t disturbed, uint8_t pressed, bool fresh) {
+        const size_t i = index(ix, iz);
+        if (rock_[i] == rock && soil_[i] == soil && loose_[i] == loose && disturbed_[i] == disturbed && pressed_[i] == pressed &&
+            (!fresh || s_.fresh(i) != 0.f))
+            return;
+        rock_[i] = rock;
+        soil_[i] = soil;
+        loose_[i] = loose;
+        disturbed_[i] = disturbed;
+        pressed_[i] = pressed;
+        if (fresh) s_.set_fresh(i);
+        mark_dirty(ix, iz);
+    }
+
     double height_at(double x, double z) const {
         const double gx = js::clamp(to_grid(x), 0, N - 1e-4), gz = js::clamp(to_grid(z), 0, N - 1e-4);
         const int ix = int(std::floor(gx)), iz = int(std::floor(gz));
