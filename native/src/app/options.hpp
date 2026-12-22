@@ -22,6 +22,11 @@ struct Options {
     std::string report;         // --report FILE (JSON)
     uint32_t warmup = 60;       // --warmup N: frames left out of the run's measurements (loading, first uploads)
     std::string trace;          // --trace FILE: one CSV row per measured frame
+    bool host = false;          // --host [CODE]: open a multiplayer game (docs/NATIVE_MULTIPLAYER.md)
+    std::string join;           // --join CODE: join one
+    std::string host_code;      // the code --host asks for (else a fresh one)
+    std::string relay;          // --relay URL: another relay than the default
+    std::string name;           // --name NAME: this player's name
     std::optional<std::pair<double, double>> look;  // --look X Z: the camera's target there (default: the trench)
     bool mission = false;       // --mission: the mission in a smoke run too (it is on in play on the highland map)
     bool map_open = false;      // --map: the full map open from the start (for its picture in a smoke run)

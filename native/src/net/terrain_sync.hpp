@@ -201,7 +201,8 @@ public:
             if (!read_residuals(rd, r)) return -1;
             BlockValues& v = held_[b];
             if (mode == 1) {
-                if (v.size() != r.size()) return -1;  // a difference from a block never received
+                // A difference from a block not yet received (sent before this guest's whole copy, which follows).
+                if (v.size() != r.size()) { held_.erase(b); continue; }
                 for (size_t k = 0; k < r.size(); ++k) v[k] += r[k];
             } else {
                 v.assign(r.size(), 0);

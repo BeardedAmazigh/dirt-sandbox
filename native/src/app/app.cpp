@@ -328,7 +328,8 @@ std::expected<void, std::string> App::init_world() {
             controls_ = bench_->before_step();
             hud::apply_gear(driven_->active(), gears_[driven_->active_index()], controls_);
         }
-        if (driven_) driven_->step(sim::World::STEP, controls_);
+        if (net_) net_->drive();  // the host: each guest's controls into its machine
+        if (driven_ && !guest()) driven_->step(sim::World::STEP, controls_);  // a guest's machines are the host's
     };
     follow_ = opt_.drive && driven_;
     if (driven_) gears_.assign(driven_->size(), {});
@@ -386,6 +387,10 @@ std::expected<void, std::string> App::init_world() {
             mission_ = std::make_unique<mission::Mission>();
             map_->path = mission_->route();
         }
+    }
+    if (driven_ && !bench_ && (opt_.host || !opt_.join.empty())) {
+        if (garage_.open) drive_selected();  // straight into the game
+        start_net(opt_.host, opt_.host ? opt_.host_code : opt_.join);
     }
     // The camera starts on the demo's trench, as the browser's starts on the excavator (--look: elsewhere, from
     // farther away).
@@ -497,7 +502,7 @@ int App::run() {
                     else if (e.key.key == SDLK_R && world_) (void)world_->reset();
                     else if (e.key.scancode == SDL_SCANCODE_RETURN && mission_ && mission_ui_.card_open()) mission_ui_.enter();
                     else if ((e.key.scancode == SDL_SCANCODE_V || e.key.scancode == SDL_SCANCODE_TAB) && driven_) {
-                        driven_->next();  // the browser's machine switch (input.ts: KeyV, Tab)
+                        next_machine();  // the browser's machine switch (input.ts: KeyV, Tab)
                         follow_ = true;
                     } else if (e.key.key == SDLK_F2 || (e.key.key == SDLK_V && !driven_)) opt_.vsync = !opt_.vsync;
                     else if (e.key.scancode == SDL_SCANCODE_X && !e.key.repeat) {  // input.ts: KeyX
@@ -512,7 +517,7 @@ int App::run() {
                         const auto sc = e.key.scancode;
                         if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_4) g.gear = int(sc - SDL_SCANCODE_1) + 1;
                         else if (sc == SDL_SCANCODE_F) g.cruise = !g.cruise;
-                        else if (sc == SDL_SCANCODE_R) hud::reset_machine(*sim_, driven_->active());
+                        else if (sc == SDL_SCANCODE_R) reset_mine();
                         else if (sc == SDL_SCANCODE_H) help_ = !help_;
                         else if (sc == SDL_SCANCODE_P && map_) map_->full = !map_->full;
                         else if (sc == SDL_SCANCODE_M) {
@@ -547,6 +552,18 @@ int App::run() {
                 if (!opt_.smoke_frames) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Dirt Sandbox", msg.c_str(), window_);
             }
             break;
+        }
+        // A multiplayer smoke run (docs/NATIVE_MULTIPLAYER.md) counts its frames once the other player is there,
+        // and ends when that player has gone.
+        if (opt_.smoke_frames && (opt_.host || !opt_.join.empty()) &&
+            !(net_ && net_->phase() == NetSession::Phase::playing && net_->players().size() >= 2)) {
+            if (net_seen_peer_) break;
+            net_wait_s_ += wall_ms / 1000.0;
+            if (net_wait_s_ > 300) {
+                failures_.push_back(std::format("multiplayer: nobody to play with after {:.0f} s ({})", net_wait_s_, net_ ? net_->status() : "no session"));
+                break;
+            }
+            continue;
         }
         ++frames_;
         const double ms = double(SDL_GetPerformanceCounter() - now) * 1000.0 / freq;
@@ -586,6 +603,16 @@ void App::read_controls() {
     // In the garage and while loading the machines stand idle (main.ts: idle input while not playing).
     if (garage_.open || loading()) return;
     read_keys();
+    if (guest()) {
+        // The host drives this player's machine: the sticks as pressed, the gear and cruise as chosen (S still
+        // ends cruise here, as it does there).
+        machines::Input geared = controls_;
+        auto& g = gears_[driven_->active_index()];
+        hud::apply_gear(driven_->active(), g, geared);
+        net_->set_controls(controls_, g);
+        controls_ = {};
+        return;
+    }
     // main.ts applyGear: the active machine's gear and cruise control.
     hud::apply_gear(driven_->active(), gears_[driven_->active_index()], controls_);
 }
@@ -627,6 +654,7 @@ gpu::Result<> App::frame(double dt) {
         }
     } else {
         // The game's loop: its fixed steps (at most two a frame, as the browser), then the terrain's frame half.
+        if (net_) net_frame();
         read_controls();
         dirt::Result<sim::World::Frame> fr;
         try {
@@ -636,11 +664,17 @@ gpu::Result<> App::frame(double dt) {
         }
         if (!fr) return std::unexpected(gpu::Error{E_FAIL, "world: " + err(fr.error())});
         if (map_) map_->update(dt, sim_->terrain(), sim_->depths());
-        if (mission_ && !mission_ui_.briefing && !garage_.open && !loading())
-            for (const auto& ev : mission_->update(dt, sim_->depths())) mission_ui_.push(ev);
+        if (mission_ && guest()) {
+            for (const auto& ev : net_->take_events()) mission_ui_.push(ev);  // the host's mission
+        } else if (mission_ && !mission_ui_.briefing && !garage_.open && !loading()) {
+            const auto events = mission_->update(dt, sim_->depths());
+            for (const auto& ev : events) mission_ui_.push(ev);
+            if (net_) net_->mission_events(events);
+        }
         if (driven_) {
             try {
-                driven_->sync();
+                if (!guest()) driven_->sync();
+                if (net_) net_->send(dt);  // the host: what moved; a guest: the machines posed as the host has them
             } catch (const std::exception& e) {
                 return std::unexpected(gpu::Error{E_FAIL, std::string("machines: ") + e.what()});
             }
@@ -848,7 +882,7 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     }
     if (bench_) follow_ = !bench_->focus();  // bench.ts setFocus: a point, else the machine being driven
     if (follow_ && driven_) {
-        const auto p = driven_->active().machine->translation();
+        const auto p = machine_pos(driven_->active_index());
         aim = {p[0], p[1] + 2.2, p[2]};
     } else if (bench_ && bench_->focus()) {
         const auto& f = *bench_->focus();
@@ -1106,7 +1140,19 @@ void App::world_overlay() {
 void App::smoke_checks() {
     // What the run must show: the window, the GPU and the simulation all worked.
     auto expect = [&](bool ok, std::string what) { if (!ok) failures_.push_back(std::move(what)); };
-    expect(frames_ == opt_.smoke_frames, std::format("ran {} of {} frames", frames_, opt_.smoke_frames));
+    const bool net_run = opt_.host || !opt_.join.empty();
+    if (net_run) expect(frames_ >= std::min<uint64_t>(opt_.smoke_frames, 60), std::format("played {} frames together", frames_));
+    else expect(frames_ == opt_.smoke_frames, std::format("ran {} of {} frames", frames_, opt_.smoke_frames));
+    // Multiplayer: the two games met, and the guest's took the host's machines and ground.
+    if (net_run) {
+        expect(net_seen_peer_, "multiplayer: the other player never came");
+        expect(net_stats_.bytes_out > 0 && net_stats_.bytes_in > 0, std::format("multiplayer: {} bytes sent, {} received", net_stats_.bytes_out, net_stats_.bytes_in));
+        if (!opt_.join.empty()) {
+            expect(net_stats_.poses > 20, std::format("multiplayer: {} machine poses received", net_stats_.poses));
+            expect(net_stats_.blocks > 0, std::format("multiplayer: {} ground blocks received", net_stats_.blocks));
+            expect(net_stats_.mine >= 0 && net_stats_.mine_moved > 3, std::format("multiplayer: this player's machine ({}) moved {:.1f} m on the host", net_stats_.mine, net_stats_.mine_moved));
+        }
+    }
     expect(gpu_ms_ > 0, "no GPU timestamps");
     expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
     // --graphics: that level applied (its render scale and shadow map size).
@@ -1116,7 +1162,7 @@ void App::smoke_checks() {
                            renderer_->shadow_size(), preset_->max_scale, preset_->shadow_map));
     }
     // --drive: the first machine drove off under its own power, and the camera went with it.
-    if (opt_.drive) {
+    if (opt_.drive && !net_run) {
         expect(driven_ && driven_->size() == 15, std::format("{} driving machines", driven_ ? driven_->size() : 0));
         if (driven_) {
             const double d = machines::Driven::travelled(driven_->active());
@@ -1129,7 +1175,7 @@ void App::smoke_checks() {
         expect(renderer_->stats().print_segments > 0, std::format("{} print segments laid", renderer_->stats().print_segments));
     }
     // The run's measurements were taken (their values are only meaningful on real hardware).
-    if (opt_.smoke_frames > opt_.warmup) {
+    if (opt_.smoke_frames > opt_.warmup && !net_run) {
         const auto f = run_.wall_ms.summary();
         expect(run_.measured == opt_.smoke_frames - opt_.warmup, std::format("{} frames measured", run_.measured));
         expect(f.mean > 0 && f.worst_1pct >= f.p50, "frame-time summary");
@@ -1336,11 +1382,172 @@ void App::escape() {
 }
 
 void App::drive_selected() {
+    if (net_ && !net_->free_for_me(garage_.selected)) {
+        tell(std::format("{} drives the {}: choose another machine", net_->driver(garage_.selected)->name,
+                         hud::info_of(driven_->at(garage_.selected)).name));
+        return;
+    }
     garage_.started = true;
     garage_.open = false;
-    driving_ = garage_.selected;
-    driven_->select(driving_);
+    take_machine(garage_.selected);
     follow_ = true;
+}
+
+// ---- Multiplayer (docs/NATIVE_MULTIPLAYER.md).
+
+void App::tell(std::string s) {
+    if (s.empty()) return;
+    notices_.push_back({std::move(s), 0});
+    while (notices_.size() > 5) notices_.pop_front();
+}
+
+void App::start_net(bool host, const std::string& code) {
+    if (!driven_ || !renderer_ || !renderer_->fleet()) return;
+    if (net_) stop_net();
+    const std::string name = !opt_.name.empty() ? opt_.name : settings_.player_name;
+    const std::string relay = !opt_.relay.empty() ? opt_.relay : std::string(NetSession::kRelay);
+    NetSession::World w{*sim_, *driven_, *renderer_->fleet(), mission_.get(), &gears_, mapgen::highland()};
+    net_ = std::make_unique<NetSession>(host ? NetSession::Role::host : NetSession::Role::guest, relay, code, name, w);
+    tell(net_->status());
+}
+
+void App::stop_net(const std::string& why) {
+    if (!net_) return;
+    for (size_t i = 0; i < driven_->size(); ++i) driven_->release(i);
+    net_.reset();  // a guest's machines are its own again, from where the host had them
+    tell(why);
+}
+
+void App::net_frame() {
+    net_->receive(0);
+    net_stats_.bytes_in = net_->bytes_in();
+    net_stats_.bytes_out = net_->bytes_out();
+    net_stats_.poses = net_->poses_received();
+    net_stats_.blocks = net_->blocks_received();
+    if (net_->guest())
+        if (const auto* me = [&]() -> const NetSession::Player* {
+                for (const auto& p : net_->players()) if (p.id == net_->me()) return &p;
+                return nullptr;
+            }(); me && me->machine >= 0 && size_t(me->machine) < driven_->size()) {
+            if (net_stats_.mine != me->machine) {
+                net_stats_.mine = me->machine;
+                net_stats_.mine_start = machine_pos(size_t(me->machine));
+            }
+            const auto t = machine_pos(size_t(me->machine));
+            net_stats_.mine_moved = std::max(net_stats_.mine_moved, std::hypot(t[0] - net_stats_.mine_start[0], t[2] - net_stats_.mine_start[2]));
+        }
+    for (auto& n : net_->take_notices()) tell(std::move(n));
+    if (net_->phase() == NetSession::Phase::playing && net_->players().size() >= 2) net_seen_peer_ = true;
+    if (net_->phase() == NetSession::Phase::ended) {
+        const std::string why = net_->status();
+        if (opt_.smoke_frames && !net_seen_peer_) failures_.push_back("multiplayer: " + why);
+        stop_net();
+        (void)why;
+    }
+}
+
+bool App::take_machine(size_t i) {
+    if (!driven_ || i >= driven_->size()) return false;
+    if (net_ && !net_->free_for_me(i)) {
+        tell(std::format("{} drives the {}", net_->driver(i)->name, hud::info_of(driven_->at(i)).name));
+        return false;
+    }
+    driven_->select(i);
+    driving_ = i;
+    if (net_) net_->request(i);
+    return true;
+}
+
+void App::next_machine() {
+    const size_t n = driven_->size();
+    for (size_t k = 1; k <= n; ++k)
+        if (const size_t i = (driven_->active_index() + k) % n; !net_ || net_->free_for_me(i)) {
+            take_machine(i);
+            return;
+        }
+}
+
+void App::reset_mine() {
+    if (guest()) net_->reset_mine();
+    else hud::reset_machine(*sim_, driven_->active());
+}
+
+hud::Info App::info(size_t i) {
+    hud::Info in = hud::info_of(driven_->at(i));
+    if (guest())
+        if (const auto& t = net_->telemetry(i); t.have) {
+            in.speed = t.speed;
+            in.load = t.load;
+            in.moved = t.moved;
+        }
+    return in;
+}
+
+std::array<double, 3> App::machine_pos(size_t i) const {
+    const auto& e = driven_->entries()[i];
+    if (guest()) {
+        const auto& r = renderer_->fleet()->placed[e.placed].root.e;
+        return {r[12], r[13], r[14]};
+    }
+    return e.machine->translation();
+}
+
+void App::draw_net() {
+    const ImVec2 view = ImGui::GetIO().DisplaySize;
+    const double dt = std::min(0.1, frame_ms_ / 1000.0);
+    ImGui::SetNextWindowPos({0, 0});
+    ImGui::SetNextWindowSize(view);
+    ImGui::Begin("##net", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings |
+                                       ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs |
+                                       ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    auto col = [](int r, int g, int b, float a = 1) { return IM_COL32(r, g, b, int(a * 255)); };
+    const ImU32 gold = col(232, 176, 74), white = col(236, 238, 236), grey = col(160, 166, 170);
+    if (net_) {
+        // Who plays, top right: the room's code and each player's machine.
+        const float w = 270, x = view.x - w - 18, y0 = 66;
+        const auto& ps = net_->players();
+        const float h = 34 + 20 * float(std::max<size_t>(1, ps.size())) + 8;
+        dl->AddRectFilled({x, y0}, {x + w, y0 + h}, col(28, 32, 35, 0.88f), 8);
+        const std::string head = net_->phase() == NetSession::Phase::playing
+                                     ? std::format("ROOM {}  \xC2\xB7  {}/7", net_->code(), ps.size())
+                                     : net_->status();
+        dl->AddText(fonts_.bold, 14, {x + 12, y0 + 9}, gold, head.c_str());
+        float y = y0 + 34;
+        for (const auto& p : ps) {
+            const std::string m = p.machine >= 0 && size_t(p.machine) < driven_->size() ? hud::info_of(driven_->at(size_t(p.machine))).name : "choosing";
+            const std::string who = p.name + (p.id == net_->me() ? " (you)" : "");
+            dl->AddText(fonts_.bold, 13, {x + 12, y}, p.id == net_->me() ? white : col(255, 196, 80), who.c_str());
+            const float mw = fonts_.regular->CalcTextSizeA(12, 1e9f, 0, m.c_str()).x;
+            dl->AddText(fonts_.regular, 12, {x + w - 12 - mw, y + 1}, grey, m.c_str());
+            y += 20;
+        }
+        // The other players' names over their machines.
+        for (size_t i = 0; i < driven_->size(); ++i) {
+            const auto* p = net_->driver(i);
+            if (!p) continue;
+            const auto t = machine_pos(i);
+            const auto c = view_cam_.view_proj().apply({t[0], t[1] + 4.5, t[2]});
+            if (c[3] <= 0.1) continue;
+            const ImVec2 q{float((c[0] / c[3] + 1) * 0.5 * view.x), float((1 - c[1] / c[3]) * 0.5 * view.y)};
+            const float tw = fonts_.bold->CalcTextSizeA(14, 1e9f, 0, p->name.c_str()).x;
+            dl->AddRectFilled({q.x - tw / 2 - 7, q.y - 11}, {q.x + tw / 2 + 7, q.y + 10}, col(20, 22, 18, 0.78f), 5);
+            dl->AddText(fonts_.bold, 14, {q.x - tw / 2, q.y - 9}, col(255, 196, 80), p->name.c_str());
+        }
+    }
+    // Who joined, left; the room's code: centred, under the top bar, for a few seconds.
+    float y = view.y * 0.2f;
+    for (auto& n : notices_) {
+        n.age += dt;
+        const float a = float(std::clamp(6.0 - n.age, 0.0, 1.0));
+        if (a <= 0) continue;
+        const float tw = fonts_.bold->CalcTextSizeA(16, 1e9f, 0, n.text.c_str()).x;
+        dl->AddRectFilled({view.x / 2 - tw / 2 - 12, y - 6}, {view.x / 2 + tw / 2 + 12, y + 22}, col(28, 32, 35, 0.86f * a), 6);
+        dl->AddText(fonts_.bold, 16, {view.x / 2 - tw / 2, y - 1}, col(236, 238, 236, a), n.text.c_str());
+        y += 34;
+    }
+    while (!notices_.empty() && notices_.front().age > 6) notices_.pop_front();
+    ImGui::End();
 }
 
 // main.ts applySettings, the graphics part: the level (AUTO: MEDIUM on integrated graphics, HIGH otherwise),
@@ -1434,10 +1641,21 @@ void App::draw_screens() {
         draw_hud();
         draw_mission();
         draw_map();
+        draw_net();
     }
     if (menu_.open) {
         bool changed = false;
-        const auto act = screens::draw_menu(fonts_, menu_, settings_, changed, hud::info_of(driven_->active()).name);
+        screens::NetView nv;
+        if (net_) {
+            nv.active = true;
+            nv.host = net_->host();
+            nv.code = net_->code();
+            nv.status = net_->status();
+            for (const auto& p : net_->players())
+                nv.players.push_back(p.name + (p.id == net_->me() ? " (you)" : p.id == 0 ? " (host)" : "") + "  \xC2\xB7  " +
+                                     (p.machine >= 0 && size_t(p.machine) < driven_->size() ? hud::info_of(driven_->at(size_t(p.machine))).name : std::string("choosing")));
+        }
+        const auto act = screens::draw_menu(fonts_, menu_, settings_, changed, hud::info_of(driven_->active()).name, nv);
         if (changed) settings_changed();
         // menu.ts: resume closes it; the garage and reset close it too (the garage opens in its place).
         if (act == screens::Action::garage) {
@@ -1447,17 +1665,21 @@ void App::draw_screens() {
             garage_.scroll = true;
         } else if (act == screens::Action::resume) menu_.open = false;
         else if (act == screens::Action::reset) {
-            hud::reset_machine(*sim_, driven_->active());
+            reset_mine();
             menu_.open = false;
         }
         else if (act == screens::Action::quit) quit_ = true;
+        else if (act == screens::Action::host) start_net(true, "");
+        else if (act == screens::Action::join) start_net(false, menu_.code);
+        else if (act == screens::Action::leave) stop_net(net_ && net_->host() ? "You ended the game" : "You left the game");
     }
 }
 
 void App::draw_hud() {
     auto& e = driven_->active();
     hud::Frame fr;
-    fr.info = hud::info_of(e);
+    (void)e;
+    fr.info = info(driven_->active_index());
     fr.gear = gears_[driven_->active_index()];
     fr.fps = frame_ms_ > 0 ? 1000.0 / frame_ms_ : 0.0;
     fr.grains = sim_->grains().count();
@@ -1476,17 +1698,13 @@ void App::draw_hud() {
         }
         fr.fleet.push_back(pk);
     }
-    if (const int pick = hud::draw(fonts_, fr); pick >= 0) {
-        driven_->select(size_t(pick));
-        driving_ = size_t(pick);
-        follow_ = true;
-    }
+    if (const int pick = hud::draw(fonts_, fr); pick >= 0 && take_machine(size_t(pick))) follow_ = true;
 }
 
 void App::draw_mission() {
     if (!mission_ || !driven_) return;
     auto& e = driven_->active();
-    const auto t = e.machine->translation();
+    const auto t = machine_pos(driven_->active_index());
     MissionUi::Frame fr;
     fr.m = mission_.get();
     fr.camera = view_cam_;
@@ -1503,8 +1721,8 @@ void App::draw_map() {
     std::vector<MapView::Marker> ms;
     for (size_t i = 0; i < driven_->size(); ++i) {
         auto& e = driven_->at(i);
-        const auto t = e.machine->translation();
-        const auto q = machines::world_quat(e.machine->root);
+        const auto t = machine_pos(i);
+        const auto q = machines::world_quat(guest() ? renderer_->fleet()->placed[e.placed].root : e.machine->root);
         MapView::Marker m;
         m.x = t[0];
         m.z = t[2];
@@ -1513,6 +1731,11 @@ void App::draw_map() {
         m.self = i == driven_->active_index();
         m.colour = IM_COL32(236, 236, 228, 255);
         m.label = hud::info_of(e).name;
+        if (net_)
+            if (const auto* p = net_->driver(i)) {
+                m.colour = IM_COL32(255, 196, 80, 255);  // another player's
+                m.label = p->name + " \xC2\xB7 " + m.label;
+            }
         ms.push_back(std::move(m));
     }
     if (mission_) {

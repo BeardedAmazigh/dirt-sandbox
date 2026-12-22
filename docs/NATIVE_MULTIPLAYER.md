@@ -66,27 +66,69 @@ messages that arrived once a frame and sends without waiting on the network.
   - the host leaving closes every guest's connection.
   It runs on Windows (WinHTTP) and Linux. It is skipped where Node or the relay's packages are missing.
 
-## Machine sync: the plan
+## Playing together
 
-Every machine is drawn from a rig of nodes (`src/machines/rig.hpp`: each with a position and a rotation under
-its parent). The plan:
-- **On the host:** about 20 times a second, send each machine's root pose and the nodes that moved since the
-  last send. Positions go as 16-bit fixed point, rotations as 16-bit quaternions, and each message says which
-  nodes it holds. This works for all 15 machines with no machine-specific code: arms, blades, tracks, cranes'
-  booms and hooks, the transporter's ramps.
-- **On a guest:** machines are not simulated. Their rigs are posed from the latest two messages, drawn about
-  100 ms behind and blended between them for smooth motion. Their physics bodies follow as kinematic bodies.
-- **Sounds and wheel or track prints** come from the same data: speed from the root's motion, engine load from
-  the driver's controls.
-- **The ground:** the host sends the terrain's changed 8 m blocks (rock, soil, loose), compressed. Guests apply
-  them and their grains and water follow from there.
+- **Host:** Esc, MULTIPLAYER, type a name, HOST A GAME. The room's code shows in that menu and at the top right of
+  the screen; COPY THE CODE puts it on the clipboard to send to friends.
+- **Join:** Esc, MULTIPLAYER, type the 6-letter code, JOIN. Each player needs the same version of the game.
+- Each player drives one machine. A newcomer is given the next free one; V, Tab, the top bar or the garage pick
+  another free one, and a machine someone else drives says who. Other players' names float over their machines,
+  and they show in gold on the map.
+- When the host leaves, the room closes and each guest goes on in their own game from where things stood.
+- From the command line (tests, LAN play): `--host [CODE]`, `--join CODE`, `--relay URL` (for example a relay on
+  this network: `node relay/local.js 8787`, then `--relay http://192.168.1.10:8787`), `--name NAME`.
+
+## What goes over the network
+
+The host's game is the only one that simulates the machines and digs (`src/app/net_session.hpp`).
+
+| Message | Direction | How often | What |
+|---|---|---|---|
+| hello | guest to host | on joining | version, map, name; a guest on another version or map is refused, with the reason |
+| game | host to all | on change | who plays, and the machine each drives |
+| controls | guest to host | 15 a second while they change, 2 a second otherwise | the 8 sticks (a byte each), gear, cruise |
+| poses | host to all | 15 a second | each placement's root and the rig nodes that moved (`src/net/machine_sync.hpp`) |
+| blocks | host to all | 5 a second, up to 16 blocks | the ground's changed 8 m blocks (`src/net/terrain_sync.hpp`) |
+| telemetry | host to all | 5 a second | each machine's body pose, speed, load, earth moved (the HUD) |
+| mission | host to all | 2 a second and on events | the mission's state and its messages |
+| select, reset | guest to host | when pressed | another machine; R |
+
+- **Machines.** Every machine is drawn from its rig of nodes (position, rotation, scale, shown). The host sends
+  what changed since its last send. A guest eases each node towards the latest values (a time constant of 80 ms),
+  so motion stays smooth between sends. This works for all 15 machines with no machine-specific code. A guest's
+  copy of each machine's physics body is put where the host's is, so the boulders, trees and grains on the
+  guest's side meet it. Not yet sent: the dozers' track belts running round (they stand still on guests).
+- **Ground.** A block (33 x 33 vertices: rock, soil and loose to the millimetre, disturbed, pressed, fresh) goes
+  whole the first time, each value predicted from its neighbours: about 2 kB for a dug block. After that only the
+  difference from what was last sent goes, in which unchanged ground is a run of zeros: a few dozen bytes. A
+  guest writes the values into its own terrain (`TerrainT::set_vertex`), so its view, colliders and water take
+  them like any cut.
+- **Joining mid-game.** The newcomer gets the machines whole, then every changed block whole. Its map is the
+  same generated map, so nothing else is needed.
+- **Water** runs on each player's own computer, on the same ground. **The mission** is decided by the host: its
+  progress, the water front and the win are the host's, sent to everyone.
+- **Not yet shared:** the boulders, trees and props (each player's game moves its own), the grains in flight
+  (they land as ground, which is sent), and the sound of other players' machines.
+- **The relay's free plan.** Cloudflare counts the messages that reach the relay (20 count as one request;
+  100,000 requests a day are free). With 7 players all driving that is about 6 requests a second: roughly 4 to 5
+  hours of 7-player play a day, much more with fewer players or idle machines.
+
+## Tests
+
+- `sync` (Linux and Windows): a host's machines and ground copied to a guest and to a late joiner, through the
+  messages; sizes printed.
+- `app_smoke_net` (Windows CI): the local relay, then a host and a guest game side by side, both driving. The host
+  must see the guest; the guest must receive machine poses and ground blocks, and its own machine (driven by its
+  controls on the host) must move more than 3 m.
 
 ## Status
 
 | Part | State |
 |---|---|
-| Relay: rooms, join codes, 7 players, tests, Cloudflare deploy workflow | done (deploy waits for the secrets) |
+| Relay: rooms, join codes, 7 players, tests, Cloudflare deploy workflow | done, deployed and checked live |
 | Game client: WebSocket over WinHTTP (built into Windows, TLS by the system); test `net` against the local relay | done (Windows check pending) |
-| Lobby: host / join with a code, player names, one machine per player | to do |
-| Machine sync, ground sync, joining mid-game | to do |
-| The mission in multiplayer: shared progress, credit per player, the win for everyone | to do |
+| Lobby: host / join with a code, player names, one machine per player | done (Windows check pending) |
+| Machine sync, ground sync, joining mid-game | done (Windows check pending) |
+| The mission in multiplayer: shared progress and the win for everyone | done (Windows check pending) |
+| Credit per player (earth each one moved), boulders and trees shared, other machines' sounds | to do |
+| A test with real players over the internet | to do |

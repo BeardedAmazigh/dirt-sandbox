@@ -13,6 +13,7 @@
 #include "app/hud.hpp"
 #include "app/map_view.hpp"
 #include "app/mission_ui.hpp"
+#include "app/net_session.hpp"
 #include "app/screens.hpp"
 #include "app/settings.hpp"
 #include "core/jobs.hpp"
@@ -29,6 +30,7 @@
 #include "gpu/pipelines.hpp"
 #include "render/view.hpp"
 
+#include <deque>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -124,6 +126,29 @@ private:
     void draw_hud();
     void draw_map();
     void draw_mission();
+    // Multiplayer (docs/NATIVE_MULTIPLAYER.md): the session while in a game with others.
+    std::unique_ptr<NetSession> net_;
+    struct Notice { std::string text; double age = 0; };
+    std::deque<Notice> notices_;
+    bool net_seen_peer_ = false;     // a smoke run: the other player was there
+    double net_wait_s_ = 0;          // a smoke run: real time spent waiting for the other player
+    struct NetStats {
+        uint64_t bytes_in = 0, bytes_out = 0, poses = 0, blocks = 0;
+        int mine = -1;
+        std::array<double, 3> mine_start{};
+        double mine_moved = 0;
+    } net_stats_;                    // what the smoke run checks
+    bool guest() const { return net_ && net_->guest(); }
+    void start_net(bool host, const std::string& code);
+    void stop_net(const std::string& why = {});
+    void net_frame();
+    void draw_net();
+    void tell(std::string s);
+    bool take_machine(size_t i);     // drive machine i, if no other player does
+    void next_machine();             // V / Tab: the next one free
+    void reset_mine();               // R: this player's machine
+    hud::Info info(size_t i);        // the HUD's figures (a guest's from the host)
+    std::array<double, 3> machine_pos(size_t i) const;  // where machine i is (a guest's as the host has it)
     hud::Fonts fonts_;
     std::vector<hud::Gear> gears_;  // each machine's (main.ts gearOf)
     bool help_ = true;

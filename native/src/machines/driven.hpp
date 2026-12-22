@@ -134,11 +134,29 @@ public:
         // What rides on the transporter's deck: woken with it while it is driven (it moves under them).
         if (transporter_) {
             transporter_->update_carried(bodies_);
-            if (active().transporter == transporter_ && !transporter_->carried.empty())
-                (void)phys_.wake_up(transporter_->carried, true);
+            bool driven = active().transporter == transporter_;
+            for (size_t i = 0; i < list_.size(); ++i)
+                if (remote_on_.size() > i && remote_on_[i] && list_[i].transporter == transporter_) driven = true;
+            if (driven && !transporter_->carried.empty()) (void)phys_.wake_up(transporter_->carried, true);
         }
-        for (size_t i = 0; i < list_.size(); ++i) list_[i].machine->step(dt, i == active_ ? controls : idle);
+        for (size_t i = 0; i < list_.size(); ++i) {
+            const bool remote = i < remote_on_.size() && remote_on_[i];
+            list_[i].machine->step(dt, remote ? remote_[i] : i == active_ ? controls : idle);
+        }
     }
+    /// Multiplayer (docs/NATIVE_MULTIPLAYER.md): machine i takes another player's controls from now on, in place of
+    /// the idle input (and of this player's, should it be the active one).
+    void drive_remote(size_t i, const Input& in) {
+        if (i >= list_.size()) return;
+        if (remote_.size() != list_.size()) { remote_.assign(list_.size(), {}); remote_on_.assign(list_.size(), 0); }
+        remote_[i] = in;
+        remote_on_[i] = 1;
+    }
+    /// Machine i is no other player's any more.
+    void release(size_t i) {
+        if (i < remote_on_.size()) remote_on_[i] = 0;
+    }
+    bool remote(size_t i) const { return i < remote_on_.size() && remote_on_[i]; }
     /// Per frame, after the steps: each machine's model posed from its body and its placement moved there.
     void sync() {
         for (auto& e : list_) {
@@ -188,6 +206,8 @@ public:
 private:
     std::vector<Entry> list_;
     size_t active_ = 0;
+    std::vector<Input> remote_;
+    std::vector<uint8_t> remote_on_;
 };
 
 }  // namespace machines

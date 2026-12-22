@@ -1,6 +1,7 @@
 // The relay on this machine, for tests and LAN play: the same rooms (src/room.js) over the `ws` package.
 //   node relay/local.js [port]      (default 8787)
 import http from "node:http";
+import { pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
 import { Room, newCode, validCode } from "./src/room.js";
 
@@ -29,7 +30,8 @@ export function startRelay(port = 8787) {
   return new Promise((ok) => server.listen(port, () => ok(server)));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Run directly (on Windows too, where the path has a drive letter and backslashes).
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.argv[2] || 8787);
   startRelay(port).then(() => console.log(`relay listening on ws://localhost:${port}`));
 }

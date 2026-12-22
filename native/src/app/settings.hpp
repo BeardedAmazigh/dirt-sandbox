@@ -24,6 +24,7 @@ struct Settings {
     bool contours = true;
     double contour_step = 1;    // m
     std::string layout = "auto";  // key labels: auto, qwerty, azerty
+    std::string player_name;      // the name others see in multiplayer
 
     /// The file, in the user's settings folder; empty if SDL cannot name one.
     static std::string path() {
@@ -68,6 +69,7 @@ struct Settings {
                 num(d, 0.5, 2);
                 if (d == 0.5 || d == 1 || d == 2) s.contour_step = d;
             } else if (k == "layout" && (v == "auto" || v == "qwerty" || v == "azerty")) s.layout = v;
+            else if (k == "playerName" && v.size() <= 24) s.player_name = v;
         }
         return s;
     }
@@ -79,7 +81,7 @@ struct Settings {
         auto b = [](bool v) { return v ? "1" : "0"; };
         f << "quality=" << quality << "\nshadows=" << b(shadows) << "\ngrass=" << b(grass) << "\nstats=" << b(stats) << "\nsensitivity=" << sensitivity << "\ninvertY=" << b(invert_y)
           << "\nmaster=" << master << "\nmachines=" << machines << "\nambience=" << ambience << "\nmuted=" << b(muted)
-          << "\ncontours=" << b(contours) << "\ncontourStep=" << contour_step << "\nlayout=" << layout << "\n";
+          << "\ncontours=" << b(contours) << "\ncontourStep=" << contour_step << "\nlayout=" << layout << "\nplayerName=" << player_name << "\n";
     }
 };
 

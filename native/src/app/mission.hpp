@@ -95,6 +95,21 @@ public:
         return ev;
     }
 
+    /// What the players share in multiplayer: the host's mission, sent to the guests (docs/NATIVE_MULTIPLAYER.md).
+    struct State {
+        float progress = 0, best = 0, held = 0, elapsed = 0, front_x = 0, front_z = 0;
+        bool canal = false, joined = false, won = false;
+    };
+    State state() const {
+        return {float(progress_), float(best_), float(held_), float(elapsed_), float(front_.first), float(front_.second), canal_, joined_, won_};
+    }
+    /// A guest takes the host's state in place of its own floods (its water is its own, and may differ a little).
+    void adopt(const State& s) {
+        progress_ = s.progress; best_ = s.best; held_ = s.held; elapsed_ = s.elapsed;
+        front_ = {s.front_x, s.front_z};
+        canal_ = s.canal; joined_ = s.joined; won_ = s.won;
+    }
+
     double progress() const { return progress_; }       // 0 (the lake's shore) .. 1 (the river)
     double best() const { return best_; }
     bool canal() const { return canal_; }

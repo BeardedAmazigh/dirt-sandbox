@@ -5,6 +5,8 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <cmath>
 #include <format>
 #include <map>
@@ -235,7 +237,7 @@ float key_grid(ImDrawList* dl, const Fonts& F, ImVec2 o, std::span<const HelpRow
 
 // ------------------------------------------------------------------------------------------------- the pause menu
 
-Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std::string& machine) {
+Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std::string& machine, const NetView& net) {
     const ImVec2 view = ImGui::GetIO().DisplaySize;
     Action act = Action::none;
     // The dimmed backdrop (clicking it resumes).
@@ -262,6 +264,8 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
             if (item(F, "##reset", "RESET MACHINE", "back on its wheels where it stands")) act = Action::reset;
             if (item(F, "##settings", "SETTINGS", "graphics \xC2\xB7 camera \xC2\xB7 keyboard")) m.page = Page::settings;
             if (item(F, "##audio", "AUDIO", s.muted ? std::string("muted") : "volume " + pct(s.master))) m.page = Page::audio;
+            if (item(F, "##multi", "MULTIPLAYER", net.active ? (net.host ? "your room " : "room ") + net.code : std::string("up to 7 players, one machine each")))
+                m.page = Page::multiplayer;
             if (item(F, "##controls", "CONTROLS", "keys and mouse")) m.page = Page::controls;
             if (item(F, "##quit", "QUIT", "back to the desktop")) act = Action::quit;
         } else if (m.page == Page::settings) {
@@ -341,6 +345,55 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
             changed |= slider(F, "##ambience", s.ambience, 0, 1, 0.05, true);
             row_end(y0);
             note(F, "{M} mutes and unmutes at any time.");
+            if (back(F)) m.page = Page::main;
+        } else if (m.page == Page::multiplayer) {
+            head(F, "MULTIPLAYER", nullptr, net.active ? net.status : "UP TO 7 PLAYERS");
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            auto field = [&](const char* label, const char* id, char* buf, size_t n, ImGuiInputTextFlags flags) {
+                float y0;
+                row_begin(F, label, y0);
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, rgba(58, 64, 69));
+                ImGui::PushStyleColor(ImGuiCol_Text, PAPER);
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {8, 5});
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+                const bool enter = ImGui::InputText(id, buf, n, flags | ImGuiInputTextFlags_EnterReturnsTrue);
+                ImGui::PopStyleVar(2);
+                ImGui::PopStyleColor(2);
+                row_end(y0);
+                return enter;
+            };
+            if (!net.active) {
+                if (!m.name[0] && !s.player_name.empty()) std::snprintf(m.name, sizeof m.name, "%s", s.player_name.c_str());
+                field("YOUR NAME", "##name", m.name, sizeof m.name, 0);
+                if (s.player_name != m.name) {
+                    s.player_name = m.name;
+                    changed = true;
+                }
+                ImGui::Dummy({0, 6});
+                if (item(F, "##host", "HOST A GAME", "friends join with your code", true)) act = Action::host;
+                ImGui::Dummy({0, 4});
+                const bool enter = field("JOIN WITH A CODE", "##code", m.code, sizeof m.code, ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_CharsNoBlank);
+                const bool ready = std::strlen(m.code) == 6;
+                if ((item(F, "##join", "JOIN", ready ? std::string("room ") + m.code : std::string("type the 6-letter code above")) || enter) && ready) act = Action::join;
+                note(F, "One player hosts: the game runs on their computer and the others join with the code it shows. "
+                        "Each player drives one machine; dig the canal together.");
+            } else {
+                const ImVec2 o = ImGui::GetCursorScreenPos();
+                spaced(dl, F.regular, 11, o, GREY, net.host ? "YOUR ROOM CODE" : "ROOM", 0.24f);
+                spaced(dl, F.black, 34, {o.x, o.y + 16}, GOLD, net.code.c_str(), 0.3f);
+                ImGui::Dummy({0, 16 + 34 * 1.25f + 8});
+                for (const auto& p : net.players) {
+                    const ImVec2 q = ImGui::GetCursorScreenPos();
+                    spaced(dl, F.bold, 13, q, PAPER, p.c_str(), 0.04f);
+                    ImGui::Dummy({0, 22});
+                }
+                ImGui::Dummy({0, 6});
+                if (net.host) {
+                    if (item(F, "##copy", "COPY THE CODE", "to send it to your friends")) ImGui::SetClipboardText(net.code.c_str());
+                }
+                if (item(F, "##leave", net.host ? "END THE GAME" : "LEAVE THE GAME", net.host ? "everyone goes back to their own game" : "back to your own game")) act = Action::leave;
+            }
             if (back(F)) m.page = Page::main;
         } else {
             head(F, "CONTROLS", nullptr, machine);

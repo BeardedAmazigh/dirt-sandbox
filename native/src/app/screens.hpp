@@ -11,15 +11,18 @@
 
 #include <span>
 #include <string>
+#include <vector>
 
 namespace app::screens {
 
 // ---- The pause menu (menu.ts GameMenu).
-enum class Page { main, settings, audio, controls };
+enum class Page { main, settings, audio, controls, multiplayer };
 struct Menu {
     bool open = false;
     Page page = Page::main;
     std::string auto_level;  // menu.ts autoLevel: what GRAPHICS AUTO chose ("MEDIUM 80%"), shown on its button
+    char name[25] = {};      // MULTIPLAYER: this player's name, the code to join
+    char code[8] = {};
     /// Esc: back a page, then resume (menu.ts keydown).
     void escape() {
         if (page == Page::main) open = false;
@@ -30,9 +33,15 @@ struct Menu {
         page = Page::main;
     }
 };
-enum class Action { none, resume, garage, reset, quit };
+enum class Action { none, resume, garage, reset, quit, host, join, leave };
+/// What the MULTIPLAYER page shows of a game in progress (docs/NATIVE_MULTIPLAYER.md).
+struct NetView {
+    bool active = false, host = false;
+    std::string code, status;
+    std::vector<std::string> players;  // "name Â· machine"
+};
 /// Draws the menu; `changed` is set when a setting changed (to apply and save).
-Action draw_menu(const hud::Fonts& f, Menu& m, Settings& s, bool& changed, const std::string& machine);
+Action draw_menu(const hud::Fonts& f, Menu& m, Settings& s, bool& changed, const std::string& machine, const NetView& net = {});
 
 // ---- The welcome screen and garage (welcome.ts).
 /// What the screen shows of a machine (ShowMachine), and its picture (0: not taken).
