@@ -32,6 +32,9 @@ jobs:
         run: cmake -S native -B native/build -A x64 -DDIRT_BUILD_APP=ON
       - name: Build
         run: cmake --build native/build --config Release --parallel
+      - name: Relay packages (the net test runs the game's connection against relay/local.js)
+        working-directory: relay
+        run: npm ci --no-audit --no-fund
       - name: Tests (boundary, browser parity, diagnostic world, Direct3D 12 on WARP, app smoke run)
         run: ctest --test-dir native/build -C Release --output-on-failure --verbose
       - name: GPU grain solver spread (diagnostic, docs/NATIVE_PHASE7.md)
@@ -206,5 +209,8 @@ jobs:
         run: cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release -DDIRT_BUILD_APP=OFF
       - name: Build
         run: cmake --build native/build --parallel
+      - name: Relay packages (the net test runs the game's connection against relay/local.js)
+        working-directory: relay
+        run: npm ci --no-audit --no-fund
       - name: Tests
         run: ctest --test-dir native/build --output-on-failure --verbose

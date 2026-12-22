@@ -50,12 +50,28 @@ the messages on, rooms are found by a 6-character join code, and it never looks 
 6. Run the workflow **Relay** by hand (Actions → Relay → Run workflow), or merge to main. Its summary shows the
    relay's address (`https://dirt-sandbox-relay.<subdomain>.workers.dev`), which the game is built to use.
 
+## The game's connection
+
+`src/net/link.hpp`: one WebSocket to the relay, opened and read on a background thread. The game polls the
+messages that arrived once a frame and sends without waiting on the network.
+- On Windows it uses WinHTTP, which is part of Windows and does `wss://` with the system's TLS, so no new
+  library is shipped.
+- On Linux a small plain `ws://` client exists only so CI can test the same code there.
+- Test `net` starts the local relay with Node and checks:
+  - a host and six guests join, and get ids 0 to 6;
+  - a guest's message reaches the host marked with its id;
+  - a 20 kB message from the host reaches every guest intact;
+  - a message for one guest reaches only that guest;
+  - an eighth player is refused;
+  - the host leaving closes every guest's connection.
+  It runs on Windows (WinHTTP) and Linux. It is skipped where Node or the relay's packages are missing.
+
 ## Status
 
 | Part | State |
 |---|---|
 | Relay: rooms, join codes, 7 players, tests, Cloudflare deploy workflow | done (deploy waits for the secrets) |
-| Game client: WebSocket over WinHTTP (built into Windows, TLS by the system) | to do |
+| Game client: WebSocket over WinHTTP (built into Windows, TLS by the system); test `net` against the local relay | done (Windows check pending) |
 | Lobby: host / join with a code, player names, one machine per player | to do |
 | Machine sync, ground sync, joining mid-game | to do |
 | The mission in multiplayer: shared progress, credit per player, the win for everyone | to do |

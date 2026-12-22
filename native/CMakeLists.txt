@@ -90,6 +90,19 @@ add_executable(dirt_map_image_tests tests/map_image_tests.cpp)
 target_include_directories(dirt_map_image_tests PRIVATE src)
 target_link_libraries(dirt_map_image_tests PRIVATE dirt_terrain)
 add_test(NAME map_image COMMAND dirt_map_image_tests)
+# The game's connection to the multiplayer relay (src/net, docs/NATIVE_MULTIPLAYER.md): WinHTTP on Windows.
+add_library(dirt_net STATIC src/net/link.cpp)
+target_include_directories(dirt_net PUBLIC src)
+target_compile_features(dirt_net PUBLIC cxx_std_23)
+find_package(Threads REQUIRED)
+target_link_libraries(dirt_net PUBLIC Threads::Threads)
+if(WIN32)
+  target_link_libraries(dirt_net PUBLIC winhttp)
+endif()
+add_executable(dirt_net_tests tests/net_tests.cpp)
+target_link_libraries(dirt_net_tests PRIVATE dirt_net)
+add_test(NAME net COMMAND dirt_net_tests ${CMAKE_CURRENT_SOURCE_DIR}/../relay)
+set_tests_properties(net PROPERTIES SKIP_RETURN_CODE 77)
 # The first mission's rules (src/app/mission.hpp): plain CPU, on every platform.
 add_executable(dirt_mission_tests tests/mission_tests.cpp)
 target_include_directories(dirt_mission_tests PRIVATE src)
@@ -385,7 +398,7 @@ add_test(NAME bench_scenarios COMMAND dirt_bench_tests ${CMAKE_CURRENT_SOURCE_DI
 #   app         the game itself, run headless for a few hundred frames
 #   bench       timings (meaningful only on real hardware)
 set(_dirt_labels
-  "ffi:parity" "slump:parity|invariants" "water:parity|invariants" "terrain:parity" "mapgen:parity" "highland:invariants" "map_image:unit" "mission:unit"
+  "ffi:parity" "slump:parity|invariants" "water:parity|invariants" "terrain:parity" "mapgen:parity" "highland:invariants" "map_image:unit" "mission:unit" "net:unit"
   "water_init:parity" "ground_colour:parity" "forest:parity" "js_pow:parity" "js_math:parity" "machines:parity"
   "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
   "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"
