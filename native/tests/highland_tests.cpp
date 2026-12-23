@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "terrain/mapgen.hpp"
+#include "terrain/terrain.hpp"
 
 namespace {
 int checks = 0, failures = 0;
@@ -121,6 +122,34 @@ int main(int argc, char** argv) {
         check(!reached_river && !reached_edge, "until a canal is cut, the lake's water stays in its basin");
         check(end >= 0 && cut >= 60, "a canal needs at least 60 m of cutting");
         check(vol > 400 && vol < 6000, "the cheapest canal is 400 to 6000 m3 of digging");
+        // Every vertex of the map can be dug deep, wherever it is (the browser's leaves bare rock on ridges and steep
+        // slopes), and a former rock wall gives way to a cut.
+        terrain::Terrain t(terrain::PlainStore(mapgen::build_map()));
+        using T = terrain::Terrain;
+        size_t shallow = 0, was_rock = 0, on_pad = 0, uneven = 0;
+        int wall = -1;
+        for (int iz = 0; iz < T::V; ++iz)
+            for (int ix = 0; ix < T::V; ++ix) {
+                const size_t i = t.index(ix, iz);
+                if (t.soil(i) < 100) ++shallow;
+                if (t.height(i) - t.bed(i) < 0.05) {
+                    ++was_rock;
+                    if (ix > 400 && ix < 1600 && iz > 400 && iz < 1600 && std::fabs(t.height(i + 1) - t.height(i)) > 0.4) wall = int(i);
+                }
+                if (t.paved(i) == mapgen::PAVED_ASPHALT) {
+                    ++on_pad;
+                    if (std::fabs(t.height(i) - t.height(t.index(int(T::to_grid(56)), int(T::to_grid(24))))) > 0.08) ++uneven;
+                }
+            }
+        std::printf("%zu vertices were rock; %zu of asphalt, %zu uneven\n", was_rock, on_pad, uneven);
+        check(shallow == 0, "the ground can be dug over 100 m deep everywhere");
+        check(was_rock > 10000 && wall >= 0, "the map still knows where the rock was");
+        if (wall >= 0) {
+            const double before = t.height(size_t(wall));
+            for (int k = 0; k < 40; ++k) (void)t.take(wall % T::V, wall / T::V, 0.1);
+            check(t.height(size_t(wall)) < before - 3.9, "a wall that was rock is dug 4 m down");
+        }
+        check(on_pad > 100000 && uneven == 0, "the hangar's apron is asphalt and level");
         std::printf("%d checks, %d failed\n", checks, failures);
     }
     return failures ? 1 : 0;

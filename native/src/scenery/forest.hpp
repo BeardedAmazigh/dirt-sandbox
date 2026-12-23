@@ -53,7 +53,7 @@ std::vector<Tree> place_trees(const T& t) {
             ? js::hypot({t.height_at(x + e, z) - t.height_at(x - e, z), t.height_at(x, z + e) - t.height_at(x, z - e)}) / (2 * e)
             : js::hypot({surface_at(x + e, z) - surface_at(x - e, z), surface_at(x, z + e) - surface_at(x, z - e)}) / (2 * e);
         if (!fertile(x, z, surf, sl)) return;
-        if (in_map && t.rock_at(x, z) > surf - 0.25) return;  // roots need soil
+        if (in_map && t.rocky_at(x, z, surf, 0.25)) return;  // roots need soil
         const double riv = std::fabs(river_at(x, z).sd);
         const double pPine = js::clamp(0.35 + (surf - 4) * 0.04 + fbm(x * 0.01 + 7, z * 0.01, 2) * 0.5, 0.05, 0.95);
         const double pBirch = riv < 30 ? 0.45 : 0.12;

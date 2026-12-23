@@ -79,6 +79,7 @@ struct Palette {
     Rgb dune{0.6724431569510133, 0.508881320845802, 0.23839757380151394};
     Rgb dune_d{0.5209955731953768, 0.3515325994898463, 0.16202937562896222};
     Rgb heather{0.21223075740342195, 0.14412847084818123, 0.10224173307914941};
+    Rgb asphalt{0.0356, 0.0382, 0.0415};  // the game's own
     Rgb beach{0.7156935005005721, 0.5711248294565854, 0.3005437944049895};
 };
 inline const Palette& palette() {
@@ -168,7 +169,9 @@ VertexColour ground_colour(const T& t, colour::NoiseCache& cache, int ix, int iz
         }
     const double ao = js::clamp(1 + (h - sum / cnt) * 0.55, 0.55, 1.15);
 
-    const double d = smoothstep(double(t.disturbed(i)), 40, 230) + (double(t.loose(i)) > 0.03 ? 1 : 0);
+    double d = smoothstep(double(t.disturbed(i)), 40, 230) + (double(t.loose(i)) > 0.03 ? 1 : 0);
+    // The game's map has no bare rock: where it is too steep for turf, the ground shows as earth.
+    if (mapgen::highland()) d = std::fmax(d, smoothstep(slope, 1.0, 1.4));
     const double bare = std::fmin(1.0, d);
     if (d >= 1) {
         out = dirt;
@@ -177,6 +180,13 @@ VertexColour ground_colour(const T& t, colour::NoiseCache& cache, int ix, int iz
     }
 
     const uint8_t made = t.paved(i);
+    if (made == mapgen::PAVED_ASPHALT) {
+        // The hangar's apron (the game's map alone, which has no bare rock): the shader draws the asphalt and its
+        // markings where `rocky` is set, over the dirt showing where the surface is broken.
+        out = P.asphalt;
+        out.scale(0.85 + n * 0.3).lerp(dirt, d).scale(ao);
+        return done(1, bare);
+    }
     if (slope > 1.4) {
         out = P.topsoil;
         out.lerp(P.dirt_b, n * 0.5);

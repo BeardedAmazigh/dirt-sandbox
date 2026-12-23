@@ -22,7 +22,7 @@ double fbm(double x, double y, int octaves = 4);
 struct RiverInfo { double sd, half_w, level; };
 struct LakeInfo { double level, d; };
 struct RoadInfo { double d, y; };  // y is meaningful only where d < 1e8
-struct Pad { double cx, cz, hx, hz, y; enum Kind { Yard, Farm } kind; };
+struct Pad { double cx, cz, hx, hz, y; enum Kind { Yard, Farm, Hangar } kind; };
 struct Field { double x0, z0, x1, z1; enum Crop { Corn, Wheat } crop; };
 struct RoadPoint { double x, z, y, dx, dz, s; };
 struct RiverPoint { double x, z, level, half_w, dx, dz; };
@@ -61,8 +61,27 @@ bool developed(double x, double z, double margin = 0);
 const std::vector<Pad>& pads();
 const std::vector<Field>& fields();
 
+/// The game's hangar site (the highland map only): a level pad in the start meadow, the building along its -z side, its
+/// doors facing +z over an asphalt apron. Every machine starts before a door of its own, facing out; the walking
+/// excavator's bay is two wide. Bays count from the -x end: from the apron, left to right.
+struct HangarSite {
+    static constexpr double CX = 56, CZ = 24, HX = 62, HZ = 30;   // the pad
+    static constexpr double BAY = 7, X0 = CX - 8.5 * BAY;          // 17 bays wide, from X0
+    static constexpr double BACK = -5, DOORS = 15;                 // the building's back and front walls (z)
+    static constexpr double EAVES = 10.5, RIDGE = 13;               // m above the pad
+    static constexpr int SPOTS = 16, WIDE = 12;                    // the wide bay is spot WIDE (counting from 0)
+    static constexpr double width(int spot) { return spot == WIDE ? 2 * BAY : BAY; }
+    static constexpr double x(int spot) { return X0 + BAY * (spot + 0.5) + (spot == WIDE ? BAY / 2 : spot > WIDE ? BAY : 0); }
+};
+/// Codes of Fields::paved: 1 road, 2 yard, 3 farmyard, 4 corn, 5 wheat, and the hangar's asphalt.
+constexpr uint8_t PAVED_ASPHALT = 6;
+/// Ground that does not take prints or ruts (made ground, but for the fields).
+constexpr bool hard_paved(uint8_t code) { return (code >= 1 && code <= 3) || code == PAVED_ASPHALT; }
+
 /// The Terrain constructor's map: every field as the browser fills it before any play. Rows are
 /// shared out over `jobs` when given (the functions are pure, so the result is the same).
+/// On the game's map (highland) the ground can be dug DIGGABLE_DEPTH deep everywhere; the browser's leaves bare rock on
+/// ridges, steep slopes and the quarry's walls, which no machine can dig. `bed` keeps where that rock would show.
 terrain::Fields build_map(core::Jobs* jobs = nullptr);
 
 }  // namespace mapgen

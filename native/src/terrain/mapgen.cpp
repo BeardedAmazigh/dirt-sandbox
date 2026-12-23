@@ -245,12 +245,13 @@ void initRiver() {
 }
 
 void initPads() {
+    if (gHighland) PADS.push_back({HangarSite::CX, HangarSite::CZ, HangarSite::HX, HangarSite::HZ, 0, Pad::Hangar});
     for (Pad& p : PADS) {
         double s = 0;
         int n = 0;
         for (double z = -p.hz; z <= p.hz; z += 4)
             for (double x = -p.hx; x <= p.hx; x += 4) { s += landform(p.cx + x, p.cz + z); n++; }
-        p.y = s / n + 0.1;
+        p.y = s / n + (p.kind == Pad::Hangar ? 0.4 : 0.1);
     }
 }
 
@@ -567,7 +568,7 @@ terrain::Fields build_map(core::Jobs* jobs) {
                 const Pad* pad = pad_at(x, z, 0.8);
                 const Field* fl = field_at(x, z);
                 if (pad) {
-                    f.paved[i] = pad->kind == Pad::Yard ? 2 : 3;
+                    f.paved[i] = pad->kind == Pad::Yard ? 2 : pad->kind == Pad::Farm ? 3 : PAVED_ASPHALT;
                     f.paved_k[i] = 255;
                 } else if (fl && std::fabs(river_at(x, z).sd) > 12) {
                     f.paved[i] = fl->crop == Field::Corn ? 4 : 5;
@@ -588,7 +589,7 @@ terrain::Fields build_map(core::Jobs* jobs) {
             const double d = soil_depth_at(ix * CELL - HALF, iz * CELL - HALF, surf[i], slope,
                                            lerpC(outc, ix, iz), lerpC(noise, ix, iz));
             f.bed[i] = float(surf[i] - d);
-            const double deep = d >= 0.05 ? DIGGABLE_DEPTH : 0;
+            const double deep = d >= 0.05 || gHighland ? DIGGABLE_DEPTH : 0;
             f.rock[i] = float(surf[i] - d - deep);
             f.soil[i] = float(d + deep);
         }

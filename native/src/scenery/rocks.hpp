@@ -79,6 +79,7 @@ std::vector<PlacedRock> place_boulders(const T& t, const std::vector<const std::
     }
     for (int i = 0; i < 6; ++i) {
         const double x = 10 + (r() * 2 - 1) * 20, z = 14 + (r() * 2 - 1) * 14, size = 0.5 + r() * 0.5;
+        if (pad_at(x, z, 2)) continue;  // the hangar's (none on the browser's map)
         spots.push_back({x, z, size, (i + 3) % NV});
     }
     for (int k = 0; k < 6000 && spots.size() < 190; ++k) {
@@ -90,7 +91,7 @@ std::vector<PlacedRock> place_boulders(const T& t, const std::vector<const std::
         if (sl > 0.25 || y > 28) continue;
         const auto ri = river_at(x, z);
         const double rv = std::fabs(ri.sd) - ri.half_w;
-        const bool rocky = t.rock_at(x, z) > y - 1.2;
+        const bool rocky = t.rocky_at(x, z, y, 1.2);
         const double p = rocky ? 0.35 : rv > 0 && rv < 6 ? 0.25 : 0.01;
         if (r() > p) continue;
         const int n = 1 + int(std::floor(r() * 3));
@@ -135,7 +136,7 @@ std::vector<PlacedRock> place_rocks(const T& t, int variants) {
         const double y = t.height_at(x, z);
         const double sl = js::hypot({t.height_at(x + 2, z) - t.height_at(x - 2, z), t.height_at(x, z + 2) - t.height_at(x, z - 2)}) / 4;
         if (sl > 0.55) continue;
-        const bool rocky = t.rock_at(x, z) > y - 1.0;
+        const bool rocky = t.rocky_at(x, z, y, 1.0);
         if (r() > (rocky ? 0.5 : 0.03)) continue;
         const double a = r();
         const double size = 1.4 + a * r() * 3.5;

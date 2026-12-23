@@ -9,6 +9,7 @@
 
 #include "terrain/ground.hpp"
 #include "terrain/js_math.hpp"
+#include "terrain/mapgen.hpp"
 #include "terrain/terrain_store.hpp"
 
 #include <algorithm>
@@ -141,6 +142,14 @@ public:
     double rock_at(double x, double z) const {
         const int ix = int(js::round(js::clamp(to_grid(x), 0, N))), iz = int(js::round(js::clamp(to_grid(z), 0, N)));
         return rock_[index(ix, iz)];
+    }
+    /// Whether the map puts rock within `depth` of the starting surface, height `y` here. On the browser's map that is the
+    /// undiggable rock itself; the game's map digs through it, and keeps where it was in `bed`.
+    bool rocky_at(double x, double z, double y, double depth) const {
+        const int ix = int(js::round(js::clamp(to_grid(x), 0, N))), iz = int(js::round(js::clamp(to_grid(z), 0, N)));
+        const size_t i = index(ix, iz);
+        if (!mapgen::highland()) return rock_[i] > y - depth;
+        return height(i) - bed_[i] < 0.05 && bed_[i] > y - depth;
     }
     double water_at(double x, double z) const {
         const int ix = int(js::round(js::clamp(to_grid(x), 0, N))), iz = int(js::round(js::clamp(to_grid(z), 0, N)));
@@ -323,7 +332,7 @@ public:
                 const size_t i = index(ix, iz);
                 if (pressed_[i] >= want || loose_[i] > 0.06) continue;
                 const uint8_t pv = s_.paved(i);
-                if (pv >= 1 && pv <= 3 && s_.paved_k(i) > 120) continue;
+                if (mapgen::hard_paved(pv) && s_.paved_k(i) > 120) continue;
                 const double d = std::fmin(std::fmin((want - pressed_[i]) / 1000.0, rate), double(soil_[i]));
                 const int mm = int(js::round(d * 1000));
                 if (mm < 1) continue;
@@ -352,7 +361,7 @@ public:
         if (ix < 1 || iz < 1 || ix > N - 1 || iz > N - 1) return;
         const size_t i = index(ix, iz);
         const uint8_t pv = s_.paved(i);
-        if (pv >= 1 && pv <= 3 && s_.paved_k(i) > 120) return;
+        if (mapgen::hard_paved(pv) && s_.paved_k(i) > 120) return;
         if (disturbed_[i] < 255) disturb(ix, iz, 255, 90);
     }
 
