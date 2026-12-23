@@ -86,6 +86,9 @@ void GameSound::update(sim::World& world, const Listen& l) {
         } else if (auto* d = e.dozer) {
             s.cutting = d->cutting;
             s.relief = d->relief;
+        } else if (auto* tr = e.trencher) {
+            s.cutting = tr->cutting;
+            s.relief = tr->relief;
         } else if (auto* ld = e.loader) {
             s.cutting = ld->cutting;
         } else if (auto* b = e.backhoe) {

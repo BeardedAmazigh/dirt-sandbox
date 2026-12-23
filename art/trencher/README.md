@@ -1,10 +1,13 @@
 # Tracked chain trencher
 
 A game-ready model of a tracked trenching machine, made for Dirt Sandbox from a reference sheet. Own work: no
-third-party meshes or textures, no brand names. It is not in the game yet.
+third-party meshes or textures, no brand names.
 
-- `trencher.glb`: the model for the game (60k triangles drawn, 29k stored: the track shoes and chain links share meshes).
+- `trencher.glb`: the full model, textured (60k triangles drawn, 29k stored: the track shoes and chain links share meshes).
 - `build_trencher.py`, `kit.py`, `finish.py`: build it. Sizes are at the top of each part, in metres.
+- `export_game.py`: `trencher.blend` to the native game's kind of model (`native/assets/models/trencher.glb`: vertex
+  colours, one node a part). The machine itself: `native/src/machines/trencher.hpp`, `trencher_rig.hpp`; how it plays:
+  docs/NATIVE_TRENCHER.md.
 - `render.py`: pictures. `check_glb.py`: reads the .glb back and compares it with the .blend.
 
 ```bash

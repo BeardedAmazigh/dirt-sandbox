@@ -509,6 +509,12 @@ std::expected<void, std::string> App::init_world() {
         if (net_) net_->drive();  // the host: each guest's controls into its machine
         if (driven_ && !guest()) driven_->step(sim::World::STEP, controls_);  // a guest's machines are the host's
     };
+    if (!opt_.machine.empty()) {
+        size_t i = 0;
+        while (driven_ && i < driven_->size() && driven_->at(i).name != opt_.machine) ++i;
+        if (!driven_ || i == driven_->size()) return std::unexpected("--machine: no machine called " + opt_.machine);
+        driven_->select(i);
+    }
     follow_ = opt_.drive && driven_;
     if (driven_) gears_.assign(driven_->size(), {});
     // The sound: sounds/ beside the program; a device unless this is a smoke run (which renders it into nothing).
@@ -819,6 +825,11 @@ void App::read_controls() {
 
 void App::read_keys() {
     if (bench_) return;  // the benchmark's controls, set each step
+    if (opt_.drive && driven_->active().trencher) {  // it digs: the boom down, then backing away
+        controls_.boom = -1;
+        controls_.throttle = driven_->active().trencher->boom > 20 * std::numbers::pi / 180 ? -1 : 0;
+        return;
+    }
     if (opt_.drive) {
         controls_.throttle = 1;
         controls_.steer = 0.25;  // D a quarter: a gentle turn, clear of the HT-30
@@ -1342,6 +1353,11 @@ void App::world_overlay() {
             ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  blade lift %.0f  pitch %.0f  tilt %.0f  heap %.1f of %.1f m3  dug %.1f m3%s",
                         a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.j[0] * DEG, x.j[1] * DEG, x.j[2] * DEG, x.load,
                         x.bucket_capacity(), x.moved, x.cutting ? "  cutting" : "");
+        } else if (a.trencher) {
+            const auto& x = *a.trencher;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  boom %.0f  crumber %.0f, %.2f m out  chain %.1f m/s  trench %.2f m deep  dug %.1f m3%s",
+                        a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.boom * RAD, x.crumb * RAD, x.slide, x.chain, x.depth, x.moved,
+                        x.cutting ? "  cutting" : "");
         } else if (a.loader) {
             const auto& x = *a.loader;
             constexpr double DEG = 180 / std::numbers::pi;
@@ -1369,7 +1385,7 @@ void App::world_overlay() {
         }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; every machine drives: excavators, loaders, dozers, grader, trucks, cars, cranes, transporter, walker");
+    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; every machine drives: excavators, loaders, dozers, grader, trucks, cars, cranes, transporter, walker, trencher");
     ImGui::TextDisabled("W/S throttle  A/D steer  E/Q swing/slew/tilt  I/K boom/blade/tip/ramps  J/L stick/hoist  U/O bucket/pitch/grab  T/G push/stabilisers/outriggers  B/N ripper  C seat  V/Tab next machine  Mouse drag orbit  wheel zoom  X contours  F1 overlay  F2 vsync  Esc quit");
     ImGui::End();
 }
@@ -1402,10 +1418,12 @@ void App::smoke_checks() {
     }
     // --drive: the first machine drove off under its own power, and the camera went with it.
     if (opt_.drive && !net_run) {
-        expect(driven_ && driven_->size() == 15, std::format("{} driving machines", driven_ ? driven_->size() : 0));
+        expect(driven_ && driven_->size() == 16, std::format("{} driving machines", driven_ ? driven_->size() : 0));
         if (driven_) {
             const double d = machines::Driven::travelled(driven_->active());
-            expect(d > (driven_->active().excavator ? 3 : 5), std::format("the {} drove {:.1f} m", driven_->active().name, d));  // tracks: 1.5 m/s at most
+            if (const auto* x = driven_->active().trencher)
+                expect(d > 0.5 && x->moved > 1 && x->depth > 0.8, std::format("the trencher went {:.1f} m, {:.2f} m deep, {:.1f} m3 dug", d, x->depth, x->moved));
+            else expect(d > (driven_->active().excavator ? 3 : 5), std::format("the {} drove {:.1f} m", driven_->active().name, d));  // tracks: 1.5 m/s at most
             for (const auto& e : driven_->entries())
                 if (&e != &driven_->active())
                     expect(machines::Driven::travelled(e) < 1, std::format("the idle {} moved {:.1f} m", e.name, machines::Driven::travelled(e)));

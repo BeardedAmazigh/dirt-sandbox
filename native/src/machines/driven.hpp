@@ -7,7 +7,7 @@
 // their Fleet placements (hook blocks and the trailer included) moved to their bodies each frame. They share one
 // register of machines being pushed by a tool (machineContact.ts), and one Stones (stones.ts). As in main.ts: the
 // TC-16's hook takes hold of no machine, the recovery crane's hooks not of the truck cranes' hook blocks nor
-// theirs of its hooks, and the transporter carries what stands on its deck.
+// theirs of its hooks, and the transporter carries what stands on its deck. Last, the native game's own chain trencher.
 #pragma once
 
 #include "machines/backhoe.hpp"
@@ -20,6 +20,7 @@
 #include "machines/loader.hpp"
 #include "machines/recovery.hpp"
 #include "machines/transporter.hpp"
+#include "machines/trencher.hpp"
 #include "machines/truck.hpp"
 #include "sim/world.hpp"
 
@@ -44,7 +45,8 @@ public:
         MotorGrader* grader = nullptr;   // the motor grader
         TruckCrane* crane = nullptr;     // a truck crane, or
         RecoveryCrane* recovery = nullptr;  // the recovery crane, or
-        Transporter* transporter = nullptr;  // the transporter
+        Transporter* transporter = nullptr;  // the transporter, or
+        Trencher* trencher = nullptr;    // the chain trencher
         size_t placed = 0;             // index into Fleet::placed
         /// The machine's other bodies' placements (hook blocks, the trailer): Fleet::placed index, world matrix.
         std::vector<std::pair<size_t, const Mat4*>> parts;
@@ -74,6 +76,7 @@ public:
             e.crane = dynamic_cast<TruckCrane*>(e.machine.get());
             e.recovery = dynamic_cast<RecoveryCrane*>(e.machine.get());
             e.transporter = dynamic_cast<Transporter*>(e.machine.get());
+            e.trencher = dynamic_cast<Trencher*>(e.machine.get());
             auto part = [&](const std::string& n, const Mat4* w) {
                 if (const auto k = index_of(n)) e.parts.push_back({*k, w});
             };
@@ -110,6 +113,7 @@ public:
         if (fleet.car) add("car", std::make_unique<Car>(world, *fleet.car, site_car(), -3, -1, -PI * 0.3));
         if (fleet.wagon) add("wagon", std::make_unique<Car>(world, *fleet.wagon, crew_wagon(), -16, -12, -PI * 0.75));
         if (fleet.walker) add("walker", std::make_unique<Excavator>(world, *fleet.walker, -4, -14, PI * 0.15, walker_spec()));
+        if (fleet.trencher) add("trencher", std::make_unique<Trencher>(world, stones_, *fleet.trencher, TRENCHER_SPOT[0], TRENCHER_SPOT[1], TRENCHER_SPOT[2]));
         // Who takes hold of what (main.ts).
         TruckCrane* tc16 = nullptr;
         std::vector<TruckCrane*> cranes;

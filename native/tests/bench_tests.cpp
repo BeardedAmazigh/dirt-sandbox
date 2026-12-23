@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
     auto made = sim::World::create(mapgen::build_map(&jobs), {&jobs, 4, {}});
     if (!made) { std::printf("FATAL world: %s\n", made.error().message.c_str()); return 2; }
     sim::World& W = **made;
-    auto fleet = machines::build_fleet(W.terrain(), models);
+    auto fleet = machines::build_fleet(W.terrain(), models, models + "/../../native/assets/models");
     if (!fleet->errors.empty()) { std::printf("FATAL fleet: %s\n", fleet->errors[0].c_str()); return 2; }
     std::unique_ptr<machines::Driven> driven;
     try {

@@ -61,13 +61,13 @@ machines::Input drive(int kind, int s) {
 }  // namespace
 
 /// The app's set-up (machines::Driven on the Fleet's rigs, as app.cpp makes it): the active machine (the
-/// excavator, as in the browser) driven for 5 s at full throttle with a gentle turn, the fourteen others idle; their
+/// excavator, as in the browser) driven for 5 s at full throttle with a gentle turn, the fifteen others idle; their
 /// placements follow, the hook blocks' and the trailer's too.
 int app_fleet(core::Jobs& jobs, const std::string& models) {
     auto made = sim::World::create(mapgen::build_map(&jobs), {&jobs, 4, {}});
     if (!made) { std::printf("FATAL world: %s\n", made.error().message.c_str()); return 2; }
     sim::World& W = **made;
-    auto fleet = machines::build_fleet(W.terrain(), models);
+    auto fleet = machines::build_fleet(W.terrain(), models, models + "/../../native/assets/models");
     if (!fleet->errors.empty()) { std::printf("FATAL fleet: %s\n", fleet->errors[0].c_str()); return 2; }
     std::unique_ptr<machines::Driven> driven;
     try {
@@ -80,7 +80,7 @@ int app_fleet(core::Jobs& jobs, const std::string& models) {
     auto expect = [&](bool ok, const std::string& what) {
         if (!ok) { std::printf("  FAIL %s\n", what.c_str()); ++bad; }
     };
-    expect(driven->size() == 15, "fifteen driven machines");
+    expect(driven->size() == 16, "sixteen driven machines");
     machines::Input go;
     go.throttle = 1;
     go.steer = 0.25;

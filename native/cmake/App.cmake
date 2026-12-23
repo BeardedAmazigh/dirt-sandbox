@@ -111,6 +111,8 @@ target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models 
 set(DIRT_MODEL_FILES vegetation.glb rocks.glb excavator.glb loader.glb grader.glb truck.glb truck2.glb car.glb wagon.glb crane.glb
     crane2.glb backhoe.glb dozer.glb crawler.glb recovery.glb transporter.glb walker.glb CREDITS.txt)
 list(TRANSFORM DIRT_MODEL_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/../public/models/)
+# The native game's own machine (made in art/trencher).
+list(APPEND DIRT_MODEL_FILES ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/trencher.glb)
 add_custom_command(TARGET dirt_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:dirt_native>/models
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DIRT_MODEL_FILES} $<TARGET_FILE_DIR:dirt_native>/models)
@@ -167,6 +169,8 @@ add_test(NAME app_smoke_machines COMMAND dirt_native --smoke 120 --warp --look 1
 # Phase 6.5b/c: the active machine (the excavator, as in the browser) drives itself (--drive), the camera on it;
 # it must get somewhere, the others stay put.
 add_test(NAME app_smoke_drive COMMAND dirt_native --smoke 300 --warp --drive --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_drive.json)
+# The chain trencher digging by itself: the boom down, then backing away from it, the trench in the picture.
+add_test(NAME app_smoke_trencher COMMAND dirt_native --smoke 700 --warp --size 960 540 --drive --machine trencher --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_trencher.json)
 # Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.
 add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 --warp --garage --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_garage.json)
 # INTERFACE SIZE: the garage laid out at 150% (as on a 1440p screen at AUTO), drawn up to the window.

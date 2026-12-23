@@ -56,6 +56,16 @@ Info info_of(Driven::Entry& e) {
         i.capacity = x->bucket_capacity();
         i.moved = x->moved;
         i.top_speed = x->top_speed();
+    } else if (auto* x = e.trencher) {
+        i.name = "CHAIN TRENCHER";
+        i.model = "CT-19";
+        i.travel_label = "TRACKS";
+        i.load_label = "DEPTH";
+        i.load_unit = "m";
+        i.load = x->depth;
+        i.capacity = machines::Trencher::DEPTH;
+        i.moved = x->moved;
+        i.top_speed = x->top_speed();
     } else if (auto* x = e.grader) {
         i.name = "MOTOR GRADER";
         i.model = "MG-14";
@@ -155,6 +165,7 @@ void reset_machine(sim::World& world, Driven::Entry& e) {
     else if (e.chassis) e.chassis->reset_contacts();
     else if (e.excavator) e.excavator->reset_contacts();
     else if (e.dozer) e.dozer->reset_contacts();
+    else if (e.trencher) e.trencher->reset_contacts();
     else if (e.recovery) e.recovery->reset_contacts();
     else if (e.loader) e.loader->reset_contacts();
     else if (e.backhoe) e.backhoe->reset_contacts();
@@ -194,6 +205,13 @@ constexpr HelpRow DOZER[] = {{"WS", "drive forward / reverse"},
                              {"IK", "blade up / down"},
                              {"UO", "blade pitch back / forward"},
                              {"QE", "tilt blade (left / right end up)"}};
+constexpr HelpRow TRENCHER[] = {{"K", "lower the boom (the chain starts)"},
+                                {"S", "dig: back away from the boom"},
+                                {"I", "raise the boom out of the trench"},
+                                {"WS", "drive towards the boom / away"},
+                                {"AD", "turn"},
+                                {"JL", "crumber shoe in / out"},
+                                {"UO", "crumber arm up / down"}};
 constexpr HelpRow TRUCK[] = {{"WS", "drive forward / reverse (brake)"}, {"AD", "steer"}, {"IK", "tip body up / lower"}};
 constexpr HelpRow CAR[] = {{"WS", "drive forward / reverse (brake)"}, {"AD", "steer"}};
 constexpr HelpRow CRANE[] = {{"WS", "drive forward / reverse (brake)"},
@@ -225,7 +243,8 @@ std::span<const HelpRow> help_for(const std::string& name) {
         {"EXCAVATOR", EXCAVATOR},     {"WALKING EXCAVATOR", WALKER}, {"WHEEL LOADER", LOADER}, {"BACKHOE LOADER", BACKHOE},
         {"MOTOR GRADER", GRADER},     {"BULLDOZER", DOZER},          {"CRAWLER DOZER", DOZER}, {"DUMP TRUCK", TRUCK},
         {"HAUL TRUCK", TRUCK},        {"SITE CAR", CAR},             {"CREW WAGON", CAR},      {"TRUCK CRANE", CRANE},
-        {"MOBILE CRANE", CRANE},      {"RECOVERY CRANE", RECOVERY},  {"TRANSPORTER", TRANSPORTER}};
+        {"MOBILE CRANE", CRANE},      {"RECOVERY CRANE", RECOVERY},  {"TRANSPORTER", TRANSPORTER},
+        {"CHAIN TRENCHER", TRENCHER}};
     const auto it = help.find(name);
     return it == help.end() ? std::span<const HelpRow>{} : it->second;
 }

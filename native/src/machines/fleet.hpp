@@ -15,6 +15,7 @@
 #include "machines/loader_rig.hpp"
 #include "machines/recovery_rig.hpp"
 #include "machines/transporter_rig.hpp"
+#include "machines/trencher_rig.hpp"
 #include "machines/walker_rig.hpp"
 #include "machines/wheeled_rigs.hpp"
 
@@ -55,6 +56,7 @@ struct Fleet {
     std::optional<RecoveryRig> recovery;
     std::optional<TransporterRig> transporter;
     std::optional<WalkerRig> walker;
+    std::optional<TrencherRig> trencher;  // the native game's own (no such machine in the browser)
 
     std::vector<Placed> placed;
     std::vector<std::string> errors;  // the machines whose models did not load, and why
@@ -87,6 +89,9 @@ struct Fleet {
     }
 };
 
+/// Where the trencher starts: x, z, heading.
+inline constexpr double TRENCHER_SPOT[3] = {40, -14, std::numbers::pi * 0.25};
+
 namespace fleet_detail {
 inline Mat4 body(double x, double y, double z, double yaw) {
     Quat q;
@@ -109,9 +114,10 @@ inline Mat4 at(const Vec3& p) {
 }
 }  // namespace fleet_detail
 
-/// The fleet of main.ts at its spawn spots on `t` (anything with height_at(x, z)), models from `models`.
+/// The fleet of main.ts at its spawn spots on `t` (anything with height_at(x, z)), models from `models`; the native game's
+/// own machines, whose models the browser does not have, from `own` (in the app they are all in one directory).
 template <class Terrain>
-std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models) {
+std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, const std::string& own) {
     using namespace fleet_detail;
     constexpr double PI = std::numbers::pi;
     auto owned = std::make_unique<Fleet>();
@@ -201,6 +207,10 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models) 
         const double x = -4, z = -14;
         place("walker", f.walker->rig(), body(x, h(x, z) + 2.75 * WalkerRig::SCALE + 0.15, z, PI * 0.15));
     } else failed("walker", err);
+
+    if ((f.trencher = load_trencher_rig(own + "/trencher.glb", &err)))
+        place("trencher", f.trencher->rig, body(TRENCHER_SPOT[0], h(TRENCHER_SPOT[0], TRENCHER_SPOT[1]) + TrencherRig::RIDE + 0.25, TRENCHER_SPOT[1], TRENCHER_SPOT[2]));
+    else failed("trencher", err);
 
     for (const auto& p : f.placed)
         if (p.name.find("hook") == std::string::npos && p.name.find("trailer") == std::string::npos &&

@@ -448,7 +448,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         {
             ZoneScopedN("Machines");
             on(LoadStage::machines);
-            r->fleet_ = machines::build_fleet(world.terrain(), models);
+            r->fleet_ = machines::build_fleet(world.terrain(), models, models);
             for (const auto& e : r->fleet_->errors) r->stats_.models_error += (r->stats_.models_error.empty() ? "" : "; ") + e;
             r->stats_.machines = r->fleet_->machines;
             const auto draws = r->fleet_->draws();

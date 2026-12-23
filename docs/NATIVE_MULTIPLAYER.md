@@ -95,7 +95,7 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
 
 - **Machines.** Every machine is drawn from its rig of nodes (position, rotation, scale, shown). The host sends
   what changed since its last send. A guest eases each node towards the latest values (a time constant of 80 ms),
-  so motion stays smooth between sends. This works for all 15 machines with no machine-specific code. A guest's
+  so motion stays smooth between sends. This works for every machine with no machine-specific code. A guest's
   copy of each machine's physics body is put where the host's is, so the boulders, trees and grains on the
   guest's side meet it. Not yet sent: the dozers' track belts running round (they stand still on guests).
 - **Ground.** A block (33 x 33 vertices: rock, soil and loose to the millimetre, disturbed, pressed, fresh) goes

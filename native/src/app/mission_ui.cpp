@@ -196,7 +196,7 @@ void MissionUi::draw(const hud::Fonts& f, const Frame& fr, double dt) {
     // ---- A contextual tip: bottom centre, above the help line.
     if (!card_open() && !m.won() && !fr.help_open) {
         std::string tip;
-        const bool digger = fr.machine.find("EXCAVATOR") != std::string::npos || fr.machine.find("DOZER") != std::string::npos ||
+        const bool digger = fr.machine.find("EXCAVATOR") != std::string::npos || fr.machine.find("DOZER") != std::string::npos || fr.machine.find("TRENCHER") != std::string::npos ||
                             fr.machine.find("LOADER") != std::string::npos || fr.machine.find("GRADER") != std::string::npos;
         const double to_route = [&] {
             double best = 1e9;
