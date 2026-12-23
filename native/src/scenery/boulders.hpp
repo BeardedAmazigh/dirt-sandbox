@@ -106,6 +106,10 @@ public:
     std::vector<uint32_t> capacity;
     /// Rocks dug out of the ground so far.
     int unearthed = 0;
+    /// The dug rocks' collision groups: the browser's (props), or the native game's DUG_DEBRIS (the dozers drive
+    /// over them instead of being thrown about by them; every other machine still meets them).
+    uint32_t dug_groups = PROP_GROUPS;
+    static constexpr uint32_t DUG_DEBRIS = (32u << 16) | 0xffffu;
 
     /// The Boulders constructor, with the pack's rocks.
     template <class T>
@@ -247,7 +251,7 @@ private:
                        {0, 0, 0}, {0, 0, 0}, 0.1f, 0.25f, 0, 1};
         it.body = must(phys_.add_body(d));
         const auto hull = scaled_hull(shapes_[it.variant].hull, corners_[it.variant], it.size);
-        DirtColliderDesc c{DIRT_SHAPE_CONVEX_HULL, {}, {0, 0, 0}, {0, 0, 0, 1}, 2600, 0.6f, 0, DIRT_MASS_FROM_DENSITY, 0, 1, PROP_GROUPS,
+        DirtColliderDesc c{DIRT_SHAPE_CONVEX_HULL, {}, {0, 0, 0}, {0, 0, 0, 1}, 2600, 0.6f, 0, DIRT_MASS_FROM_DENSITY, 0, 1, it.dug ? dug_groups : PROP_GROUPS,
                            hull.data(), uint32_t(hull.size() / 3), 0};
         it.collider = must(phys_.add_collider(it.body, c));
     }

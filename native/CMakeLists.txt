@@ -308,7 +308,9 @@ add_test(NAME dozer COMMAND dirt_dozer_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/d
 # The game's dozers making passes in a trench: the body must stay steady (no parity: the game's own tunings).
 add_executable(dirt_dozer_ride_tests tests/dozer_ride_tests.cpp)
 target_link_libraries(dirt_dozer_ride_tests PRIVATE dirt_sim dirt_models)
-add_test(NAME dozer_ride COMMAND dirt_dozer_ride_tests ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
+foreach(plan trench work pit)  # one test each, so they run side by side
+  add_test(NAME dozer_ride_${plan} COMMAND dirt_dozer_ride_tests ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --plan ${plan})
+endforeach()
 
 # The wheel loader digging, loading and pushing a truck in the native loop, against the browser's own (loader_ref.f64).
 add_executable(dirt_loader_tests tests/loader_tests.cpp)
@@ -411,7 +413,7 @@ set(_dirt_labels
   "water_init:parity" "ground_colour:parity" "forest:parity" "js_pow:parity" "js_math:parity" "machines:parity"
   "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
   "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"
-  "walker:parity" "dozer:parity" "dozer_ride:invariants" "loader:parity|invariants" "grader:parity" "backhoe:parity" "crane:parity"
+  "walker:parity" "dozer:parity" "dozer_ride_trench:invariants" "dozer_ride_work:invariants" "dozer_ride_pit:invariants" "loader:parity|invariants" "grader:parity" "backhoe:parity" "crane:parity"
   "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit" "gpu_requirements:unit" "quality:unit"
   "gpu:gpu|unit" "gpu_slump:gpu|invariants" "gpu_water:gpu|parity|invariants" "gpu_grains:gpu|parity|invariants"
   "gpu_world:gpu|invariants" "water_bench:bench|gpu" "slump_bench:bench|gpu" "app_smoke:app" "app_smoke_machines:app"

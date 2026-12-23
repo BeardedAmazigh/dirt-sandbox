@@ -31,21 +31,26 @@ struct Input {
 };
 
 /// Rapier collision groups (src/groups.ts): memberships << 16 | filter.
+/// DEBRIS in the machines' filters is the native game's: the stones it digs up (Boulders::dug_groups) are debris that
+/// meets machines, except the dozers, which press them into the ground. The browser's debris (props' small pieces)
+/// does not meet machines whatever they filter, so nothing changes for it.
 namespace groups {
 constexpr uint32_t TERRAIN = 1, VEHICLE = 2, PARTICLE = 4, PROP = 8, TOOL = 16, DEBRIS = 32, DECK = 64;
 constexpr uint32_t g(uint32_t member, uint32_t filter) { return (member << 16) | filter; }
-constexpr uint32_t vehicle = g(VEHICLE, TERRAIN | PARTICLE | PROP | VEHICLE | DECK);
-constexpr uint32_t vehicle_no_ground = g(VEHICLE, PROP | VEHICLE | DECK);
-constexpr uint32_t tyre = g(VEHICLE, PROP | VEHICLE);
-constexpr uint32_t ground_query = g(VEHICLE, TERRAIN | PROP | DECK);
+constexpr uint32_t vehicle = g(VEHICLE, TERRAIN | PARTICLE | PROP | VEHICLE | DECK | DEBRIS);
+constexpr uint32_t vehicle_no_ground = g(VEHICLE, PROP | VEHICLE | DECK | DEBRIS);
+constexpr uint32_t tyre = g(VEHICLE, PROP | VEHICLE | DEBRIS);
+constexpr uint32_t ground_query = g(VEHICLE, TERRAIN | PROP | DECK | DEBRIS);
 /// Ray queries for what stands on the ground (boulders, logs, decks), the ground itself read from the height grid.
 constexpr uint32_t prop_query = g(VEHICLE, PROP | DECK);
 /// A transporter's deck and ramps (GROUPS_EXTRA.deck): machines stand on it through their wheel and track rays.
-constexpr uint32_t deck = g(DECK, VEHICLE | PROP | PARTICLE);
+constexpr uint32_t deck = g(DECK, VEHICLE | PROP | PARTICLE | DEBRIS);
 constexpr uint32_t tool = g(TOOL, PARTICLE | PROP | DEBRIS);
 constexpr uint32_t machine_query = g(VEHICLE, VEHICLE);
 /// A crawler dozer's hull and track frames: they crush through dirt clods rather than riding on them.
 constexpr uint32_t crawler = g(VEHICLE, TERRAIN | PROP | VEHICLE | DECK);
+/// The game's dozers (Crawler::game_ride): their solids meet machines, props and decks; the tracks alone feel the ground.
+constexpr uint32_t crawler_no_ground = g(VEHICLE, PROP | VEHICLE | DECK);
 }  // namespace groups
 
 /// The solver contacts of a tool collider's contact pairs (world.contactPairsWith, world.contactPair), as the

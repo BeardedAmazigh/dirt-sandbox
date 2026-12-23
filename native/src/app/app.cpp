@@ -249,6 +249,7 @@ std::expected<void, std::string> App::init_world() {
     if (const auto shapes = renderer_->rock_shapes(); !shapes.empty()) {
         try {
             boulders_ = std::make_unique<scenery::Boulders>(sim_->physics(), sim_->terrain(), shapes);
+            boulders_->dug_groups = scenery::Boulders::DUG_DEBRIS;
             rocks_ = std::make_unique<scenery::Rocks>(sim_->physics(), sim_->terrain(), shapes);
         } catch (const std::exception& e) {
             return std::unexpected(std::string("boulders: ") + e.what());

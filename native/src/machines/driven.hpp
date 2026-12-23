@@ -54,6 +54,7 @@ public:
     /// The chassis for each of the Fleet's driven rigs that loaded. The world must outlive this.
     Driven(sim::World& world, Fleet& fleet) : fleet_(fleet), phys_(world.physics()), stones_(world.terrain()) {
         constexpr double PI = std::numbers::pi;
+        stones_.rate = 0.6;  // the game's digging turns up 40% fewer rocks than the browser's (the player's choice)
         auto index_of = [&](const std::string& name) -> std::optional<size_t> {
             for (size_t i = 0; i < fleet.placed.size(); ++i)
                 if (fleet.placed[i].name == name) return i;

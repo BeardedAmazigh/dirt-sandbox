@@ -115,10 +115,15 @@ public:
     /// - with no steering, the tracks hold the heading (as an operator does, and as modern travel controls do), so
     ///   pass after pass stays in the cut instead of wandering onto the spill beside it;
     /// - the tracks crush loose fill under them flat at once rather than riding up on it;
-    /// - pitching and rolling are eased: no faster than 0.5 rad/s.
+    /// - the hull does not rub on the walls of the pit it dug (nor on the ground's colliders, which lag the digging)
+    ///   while the machine stands on its tracks; once tipped over, its solids meet the ground again;
+    /// - it is planted (`plant`): its weight holds it against sliding sideways and swinging round, and it leans
+    ///   with the ground under the whole of its tracks, slowly, not with each lump;
+    /// - it turns slower and gathers its turning speed gradually.
     void game_ride() {
-        for (DirtCollider c : frames_) must(phys_.set_collider_groups(c, groups::vehicle_no_ground));
         game_ride_ = true;
+        travel_.turn_speed *= TURN_SHARE;
+        off_ground(true);
     }
 
     /// Forget remembered contacts and drive state (after a teleport, or waking up).
@@ -130,6 +135,13 @@ public:
     }
 
 protected:
+    static constexpr double TURN_SHARE = 0.75, LEAN_TIME = 0.3, LEAN_RATE = 0.35;
+    /// Whether the solids leave the ground to the tracks.
+    void off_ground(bool on) {
+        if (on == off_ground_) return;
+        off_ground_ = on;
+        for (DirtCollider c : frames_) must(phys_.set_collider_groups(c, on ? groups::crawler_no_ground : groups::crawler));
+    }
     friend struct CrawlerProbe;  // tests read the state the browser's reference writes out
     struct Contact {
         Vec3 local, dir, tan;
@@ -183,6 +195,8 @@ protected:
     std::vector<DirtCollider> frames_;
     bool game_ride_ = false;
     std::optional<double> heading_;
+    bool off_ground_ = false;
+    std::optional<Vec3> lean_;  // the ground's normal under the tracks, eased (plant)
     std::array<double, 2> belt_cmd_{0, 0}, belt_target_{0, 0}, pl_{0, 0}, belt_hold_{0, 0};
     double turn_ease_ = 1, belly_w_ = 0.62, belly_y_ = -0.15;
     std::array<double, 5> belly_z_{-1.6, -0.8, 0, 0.8, 1.6};
@@ -207,6 +221,7 @@ private:
     double ground_ray(const Vec3& o, const Vec3& d, const Vec3& fwd, const Vec3& right, bool bottom) const;
     void clear_track_paths(const Vec3& pos, const Quat& rot, const Vec3& fwd, const Vec3& right, const Vec3& up, double dt);
     void steady(const Vec3& up);
+    void plant(const Vec3& up, const Vec3& fwd, const Vec3& right, const Vec3& ground_up, double load, bool parked, double dt);
     void belly(const Vec3& pos, const Quat& rot, const Vec3& fwd, const Vec3& right, const Vec3& up);
     void work_ground(const Vec3& p, const Ground& g, double slip_speed, double slip_dir, const Vec3& fwd, const Vec3& right,
                      double normal, double area, double dt);
@@ -254,6 +269,7 @@ inline void Crawler::tracks(double dt, const Input& in) {
         double fl = 0, ft = 0;
     };
     std::vector<St> st(contacts_.size());
+    double fit[7] = {0, 0, 0, 0, 0, 0, 0}, load = 0;
     for (size_t i = 0; i < contacts_.size(); ++i) {
         Contact& ct = contacts_[i];
         St& s = st[i];
@@ -291,8 +307,17 @@ inline void Crawler::tracks(double dt, const Input& in) {
         }
         const double compression = D_.ride - dist;
         const double k = ct.bottom ? 1 : ARC_STIFF;
-        const double normal = hit && compression > 0 ? three::jmax(0, k * (susp_k_ * compression + susp_c_ * pv.dot(dir))) : 0;
+        double normal = hit && compression > 0 ? three::jmax(0, k * (susp_k_ * compression + susp_c_ * pv.dot(dir))) : 0;
+        // The steep part of the rounds, buried in a heap, pushes nearly level: earth gives way, it does not throw the
+        // machine back.
+        if (game_ride_ && !ct.bottom && ct.dir.y > -0.7 && !hit_prop) normal = three::jmin(normal, 0.05 * total_mass * 9.81);
         ct.n = normal;
+        if (game_ride_ && ct.bottom) {
+            // The least-squares plane of the ground under the tracks, in the machine's frame (sums).
+            const double gy = ct.local.y - dist, lx = ct.local.x, lz = ct.local.z;
+            fit[0] += 1; fit[1] += lz; fit[2] += lz * lz; fit[3] += gy; fit[4] += gy * lz; fit[5] += gy * lx; fit[6] += lx * lx;
+        }
+        load += normal;
         s.soil = ground_at(point);
         s.ct = &ct;
         s.point = point;
@@ -305,6 +330,16 @@ inline void Crawler::tracks(double dt, const Input& in) {
         s.K = s.soil.s.K;
     }
 
+    if (game_ride_ && load > 1.5 * total_mass * 9.81) {
+        // Earth slumped over the shoes: they are lifted out of it, not shot out of it (nor shoved back by the rounds).
+        const double k = 1.5 * total_mass * 9.81 / load;
+        for (auto& c : st) {
+            c.normal *= k;
+            c.ct->n = c.normal;
+            c.fmax = c.soil.s.c * area + c.normal * c.soil.s.tan_phi;
+        }
+        load *= k;
+    }
     constexpr int SUB = 8;
     const double h = dt / SUB;
     std::array<double, 2> side_load{0, 0};
@@ -394,7 +429,54 @@ inline void Crawler::tracks(double dt, const Input& in) {
     must(read_vel());  // what the impulses left (the body's velocities change at once in Rapier)
     belly(pos, rot, fwd, right, up);
     clear_track_paths(pos, rot, fwd, right, up, dt);
+    if (game_ride_) {
+        const double det = fit[0] * fit[2] - fit[1] * fit[1];
+        const double along = std::fabs(det) > 1e-9 ? (fit[0] * fit[4] - fit[1] * fit[3]) / det : 0;
+        const double across = fit[6] > 1e-9 ? fit[5] / fit[6] : 0;
+        Vec3 n{-across, 1, -along};
+        n.normalize().apply_quaternion(rot);
+        off_ground(up.y > 0.55);
+        plant(up, fwd, right, n, load, !travelling, dt);
+        return;
+    }
     steady(up);
+}
+
+/// The game's ride: the tracks' hold on the ground as speeds put right within what friction can give (the springs
+/// and the soil's shear alone let a machine this heavy sway and creep), and the lean eased.
+inline void Crawler::plant(const Vec3& up, const Vec3& fwd, const Vec3& right, const Vec3& ground_up, double load, bool parked, double dt) {
+    const double weight = total_mass * 9.81;
+    const double held = three::clamp(load / weight, 0, 1.2);
+    if (up.y < 0.55 || held < 0.15) { lean_.reset(); steady(up); return; }
+    Vec3 v{vel_[0], vel_[1], vel_[2]}, w{vel_[3], vel_[4], vel_[5]};
+    // Sideways: friction (0.9 of the load) stops it.
+    const double grip = 0.9 * held * 9.81 * dt;
+    v.add_scaled(right, -three::clamp(v.dot(right), -grip, grip));
+    // Parked: the tracks are locked, it stops and stays (half a g at most).
+    if (parked) v.add_scaled(fwd, -three::clamp(v.dot(fwd), -0.55 * grip, 0.55 * grip));
+    // Turning: at the belts' rate, gathered and lost gradually.
+    const double yaw = w.dot(up), belts = 0.8 * (belt[1] - belt[0]) / (2 * D_.half_span);
+    const double top = three::jmax(std::fabs(belts), 0.8 * travel_.turn_speed / D_.half_span * 0.5) + 0.05;
+    const double turned = three::clamp(yaw + three::clamp(belts - yaw, -2.0 * dt, 2.0 * dt), -top, top);
+    // Leaning: towards the ground's own lie, eased over a third of a second.
+    if (!lean_) lean_ = up;
+    lean_->multiply_scalar(js::exp(-dt / LEAN_TIME)).add_scaled(ground_up, 1 - js::exp(-dt / LEAN_TIME)).normalize();
+    Vec3 tilt = w;
+    tilt.add_scaled(up, -yaw);
+    Vec3 want;
+    want.cross_vectors(up, *lean_).multiply_scalar(5);
+    const double wl = want.length();
+    if (wl > LEAN_RATE) want.multiply_scalar(LEAN_RATE / wl);
+    const double take = (1 - js::exp(-dt * 15)) * three::jmin(1, held * 1.5);
+    tilt.multiply_scalar(1 - take).add_scaled(want, take);
+    // Up and down: it follows the slope it drives on; anything quicker upward is a hop.
+    const double climb = three::jmax(0, v.dot(fwd) * fwd.y) + 0.35;
+    if (v.y > climb) v.y = climb;
+    w = tilt;
+    w.add_scaled(up, turned);
+    const float d[6] = {float(v.x), float(v.y), float(v.z), float(w.x), float(w.y), float(w.z)};
+    must(phys_.set_velocities(std::span(&body, 1), d, true));
+    for (int k = 0; k < 6; ++k) vel_[k] = d[k];
 }
 
 inline void Crawler::clear_track_paths(const Vec3& pos, const Quat& rot, const Vec3& fwd, const Vec3& right, const Vec3& up, double dt) {
@@ -434,7 +516,7 @@ inline void Crawler::steady(const Vec3& up) {
     // Pitch and roll rates (about horizontal axes), not turning.
     const double wy = w[0] * up.x + w[1] * up.y + w[2] * up.z;
     const double hx = w[0] - up.x * wy, hy = w[1] - up.y * wy, hz = w[2] - up.z * wy;
-    const double hm = js::hypot({hx, hy, hz}), lim = game_ride_ ? 0.5 : 0.9;
+    const double hm = js::hypot({hx, hy, hz}), lim = game_ride_ ? 0.6 : 0.9;
     bool turned = false;
     if (hm > lim) {
         const double k = lim / hm;

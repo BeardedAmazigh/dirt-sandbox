@@ -82,7 +82,7 @@ public:
             DirtColliderDesc c{DIRT_SHAPE_CUBOID, {float(h.half[0]), float(h.half[1]), float(h.half[2])},
                                {float(h.at[0]), float(h.at[1] - S.ride), float(h.at[2] - S.z_mid)}, {0, 0, 0, 1}, 1, 0.4f, 0,
                                DIRT_MASS_GIVEN, float(h.mass), 1, groups::crawler, nullptr, 0, 0};
-            must(phys_.add_collider(body, c));
+            frames_.push_back(must(phys_.add_collider(body, c)));
         }
         // Mass only (the blade has its own collider).
         const double bz = trunnion_.z + pin_.z;
@@ -127,7 +127,7 @@ public:
         const auto saved = j;
         drive(0, blade_control(in.boom, dt), dt);
         drive(1, -in.bucket, dt);
-        drive(2, in.swing, dt);
+        drive(2, game_ && std::fabs(in.swing) < 0.05 ? level_blade() : in.swing, dt);
         relief = three::jmax(0, relief - dt);
         sync_visual();
         tracks(dt, in);
@@ -226,6 +226,16 @@ private:
         if (j[size_t(k)] < J.min) { j[size_t(k)] = J.min; jv[size_t(k)] = 0; }
         if (j[size_t(k)] > J.max) { j[size_t(k)] = J.max; jv[size_t(k)] = 0; }
     }
+
+    /// The game's cross-slope control (as grade control on a real dozer): with the tilt keys off, the blade is tilted
+    /// back to level. Otherwise a machine leaning a little cuts deeper on its low side, leans more, and pass after
+    /// pass digs itself over on one track.
+    double level_blade() const {
+        const double drop = blade_point(spec.blade_half_w, 0, 0.1).y - blade_point(-spec.blade_half_w, 0, 0.1).y;
+        const double off = drop / (2 * spec.blade_half_w);  // rad, about
+        return std::fabs(off) < 0.004 ? 0 : three::clamp(LEVEL_SIGN * off / 0.6, -1, 1);
+    }
+    static constexpr double LEVEL_SIGN = -1;
 
     /// Automatic blade control: the lift command to use.
     double blade_control(double boom, double dt) {

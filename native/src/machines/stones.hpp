@@ -19,6 +19,8 @@ class Stones {
 public:
     using Terrain = sim::World::Terrain;
     static constexpr double RATE_DEEP = 0.12, RATE_ROCKY = 0.45, ROCKY_DEPTH = 2.2, SIZE_MIN = 0.1, SIZE_RANGE = 0.24;
+    /// Share of the browser's stones turned up: 1 in the parity tests; the native game digs up 40% fewer (Driven).
+    double rate = 1;
     /// Stones turned up so far.
     int count = 0;
     /// Boulders.spawn: a loose boulder of radius `size` at (x, y, z) moving with (vx, vy, vz); false: none made.
@@ -33,7 +35,7 @@ public:
         if (!Terrain::in_bounds(x, z, 1)) return 0;
         const double soil = T.topsoil(T.index(int(js::round(Terrain::to_grid(x))), int(js::round(Terrain::to_grid(z)))));
         const double rocky = std::fmin(1, std::fmax(0, 1 - soil / ROCKY_DEPTH));
-        debt_ += vol * (RATE_DEEP + (RATE_ROCKY - RATE_DEEP) * rocky);
+        debt_ += vol * (RATE_DEEP + (RATE_ROCKY - RATE_DEEP) * rocky) * rate;
         const double n = std::floor(debt_);
         debt_ -= n;
         return int(n);
