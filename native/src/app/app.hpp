@@ -192,6 +192,9 @@ private:
     void drive_selected();
     void apply_settings();
     void settings_changed();
+    bool is_fullscreen() const;
+    void set_fullscreen(bool on);
+    static bool fullscreen_key(const SDL_Event& e);  // F11, Alt+Enter
     void draw_screens();
     std::pair<render::Vec3, double> bounds_of(size_t i);
     double radius_of(size_t i);

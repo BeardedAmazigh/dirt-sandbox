@@ -15,7 +15,7 @@ static bool to_u32(std::string_view s, uint32_t& out) {
 }
 
 const char* usage() {
-    return "dirt_native [--warp] [--browser-map] [--debug] [--no-vsync] [--size W H] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z [--look-dist D]] [--drive] [--garage] [--map] [--mission] [--host [CODE]] [--join CODE] [--relay URL] [--name NAME] [--graphics auto|low|medium|high] [--ui-scale S] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
+    return "dirt_native [--warp] [--browser-map] [--debug] [--no-vsync] [--size W H] [--fullscreen | --windowed] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z [--look-dist D]] [--drive] [--garage] [--map] [--mission] [--host [CODE]] [--join CODE] [--relay URL] [--name NAME] [--graphics auto|low|medium|high] [--ui-scale S] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
 }
 
 std::optional<Options> parse(int argc, char** argv, std::string& error) {
@@ -34,6 +34,8 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
         else if (a == "--mission") o.mission = true;
         else if (a == "--debug") o.debug = true;
         else if (a == "--no-vsync") o.vsync = false;
+        else if (a == "--fullscreen") o.fullscreen = true;
+        else if (a == "--windowed") o.windowed = true;
         else if (a == "--diag") o.diag = true;
         else if (a == "--cpu-grains") o.cpu_grains = true;
         else if (a == "--drive") o.drive = true;

@@ -15,6 +15,8 @@ struct Options {
     bool debug = false;         // --debug: the D3D12 debug layer
     bool vsync = true;          // --no-vsync
     uint32_t width = 1280, height = 720;
+    bool fullscreen = false;    // --fullscreen: start in full screen, whatever is saved
+    bool windowed = false;      // --windowed: start in a window, whatever is saved
     bool diag = false;          // --diag: the Phase 2 diagnostic scene instead of the game's world
     bool cpu_grains = false;    // --cpu-grains: the world's grains on the CPU solver (default: the GPU's)
     uint32_t grains = 1470;     // --grains N (the Phase 2 scene's grain column)

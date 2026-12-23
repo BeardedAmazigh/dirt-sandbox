@@ -6,6 +6,7 @@
 
 #include "core/jobs.hpp"
 #include "net/machine_sync.hpp"
+#include "net/score.hpp"
 #include "net/terrain_sync.hpp"
 #include "terrain/mapgen.hpp"
 #include "terrain/terrain.hpp"
@@ -128,6 +129,21 @@ int main() {
     diff = 0;
     for (size_t i = 0; i < size_t(T::V) * T::V; ++i) diff = std::max(diff, std::fabs(th.height(i) - tl.height(i)));
     check(late_blocks > 0 && diff < 0.002, std::format("a guest who joins late gets every changed block ({}), and matches", late_blocks));
+    // The score board's count.
+    {
+        net::EarthCount c;
+        double sum = c.take(3, 12.5);
+        check(sum == 0, "what a machine moved before the count started is nobody's");
+        sum = c.take(3, 14) + c.take(3, 14) + c.take(3, 17.5);
+        check(std::fabs(sum - 5) < 1e-12, "a digger's score is what its total rose by");
+        check(c.take(3, 0) == 0 && c.take(3, 2) == 2, "a machine put back to zero takes nothing away");
+        sum = c.take(0, 0, 0) + c.take(0, 0, 8) + c.take(0, 0, 7.5);
+        check(sum == 0, "loading a truck, or losing some on the way, scores nothing");
+        sum = c.take(0, 0, 4, true) + c.take(0, 0, 0, true) + c.take(0, 0, 0, false);
+        check(sum == 7.5, "a truck's score is what it tips out");
+        c.left("Ana", 41);
+        check(c.back("Ana") == 41 && c.back("Ana") == 0 && c.back("Bo") == 0, "a player who comes back finds their score");
+    }
     std::printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

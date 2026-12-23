@@ -96,7 +96,8 @@ std::expected<void, std::string> App::init(const Options& o) {
     if (!SDL_Init(SDL_INIT_VIDEO)) return std::unexpected(std::string("SDL_Init: ") + SDL_GetError());
     window_ = SDL_CreateWindow(o.diag ? "Dirt Sandbox (native, Phase 2 diagnostics)" : "Dirt Sandbox (native, Phase 6 view)",
                                int(o.width), int(o.height),
-                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                   (o.fullscreen || (!o.smoke_frames && !o.windowed && !o.diag && o.bench.empty() && Settings::load().fullscreen) ? SDL_WINDOW_FULLSCREEN : 0));
     if (!window_) return std::unexpected(std::string("SDL_CreateWindow: ") + SDL_GetError());
     auto hwnd = static_cast<HWND>(
         SDL_GetPointerProperty(SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
@@ -273,7 +274,14 @@ std::expected<void, std::string> App::load_game() {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             ImGui_ImplSDL3_ProcessEvent(&e);
-            if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+            if (fullscreen_key(e)) {
+                set_fullscreen(!is_fullscreen());
+                if (!opt_.smoke_frames) {  // the settings are read at the end of the loading: kept there
+                    auto s = Settings::load();
+                    s.fullscreen = is_fullscreen();
+                    s.save();
+                }
+            } else if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
                 quit_ = true;
                 load_.cancel();
                 SDL_HideWindow(window_);  // gone at once; the loader stops at its next stage
@@ -588,6 +596,7 @@ std::expected<void, std::string> App::init_world() {
 std::expected<void, std::string> App::finish_world() {
     if (swap_->width() != load_w_ || swap_->height() != load_h_)  // the window changed size meanwhile
         if (auto r = renderer_->resize(swap_->width(), swap_->height()); !r) return std::unexpected("3D view: " + err(r.error()));
+    settings_.fullscreen = is_fullscreen();
     apply_settings();
     if (driven_ && !bench_ && (opt_.host || !opt_.join.empty())) {
         if (garage_.open) drive_selected();  // straight into the game
@@ -641,6 +650,18 @@ gpu::Result<> App::create_scene_texture(uint32_t w, uint32_t h) {
     return {};
 }
 
+/// FULL SCREEN: the window without borders over its whole screen, at the desktop's own resolution (no mode switch, so
+/// Alt+Tab is instant). F11 or Alt+Enter, or the settings.
+bool App::is_fullscreen() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0; }
+void App::set_fullscreen(bool on) {
+    if (!SDL_SetWindowFullscreen(window_, on)) SDL_Log("full screen: %s", SDL_GetError());
+    SDL_SyncWindow(window_);  // its new size comes as an event, as any resize
+}
+bool App::fullscreen_key(const SDL_Event& e) {
+    if (e.type != SDL_EVENT_KEY_DOWN || e.key.repeat) return false;
+    return e.key.key == SDLK_F11 || (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT));
+}
+
 int App::run() {
     if (quit_ && !sim_ready()) return 0;  // closed while it was loading
     uint64_t last = SDL_GetPerformanceCounter();
@@ -691,7 +712,10 @@ int App::run() {
                     if (!ImGui::GetIO().WantCaptureMouse) cam_.orbit(0, 0, -e.wheel.y * 100.0);
                     break;
                 case SDL_EVENT_KEY_DOWN:
-                    if (e.key.key == SDLK_ESCAPE) escape();
+                    if (fullscreen_key(e)) {
+                        settings_.fullscreen = !is_fullscreen();
+                        settings_changed();
+                    } else if (e.key.key == SDLK_ESCAPE) escape();
                     else if (e.key.key == SDLK_F1) show_overlay_ = !show_overlay_;
                     else if (driven_ && !world_ && (loading() || menu_.open)) {
                         // The menu takes its own keys; the loading screen none.
@@ -841,6 +865,13 @@ void App::read_keys() {
         controls_.bucket = lever(POSES[p][2], x.bucket_j.angle);
         return;
     }
+    if (opt_.drive && driven_->active().name == "dozer BZ-72") {  // it works: ripper and blade into the ground, then ahead
+        const auto& x = *driven_->active().dozer;
+        controls_.aux2 = x.rip_depth < 0.5 && frames_ < 300 ? -1 : 0;
+        controls_.boom = x.j[0] > -0.035 && frames_ < 120 ? -1 : 0;
+        controls_.throttle = frames_ > 60 ? 0.7 : 0;
+        return;
+    }
     if (opt_.drive) {
         controls_.throttle = 1;
         controls_.steer = 0.25;  // D a quarter: a gentle turn, clear of the HT-30
@@ -865,13 +896,6 @@ void App::read_keys() {
 gpu::Result<> App::frame(double dt) {
     ZoneScopedN("Frame");
     const uint64_t t0 = SDL_GetPerformanceCounter();
-    if (opt_.drive && driven_->active().name == "dozer BZ-72") {  // it works: ripper and blade into the ground, then ahead
-        const auto& x = *driven_->active().dozer;
-        controls_.aux2 = x.rip_depth < 0.5 && frames_ < 300 ? -1 : 0;
-        controls_.boom = x.j[0] > -0.035 && frames_ < 120 ? -1 : 0;
-        controls_.throttle = frames_ > 60 ? 0.7 : 0;
-        return;
-    }
     std::optional<std::array<int, 4>> surface;
     if (world_) {
         // Fixed 60 Hz simulation steps, at most 4 per frame (slower machines run slower, not unstable).
@@ -1371,6 +1395,7 @@ void App::world_overlay() {
             ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  blade lift %.0f  pitch %.0f  tilt %.0f  heap %.1f of %.1f m3  dug %.1f m3%s",
                         a.name.c_str(), n, driven_->size(), x.speed() * 3.6, x.j[0] * DEG, x.j[1] * DEG, x.j[2] * DEG, x.load,
                         x.bucket_capacity(), x.moved, x.cutting ? "  cutting" : "");
+            if (x.spec.ripper) ImGui::Text("Ripper: %.0f of %.0f, %.2f m deep, teeth %.0f  ripped %.1f m3", x.rip_j[0] * DEG, x.spec.ripper->min - x.spec.ripper->max, x.rip_depth, x.rip_j[1] * DEG, x.ripped);
         } else if (a.trencher) {
             const auto& x = *a.trencher;
             ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  boom %.0f  crumber %.0f, %.2f m out  chain %.1f m/s  trench %.2f m deep  dug %.1f m3%s",
@@ -1427,6 +1452,14 @@ void App::smoke_checks() {
         }
     }
     expect(gpu_ms_ > 0, "no GPU timestamps");
+    if (opt_.fullscreen) {
+        int sw = 0, sh = 0;
+        SDL_GetWindowSizeInPixels(window_, &sw, &sh);
+        const auto* mode = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window_));
+        const int dw = mode ? int(std::lround(mode->w * mode->pixel_density)) : 0, dh = mode ? int(std::lround(mode->h * mode->pixel_density)) : 0;
+        expect(is_fullscreen() && sw == dw && sh == dh && swap_->width() == uint32_t(sw) && swap_->height() == uint32_t(sh),
+               std::format("full screen: {} x {} drawn at {} x {} on a {} x {} desktop", sw, sh, swap_->width(), swap_->height(), dw, dh));
+    }
     expect(capture_.terrain_pixels > 1000, std::format("{} terrain pixels in the frame", capture_.terrain_pixels));
     // --graphics: that level applied (its render scale and shadow map size).
     if (!opt_.graphics.empty() && renderer_) {
@@ -1805,23 +1838,44 @@ void App::draw_net() {
         }
     }
     if (net_ && !help_) {
-        // Who plays, top right under the FPS line (hidden, as the minimap, while the key help is open there).
+        // The score board, top right under the FPS line (hidden, as the minimap, while the key help is open there): who
+        // plays, in which machine, and the earth each has moved, most first.
         const float w = 270, x = view.x - w - 18, y0 = 100;
-        const auto& ps = net_->players();
-        const float h = 34 + 20 * float(std::max<size_t>(1, ps.size())) + 8;
+        auto ps = net_->players();
+        std::stable_sort(ps.begin(), ps.end(), [](const auto& a, const auto& b) { return a.moved > b.moved; });
+        const bool board = net_->phase() == NetSession::Phase::playing && !ps.empty();
+        const float row = 38, h = board ? 34 + 18 + row * float(ps.size()) + 6 : 34;
         dl->AddRectFilled({x, y0}, {x + w, y0 + h}, col(28, 32, 35, 0.88f), 8);
         const std::string head = net_->phase() == NetSession::Phase::playing
                                      ? std::format("ROOM {}  \xC2\xB7  {}/7", net_->code(), ps.size())
                                      : net_->status();
         dl->AddText(fonts_.bold, 14, {x + 12, y0 + 9}, gold, head.c_str());
         float y = y0 + 34;
+        if (board) {
+            dl->AddText(fonts_.bold, 11, {x + 12, y}, grey, "SCORE BOARD");
+            const char* unit = "EARTH MOVED";
+            dl->AddText(fonts_.bold, 11, {x + w - 12 - fonts_.bold->CalcTextSizeA(11, 1e9f, 0, unit).x, y}, grey, unit);
+            y += 18;
+        }
+        int rank = 0;
         for (const auto& p : ps) {
+            if (!board) break;
             const std::string m = p.machine >= 0 && size_t(p.machine) < driven_->size() ? hud::info_of(driven_->at(size_t(p.machine))).name : "choosing";
-            const std::string who = p.name + (p.id == net_->me() ? " (you)" : "");
-            dl->AddText(fonts_.bold, 13, {x + 12, y}, p.id == net_->me() ? white : col(255, 196, 80), who.c_str());
-            const float mw = fonts_.regular->CalcTextSizeA(12, 1e9f, 0, m.c_str()).x;
-            dl->AddText(fonts_.regular, 12, {x + w - 12 - mw, y + 1}, grey, m.c_str());
-            y += 20;
+            const std::string who = p.name + (p.id == net_->me() ? " (you)" : ""), place = std::to_string(++rank);
+            const std::string score = std::format("{:.1f} m\xC2\xB3", p.moved);
+            const ImU32 c = p.id == net_->me() ? white : col(255, 196, 80);
+            const float sw = fonts_.bold->CalcTextSizeA(15, 1e9f, 0, score.c_str()).x;
+            dl->AddText(fonts_.bold, 15, {x + 12, y}, rank == 1 && p.moved > 0 ? gold : grey, place.c_str());
+            dl->PushClipRect({x + 30, y}, {x + w - 18 - sw, y + row}, true);  // a long name stops short of the score
+            dl->AddText(fonts_.bold, 14, {x + 30, y}, c, who.c_str());
+            dl->PopClipRect();
+            dl->AddText(fonts_.bold, 15, {x + w - 12 - sw, y - 1}, white, score.c_str());
+            dl->AddText(fonts_.regular, 11, {x + 30, y + 17}, grey, m.c_str());
+            // Against the leader's.
+            const float bw = w - 42, part = ps[0].moved > 0 ? float(p.moved / ps[0].moved) : 0.f;
+            dl->AddRectFilled({x + 30, y + 31}, {x + 30 + bw, y + 33}, col(58, 64, 69), 1);
+            if (part > 0) dl->AddRectFilled({x + 30, y + 31}, {x + 30 + bw * part, y + 33}, c, 1);
+            y += row;
         }
     }
     // Who joined, left; the room's code: centred, under the top bar, for a few seconds.
@@ -1884,6 +1938,8 @@ void App::apply_settings() {
 
 void App::settings_changed() {
     apply_settings();
+    if (settings_.fullscreen != is_fullscreen()) set_fullscreen(settings_.fullscreen);
+    settings_.fullscreen = is_fullscreen();
     if (!opt_.smoke_frames) settings_.save();
 }
 

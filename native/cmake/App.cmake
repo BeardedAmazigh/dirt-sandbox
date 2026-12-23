@@ -180,6 +180,8 @@ add_test(NAME app_smoke_dozer72 COMMAND dirt_native --smoke 660 --warp --size 80
 add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 --warp --garage --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_garage.json)
 # INTERFACE SIZE: the garage laid out at 150% (as on a 1440p screen at AUTO), drawn up to the window.
 add_test(NAME app_smoke_ui_scale COMMAND dirt_native --smoke 120 --warp --garage --ui-scale 1.5 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_ui_scale.json)
+# FULL SCREEN: the window over the whole desktop, drawn at its size.
+add_test(NAME app_smoke_fullscreen COMMAND dirt_native --smoke 90 --warp --garage --fullscreen --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_fullscreen.json)
 # Phase 7.3b: the yard at GRAPHICS LOW: the scene drawn at 80% and filtered up, a 1024 shadow map, no outlines,
 # fewer tufts, shorter shadow distances; the capture checks must still see every kind of thing.
 add_test(NAME app_smoke_low COMMAND dirt_native --smoke 120 --warp --look 10 4 --graphics low --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_low.json)

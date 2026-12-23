@@ -14,7 +14,7 @@
 namespace net {
 
 /// Bumped whenever a message changes: a guest on another version is told to update.
-constexpr uint8_t kVersion = 3;  // 2: the chain trencher joined the machines; 3: the heavy excavator
+constexpr uint8_t kVersion = 4;  // 2: the chain trencher joined the machines; 3: the heavy excavator; 4: the heavy bulldozer, the score board
 constexpr uint8_t kAll = 255;
 constexpr uint8_t kNobody = 255;
 
@@ -30,6 +30,7 @@ enum Kind : uint8_t {
     mission = 8,    // host -> all: the mission's state and messages
     reset = 9,      // guest -> host: reset its machine (R)
     refused = 10,   // host -> guest: why it cannot play (another version)
+    score = 11,     // host -> all: the earth each player has moved
 };
 
 class Writer {

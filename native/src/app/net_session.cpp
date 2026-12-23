@@ -161,6 +161,7 @@ void NetSession::on_relay(const net::Message& m) {
         const uint8_t id = uint8_t(json_int(j, "id", 1));
         if (Player* p = player(id)) {
             notice(p->name + " left the game");
+            if (host()) earth_.left(p->name, p->moved);
             if (host() && p->machine >= 0) w_.driven.release(size_t(p->machine));
             std::erase_if(players_, [&](const Player& q) { return q.id == id; });
             if (host()) broadcast_game();
@@ -203,6 +204,7 @@ void NetSession::on_host_message(const net::Message& m) {
                 return;
             }
             notice(p->name + " joined the game");
+            p->moved += earth_.back(p->name);  // they were here before
             welcome_guest(m.peer);
             break;
         }
@@ -286,6 +288,8 @@ void NetSession::welcome_guest(uint8_t id) {
     for (const auto& b : blocks_->for_newcomer(w_.sim.terrain())) link_.send(net::blocks, id, span_of(b));
     mission_clock_ = 1e9;  // the mission's state at the next send
     tele_clock_ = 1e9;
+    score_clock_ = 1e9;
+    last_score_.clear();
 }
 
 void NetSession::on_guest_message(const net::Message& m) {
@@ -302,6 +306,7 @@ void NetSession::on_guest_message(const net::Message& m) {
                 p.id = r.u8();
                 p.name = r.str();
                 p.machine = r.i16();
+                if (const Player* had = player(p.id)) p.moved = had->moved;
                 list.push_back(std::move(p));
             }
             if (!r.ok()) return;
@@ -353,13 +358,14 @@ void NetSession::on_guest_message(const net::Message& m) {
                 if (r.ok()) events_.push_back(std::move(e));
             }
             if (r.ok() && w_.mission) w_.mission->adopt(s);
-            if (!r.done()) {
-                const int np = r.u8();
-                for (int k = 0; k < np && r.ok(); ++k) {
-                    const uint8_t id = r.u8();
-                    const float moved = r.f32();
-                    if (Player* p = player(id); p && r.ok()) p->moved = moved;
-                }
+            break;
+        }
+        case net::score: {
+            const int n = r.u8();
+            for (int k = 0; k < n && r.ok(); ++k) {
+                const uint8_t id = r.u8();
+                const float moved = r.f32();
+                if (Player* p = player(id); p && r.ok()) p->moved = moved;
             }
             break;
         }
@@ -378,6 +384,21 @@ void NetSession::drive() {
         hud::apply_gear(w_.driven.at(size_t(p.machine)), g, in);
         p.cruise = g.cruise;
         w_.driven.drive_remote(size_t(p.machine), in);
+    }
+}
+
+/// What each machine moved since the last count goes to whoever drives it: earth dug, loaded or pushed, and what a
+/// dump truck tips out. The cranes' and the transporter's figures are tonnes of cargo: not earth.
+void NetSession::count_earth() {
+    for (size_t i = 0; i < w_.driven.size(); ++i) {
+        auto& e = w_.driven.at(i);
+        const hud::Info in = hud::info_of(e);
+        const bool digs = in.moved_unit == "m\xC2\xB3";
+        const auto* truck = dynamic_cast<const machines::DumpTruck*>(e.machine.get());
+        const double d = earth_.take(i, digs ? in.moved : 0, truck ? truck->load() : 0, truck && truck->tip > 0.09);
+        if (d <= 0) continue;
+        for (auto& p : players_)
+            if (p.machine == int(i)) p.moved += d;
     }
 }
 
@@ -415,7 +436,26 @@ void NetSession::send(double dt) {
             players_[0].machine = int(w_.driven.active_index());
             broadcast_game();
         }
+        count_clock_ += dt;
+        if (count_clock_ >= 0.2) {
+            count_clock_ = 0;
+            count_earth();
+        }
         if (players_.size() < 2) return;  // nobody to tell
+        score_clock_ += dt;
+        if (score_clock_ >= 1) {  // once a second, when someone's changed
+            score_clock_ = 0;
+            Writer w;
+            w.u8(uint8_t(players_.size()));
+            for (const auto& p : players_) {
+                w.u8(p.id);
+                w.f32(float(p.moved));
+            }
+            if (w.out != last_score_) {
+                link_.send(net::score, net::kAll, span_of(w.out));
+                last_score_ = std::move(w.out);
+            }
+        }
         pose_clock_ += dt;
         block_clock_ += dt;
         tele_clock_ += dt;
@@ -432,19 +472,6 @@ void NetSession::send(double dt) {
             tele_clock_ = 0;
             Writer w;
             const auto& list = w_.driven.entries();
-            // Credit: what each machine moved since the last count goes to whoever drives it.
-            if (last_moved_.size() != list.size()) {
-                last_moved_.assign(list.size(), 0);
-                for (size_t i = 0; i < list.size(); ++i) last_moved_[i] = hud::info_of(w_.driven.at(i)).moved;
-            }
-            for (size_t i = 0; i < list.size(); ++i) {
-                const double now = hud::info_of(w_.driven.at(i)).moved;
-                const double d = now - last_moved_[i];
-                last_moved_[i] = now;
-                if (d <= 0) continue;
-                for (auto& p : players_)
-                    if (p.machine == int(i)) p.moved += d;
-            }
             w.u16(uint16_t(list.size()));
             for (size_t i = 0; i < list.size(); ++i) {
                 auto& e = w_.driven.at(i);
@@ -472,11 +499,6 @@ void NetSession::send(double dt) {
                 w.str(pending_events_[k].text);
             }
             pending_events_.clear();
-            w.u8(uint8_t(players_.size()));
-            for (const auto& p : players_) {
-                w.u8(p.id);
-                w.f32(float(p.moved));
-            }
             link_.send(net::mission, net::kAll, span_of(w.out));
         }
         return;

@@ -27,6 +27,7 @@ struct Settings {
     std::string layout = "auto";  // key labels: auto, qwerty, azerty
     std::string player_name;      // the name others see in multiplayer
     bool ui_auto = true;          // INTERFACE SIZE: AUTO follows the window's height (ui_scale_auto)
+    bool fullscreen = false;      // FULL SCREEN: borderless, at the desktop's resolution
     double ui_scale = 1;          // the size chosen by hand (0.75 .. 2.5), when not AUTO
 
     /// INTERFACE SIZE AUTO: the menus and panels are laid out for a 1080-pixel-high window; a taller one gets
@@ -81,6 +82,7 @@ struct Settings {
             } else if (k == "layout" && (v == "auto" || v == "qwerty" || v == "azerty")) s.layout = v;
             else if (k == "playerName" && v.size() <= 24) s.player_name = v;
             else if (k == "uiAuto") flag(s.ui_auto);
+            else if (k == "fullscreen") flag(s.fullscreen);
             else if (k == "uiScale") num(s.ui_scale, 0.75, 2.5);
         }
         return s;
@@ -94,7 +96,7 @@ struct Settings {
         f << "quality=" << quality << "\nshadows=" << b(shadows) << "\ngrass=" << b(grass) << "\nstats=" << b(stats) << "\nsensitivity=" << sensitivity << "\ninvertY=" << b(invert_y)
           << "\nmaster=" << master << "\nmachines=" << machines << "\nambience=" << ambience << "\nmuted=" << b(muted)
           << "\ncontours=" << b(contours) << "\ncontourStep=" << contour_step << "\nlayout=" << layout << "\nplayerName=" << player_name
-          << "\nuiAuto=" << b(ui_auto) << "\nuiScale=" << ui_scale << "\n";
+          << "\nuiAuto=" << b(ui_auto) << "\nuiScale=" << ui_scale << "\nfullscreen=" << b(fullscreen) << "\n";
     }
 };
 

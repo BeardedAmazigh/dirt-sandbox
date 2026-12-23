@@ -90,7 +90,8 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
 | poses | host to all | 15 a second | each placement's root and the rig nodes that moved (`src/net/machine_sync.hpp`) |
 | blocks | host to all | 5 a second, up to 16 blocks | the ground's changed 8 m blocks (`src/net/terrain_sync.hpp`) |
 | telemetry | host to all | 5 a second | each machine's body pose, speed, load, earth moved (the HUD) |
-| mission | host to all | 2 a second and on events | the mission's state, its messages, and the earth each player has moved |
+| mission | host to all | 2 a second and on events | the mission's state and its messages |
+| score | host to all | once a second, when it changed | the earth each player has moved |
 | select, reset | guest to host | when pressed | another machine; R |
 
 - **Machines.** Every machine is drawn from its rig of nodes (position, rotation, scale, shown). The host sends
@@ -107,6 +108,9 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
   same generated map, so nothing else is needed.
 - **Water** runs on each player's own computer, on the same ground. **The mission** is decided by the host: its
   progress, the water front and the win are the host's, sent to everyone.
+- **The score board** (top right, most first) counts m³ of earth: what a digging machine digs, loads or pushes, and what
+  a dump truck tips out, for whoever drives it (`src/net/score.hpp`). The cranes' and the transporter's tonnes do not
+  count. A player who comes back under the same name finds their score.
 - **Not yet shared:** the boulders, trees and props (each player's game moves its own), the grains in flight
   (they land as ground, which is sent), and the sound of other players' machines.
 - **The relay's free plan.** Cloudflare counts the messages that reach the relay (20 count as one request;
@@ -121,6 +125,12 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
   must see the guest; the guest must receive machine poses and ground blocks, and its own machine (driven by its
   controls on the host) must move more than 2 m.
 
+- `session` (Linux and Windows): three players change machine until all have been driven with every control, on a host's
+  world with a guest's fleet following. The renderer writes the machines into slots made at the start: each slot must
+  keep its mesh throughout. When a mobile crane put its outriggers out, parts were shown and hidden, the list's length
+  changed, the renderer skipped it, and every machine stood still on every player's screen for the rest of the session.
+  Hidden parts now keep their slots (`Fleet::draws`).
+
 ## Status
 
 | Part | State |
@@ -130,6 +140,6 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
 | Lobby: host / join with a code, player names, one machine per player | done |
 | Machine sync, ground sync, joining mid-game | done |
 | The mission in multiplayer: shared progress and the win for everyone | done |
-| Credit per player: the earth each one moved, in the mission panel and on the win card | done |
+| Score board: the earth each player moved, all the time and on the win card | done |
 | Boulders and trees shared, other machines' sounds, track belts on guests | to do |
-| A test with real players over the internet | to do |
+| A test with real players over the internet | three players; found the frozen machines, now fixed |

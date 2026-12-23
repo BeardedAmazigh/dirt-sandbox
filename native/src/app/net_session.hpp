@@ -13,6 +13,7 @@
 #include "net/link.hpp"
 #include "net/machine_sync.hpp"
 #include "net/protocol.hpp"
+#include "net/score.hpp"
 #include "net/terrain_sync.hpp"
 #include "sim/world.hpp"
 
@@ -36,7 +37,7 @@ public:
         int gear = 4;
         bool cruise = false;
         double heard = 0;
-        double moved = 0;   // earth this player has moved, m3 (the host counts; sent with the mission)
+        double moved = 0;   // earth this player has moved, m3 (the host counts and sends it)
     };
     /// What the session works on: the app's, alive while it runs.
     struct World {
@@ -106,6 +107,7 @@ private:
     void on_host_message(const net::Message& m);
     void on_guest_message(const net::Message& m);
     void broadcast_game();
+    void count_earth();
     std::vector<uint8_t> game_body() const;
     void welcome_guest(uint8_t id);
     Player* player(uint8_t id);
@@ -125,7 +127,7 @@ private:
     net::PoseSender poses_;
     std::unique_ptr<net::BlockSender<terrain::CompactTerrain>> blocks_;
     std::vector<mission::Event> pending_events_;
-    double pose_clock_ = 0, block_clock_ = 0, tele_clock_ = 0, mission_clock_ = 0;
+    double pose_clock_ = 0, block_clock_ = 0, tele_clock_ = 0, mission_clock_ = 0, count_clock_ = 0, score_clock_ = 0;
     // A guest's.
     net::PoseReceiver pose_rx_;
     std::unique_ptr<net::BlockReceiver<terrain::CompactTerrain>> block_rx_;
@@ -135,7 +137,8 @@ private:
     double controls_clock_ = 0;
     std::vector<uint8_t> last_controls_;
     uint64_t blocks_in_ = 0;
-    std::vector<double> last_moved_;  // the host: each machine's MOVED figure at the last count
+    net::EarthCount earth_;               // the host's
+    std::vector<uint8_t> last_score_;     // as last sent
     int retries_ = 0;
 
 public:

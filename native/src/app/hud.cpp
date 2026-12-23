@@ -239,6 +239,7 @@ constexpr HelpRow COMMON[] = {{"14", "gear 1\xE2\x80\x93" "4 (slow \xE2\x80\xA6 
                               {"R", "reset machine"},
                               {"M", "mute"},
                               {"X", "contour lines on / off"},
+                              {"\x02", "full screen on / off (or {Alt}+{Enter})"},
                               {"P", "map (the minimap is at the bottom right)"},
                               {"\x01", "orbit camera \xC2\xB7 wheel zoom"}};
 }  // namespace
@@ -262,6 +263,7 @@ std::string layout_ = "auto";
 void set_layout(const std::string& l) { layout_ = l; }
 
 std::string key_label(char us) {
+    if (us == '\x02') return "F11";
     // keys.ts: a layout the player picked wins over what the system says.
     if (layout_ == "qwerty") return std::string(1, us);
     if (layout_ == "azerty") {

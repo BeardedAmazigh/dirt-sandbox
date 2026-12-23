@@ -283,6 +283,15 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
                 }
             }
             row_end(y0);
+            row_begin(F, "DISPLAY", y0);
+            {
+                static const std::string opts[] = {"WINDOW", "FULL SCREEN \xC2\xB7 F11"};
+                if (const int c = seg(F, "display", opts, s.fullscreen ? 1 : 0); c >= 0 && (c == 1) != s.fullscreen) {
+                    s.fullscreen = c == 1;
+                    changed = true;
+                }
+            }
+            row_end(y0);
             row_begin(F, "INTERFACE SIZE", y0);
             {
                 const std::string opts[] = {"AUTO \xC2\xB7 " + pct(m.auto_ui), s.ui_auto ? std::string("BY HAND") : "BY HAND \xC2\xB7 " + pct(s.ui_scale)};
@@ -442,6 +451,7 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
                                                     {"H", "show / hide the key help"},
                                                     {"M", "mute"},
                                                     {"X", "contour lines on / off"},
+                                                    {"\x02", "full screen on / off (or {Alt}+{Enter})"},
                                                     {"\x01", "orbit the camera \xC2\xB7 wheel to zoom"}};
                 const ImVec2 o = ImGui::GetCursorScreenPos();
                 ImGui::Dummy({0, key_grid(dl, F, o, every, 13, 6)});
@@ -472,6 +482,7 @@ const std::map<std::string, About>& about() {
         {"BACKHOE LOADER", {"DIG \xC2\xB7 LOAD", "Two machines in one: a loader bucket at the front, a digging arm at the back. Turn the seat to change ends, and put the stabilisers down before you dig."}},
         {"BULLDOZER", {"PUSH", "The heavyweight. Drop the blade and shove whole banks of earth across the site. Its steel tracks grip hard on slopes and press ruts into the ground they cross."}},
         {"CRAWLER DOZER", {"PUSH", "A small, nimble dozer on narrow tracks, for tidy grading, trimming banks and tight corners."}},
+        {"HEAVY BULLDOZER", {"PUSH \xC2\xB7 RIP", "Seventy-two tonnes. Its U-shaped blade carries more than twice the bulldozer's load without spilling it off the ends. Break hard ground with the three-toothed ripper at the back first, then push it away."}},
         {"HEAVY EXCAVATOR", {"DIG \xC2\xB7 HEAVY", "Ninety tonnes on wide tracks. Its bucket takes nearly twice the crawler excavator's and its arm pushes three times as hard, but it swings, digs and travels slower: for deep pits and for filling the big truck."}},
         {"CHAIN TRENCHER", {"TRENCH", "A digging chain on a long boom. Lower it into the ground and back away: it cuts a narrow trench up to 1.9 m deep and lays the earth in a row on either side. The deeper it digs, the slower it goes."}},
         {"MOTOR GRADER", {"GRADE", "A long blade slung under the frame, to cut and level roads. Angle it, bank it, slide it sideways, and rip hard ground with the ripper at the back."}},
@@ -482,7 +493,6 @@ const std::map<std::string, About>& about() {
         {"RECOVERY CRANE", {"LIFT \xC2\xB7 RECOVER", "A crane on heavy tracks, with a house that turns right round and a stout boom with two hooks. It goes where trucks cannot, hooks onto stuck or toppled machines and lifts them out, level, from both hooks."}},
         {"TRANSPORTER", {"HAUL \xC2\xB7 MACHINES", "An eight-wheel-drive tractor with a six-axle low trailer. Lower the ramps, drive a machine up onto the timber deck, raise them and take it across the valley."}},
         {"SITE CAR", {"DRIVE", "A tough four-by-four for getting round the valley fast, over fields, through fords and up the tracks."}},
-        {"HEAVY BULLDOZER", {"PUSH \xC2\xB7 RIP", "Seventy-two tonnes. Its U-shaped blade carries more than twice the bulldozer's load without spilling it off the ends. Break hard ground with the three-toothed ripper at the back first, then push it away."}},
         {"CREW WAGON", {"DRIVE", "An old crew truck with a long bed. Slow, sturdy and happy off the road."}},
         {"WALKING EXCAVATOR", {"DIG \xC2\xB7 SPECIAL", "An excavator that walks on four hydraulic legs. It strides over ground no tracked machine could cross, and its huge bucket moves hillsides."}},
     };

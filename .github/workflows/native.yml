@@ -46,7 +46,7 @@ jobs:
       - name: Smoke report
         if: always()
         shell: bash
-        run: cat native/build/smoke_report.json native/build/smoke_machines.json native/build/smoke_drive.json native/build/smoke_garage.json native/build/smoke_low.json native/build/smoke_lake.json native/build/smoke_map.json native/build/smoke_mission.json native/build/smoke_net_host.json native/build/smoke_net_guest.json native/build/slump_bench.json native/build/water_bench.json native/build/bench_native_ci.json || true
+        run: cat native/build/smoke_report.json native/build/smoke_machines.json native/build/smoke_drive.json native/build/smoke_garage.json native/build/smoke_low.json native/build/smoke_lake.json native/build/smoke_map.json native/build/smoke_mission.json native/build/smoke_dozer72.json native/build/smoke_fullscreen.json native/build/smoke_net_host.json native/build/smoke_net_guest.json native/build/slump_bench.json native/build/water_bench.json native/build/bench_native_ci.json || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -64,6 +64,10 @@ jobs:
             native/build/smoke_trencher.bmp
             native/build/smoke_excavator90.json
             native/build/smoke_excavator90.bmp
+            native/build/smoke_dozer72.json
+            native/build/smoke_dozer72.bmp
+            native/build/smoke_fullscreen.json
+            native/build/smoke_fullscreen_ui.bmp
             native/build/smoke_garage.json
             native/build/smoke_garage_ui.bmp
             native/build/smoke_ui_scale_ui.bmp
@@ -104,11 +108,11 @@ jobs:
           cp native/build/smoke_drive_ui.bmp ci_driving_ui.bmp
           cp native/build/smoke_trencher_ui.bmp ci_trencher_ui.bmp
           cp native/build/smoke_excavator90_ui.bmp ci_excavator90_ui.bmp
+          cp native/build/smoke_dozer72_ui.bmp ci_dozer72_ui.bmp
           cp native/build/smoke_garage_ui.bmp ci_garage_ui.bmp
           cp native/build/smoke_garage_splash.bmp ci_splash.bmp
           cp native/build/smoke_lake.bmp ci_lake_frame.bmp
           cp native/build/smoke_map_ui.bmp ci_map_ui.bmp
-          cp native/build/smoke_dozer72_ui.bmp ci_dozer72_ui.bmp
           cp native/build/smoke_mission_ui.bmp ci_mission_ui.bmp
           cp native/build/smoke_net_host_ui.bmp ci_net_host.bmp || true
           cp native/build/smoke_net_guest_ui.bmp ci_net_guest.bmp || true
@@ -151,12 +155,12 @@ jobs:
           allows). Transporter: K/I ramps down/up; machines drive up onto the deck and ride along.
           Chain trencher: K lowers the boom (the chain starts), S backs away and digs, I raises it; J/L, U/O crumber.
           Heavy excavator: as the excavator, bigger and slower.
+          Heavy bulldozer: as the dozers, and B/N ripper down/up, J/L its teeth's lean.
           Walking excavator: W/S walk, A/D turn on its four legs; its arm as the excavator's.
           It opens in the garage (pick a machine, DRIVE); Esc opens the menu (resume, garage, reset,
           settings, sound, controls, quit). 1-4 gears, F cruise, R reset the machine, H help, M mute.
           Sound: the browser's field recordings (sounds/: keep it beside dirt_native.exe, credits inside).
-          Heavy bulldozer: as the dozers, and B/N ripper down/up, J/L its teeth's lean.
-          Mouse: drag to orbit, wheel to zoom. Keys: X contours, F1 overlay, F2 vsync.
+          Mouse: drag to orbit, wheel to zoom. Keys: X contours, F1 overlay, F2 vsync, F11 or Alt+Enter full screen.
           --drive: the excavator drives itself.
           Options: --cpu-grains (grains on the CPU threads), --diag (the earlier Phase 2 test scene).
 
@@ -164,7 +168,7 @@ jobs:
             dirt_native.exe --smoke 1200 --no-vsync --report report.json --trace trace.csv
           then send report.json and trace.csv. They hold FPS (average and 1% low), frame, CPU, GPU and
           per-pass times, CPU and GPU use, RAM and VRAM. Also once with vsync (leave out --no-vsync).
-          Other options: --warmup N (frames left out, default 60)  --warp (software GPU)  --size W H
+          Other options: --warmup N (frames left out, default 60)  --warp (software GPU)  --size W H  --fullscreen  --windowed
 
           Correctness checks on your graphics card, about two minutes: open the checks folder and
           double-click check_this_pc.bat. It runs the same GPU tests CI runs on a software GPU (ground
