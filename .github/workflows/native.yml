@@ -155,7 +155,7 @@ jobs:
           allows). Transporter: K/I ramps down/up; machines drive up onto the deck and ride along.
           Chain trencher: K lowers the boom (the chain starts), S backs away and digs, I raises it; J/L, U/O crumber.
           Heavy excavator: as the excavator, bigger and slower.
-          Heavy bulldozer: as the dozers, and B/N ripper down/up, J/L its teeth's lean.
+          Heavy bulldozer: as the dozers, and B/N ripper up/down, J/L its teeth's lean.
           Walking excavator: W/S walk, A/D turn on its four legs; its arm as the excavator's.
           It opens in the garage (pick a machine, DRIVE); Esc opens the menu (resume, garage, reset,
           settings, sound, controls, quit). 1-4 gears, F cruise, R reset the machine, H help, M mute.

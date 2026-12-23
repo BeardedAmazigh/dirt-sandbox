@@ -3,7 +3,7 @@
 The native game's eighteenth machine, BZ-72: 72 t, 10.5 m long with its ripper, a U-shaped blade 4.9 m wide. The browser
 game does not have it. It starts at (48, 16).
 
-Keys: the dozers' (I/K blade lift, U/O pitch, E/Q tilt), and B/N ripper down/up, J/L its teeth's lean.
+Keys: the dozers' (I/K blade lift, U/O pitch, E/Q tilt), and B/N ripper up/down, J/L its teeth's lean.
 
 ## How it is made
 
