@@ -232,6 +232,7 @@ Voice voice_of(const std::string& n) {
     if (n == "backhoe") return {"idle", 50, false, true, false, false, 0.85};
     if (n == "grader") return {"idle_deep", 31, false, true, false, false, 1};
     if (n == "dozer BZ-24") return {"idle_deep", 30, true, false, false, false, 1.15};
+    if (n == "dozer BZ-72") return {"idle_deep", 25, true, false, false, false, 1.25};
     if (n == "dozer CZ-7") return {"idle", 38, true, false, false, false, 0.9};
     if (n == "excavator90") return {"idle_deep", 28, true, false, false, false, 1.2};
     if (n == "trencher") return {"idle_deep", 33, true, false, false, false, 1.1};

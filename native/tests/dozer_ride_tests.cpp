@@ -4,9 +4,10 @@
 // The body must stay steady: no climbing onto its own spill, no rolling onto one track, no hopping.
 // The old ride (the browser's, before the game's ride fixes) rocked back and forth on 44-49% of the steps, and the CZ-7
 // came to rest on its track frames in its own ruts and stuck there. --browser-ride runs it for comparison.
-// Portable (Windows, Linux). Usage: dirt_dozer_ride_tests <models dir> [--verbose] [--browser-ride] [--plan trench|work|pit] [--machine BZ-24|CZ-7] [--nudge N]
+// Portable (Windows, Linux). Usage: dirt_dozer_ride_tests <models dir> [--verbose] [--browser-ride] [--plan trench|work|pit] [--machine BZ-24|CZ-7|BZ-72] [--own <the native models dir>] [--nudge N]
 #include "core/jobs.hpp"
 #include "machines/dozer.hpp"
+#include "machines/dozer72_rig.hpp"
 #include "render/model_pack.hpp"
 #include "scenery/boulders.hpp"
 #include "terrain/mapgen.hpp"
@@ -35,12 +36,13 @@ struct CrawlerProbe {
 int main(int argc, char** argv) {
     const std::string models = argc > 1 ? argv[1] : "../public/models";
     bool verbose = false, browser_ride = false;
-    std::string only_plan, only_machine;
+    std::string only_plan, only_machine, own = "assets/models";
     int nudge = 0;  // starts N x 3 cm further on: another run of the same plan (digging is chaotic: one run proves little)
     for (int k = 2; k < argc; ++k) {
         if (std::strcmp(argv[k], "--verbose") == 0) verbose = true;
         if (std::strcmp(argv[k], "--plan") == 0 && k + 1 < argc) only_plan = argv[k + 1];
         if (std::strcmp(argv[k], "--machine") == 0 && k + 1 < argc) only_machine = argv[k + 1];
+        if (std::strcmp(argv[k], "--own") == 0 && k + 1 < argc) own = argv[k + 1];
         if (std::strcmp(argv[k], "--nudge") == 0 && k + 1 < argc) nudge = std::atoi(argv[k + 1]);
         if (std::strcmp(argv[k], "--browser-ride") == 0) browser_ride = true;  // the old ride, to compare
     }
@@ -51,7 +53,7 @@ int main(int argc, char** argv) {
         if (!ok) ++bad;
     };
     struct Case { const char* name; const char* file; machines::DozerSpec spec; double x, z; };
-    const Case cases[] = {{"BZ-24", "/dozer.glb", machines::dozer_bz24(), 30, -1.5}, {"CZ-7", "/crawler.glb", machines::dozer_cz7(), 33, -6}};
+    const Case cases[] = {{"BZ-24", "/dozer.glb", machines::dozer_bz24(), 30, -1.5}, {"CZ-7", "/crawler.glb", machines::dozer_cz7(), 33, -6}, {"BZ-72", "/dozer72.glb", machines::dozer_bz72(), 30, -1.5}};
     // Two plans: "trench" (passes up and down one strip, blade in) and "work" (as a player drives: pushes with
     // the blade in while steering left and right, stops, reverses turning, pushes over the spill it left), and "pit"
     // (the player's recording: turning on the spot and pushing every way in the hole and the spill it made). The
@@ -66,7 +68,7 @@ int main(int argc, char** argv) {
         if (!made) { std::printf("FATAL world: %s\n", made.error().message.c_str()); return 2; }
         sim::World& W = **made;
         std::string err;
-        auto rig = machines::load_dozer_rig(models + c.file, c.spec, &err);
+        auto rig = c.spec.ripper ? machines::load_dozer72_rig(own + c.file, &err) : machines::load_dozer_rig(models + c.file, c.spec, &err);
         if (!rig) { std::printf("FATAL %s\n", err.c_str()); return 2; }
         const auto pack = render::load_model_pack(models + "/rocks.glb", &err);
         if (!pack) { std::printf("FATAL %s\n", err.c_str()); return 2; }

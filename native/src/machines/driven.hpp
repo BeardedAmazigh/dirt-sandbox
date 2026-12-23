@@ -8,7 +8,7 @@
 // register of machines being pushed by a tool (machineContact.ts), and one Stones (stones.ts). As in main.ts: the
 // TC-16's hook takes hold of no machine, the recovery crane's hooks not of the truck cranes' hook blocks nor
 // theirs of its hooks, and the transporter carries what stands on its deck. Last, the native game's own
-// chain trencher and heavy excavator.
+// chain trencher, heavy excavator and heavy bulldozer.
 #pragma once
 
 #include "machines/backhoe.hpp"
@@ -117,6 +117,7 @@ public:
         if (fleet.trencher) add("trencher", std::make_unique<Trencher>(world, stones_, *fleet.trencher, TRENCHER_SPOT[0], TRENCHER_SPOT[1], TRENCHER_SPOT[2]));
         if (fleet.excavator90)
             add("excavator90", std::make_unique<Excavator>(world, *fleet.excavator90, EXCAVATOR90_SPOT[0], EXCAVATOR90_SPOT[1], EXCAVATOR90_SPOT[2], excavator90_spec()));
+        if (fleet.dozer72) add("dozer BZ-72", std::make_unique<Dozer>(world, stones_, *fleet.dozer72, DOZER72_SPOT[0], DOZER72_SPOT[1], DOZER72_SPOT[2]));
         // Who takes hold of what (main.ts).
         TruckCrane* tc16 = nullptr;
         std::vector<TruckCrane*> cranes;

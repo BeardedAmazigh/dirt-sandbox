@@ -482,6 +482,7 @@ const std::map<std::string, About>& about() {
         {"RECOVERY CRANE", {"LIFT \xC2\xB7 RECOVER", "A crane on heavy tracks, with a house that turns right round and a stout boom with two hooks. It goes where trucks cannot, hooks onto stuck or toppled machines and lifts them out, level, from both hooks."}},
         {"TRANSPORTER", {"HAUL \xC2\xB7 MACHINES", "An eight-wheel-drive tractor with a six-axle low trailer. Lower the ramps, drive a machine up onto the timber deck, raise them and take it across the valley."}},
         {"SITE CAR", {"DRIVE", "A tough four-by-four for getting round the valley fast, over fields, through fords and up the tracks."}},
+        {"HEAVY BULLDOZER", {"PUSH \xC2\xB7 RIP", "Seventy-two tonnes. Its U-shaped blade carries more than twice the bulldozer's load without spilling it off the ends. Break hard ground with the three-toothed ripper at the back first, then push it away."}},
         {"CREW WAGON", {"DRIVE", "An old crew truck with a long bed. Slow, sturdy and happy off the road."}},
         {"WALKING EXCAVATOR", {"DIG \xC2\xB7 SPECIAL", "An excavator that walks on four hydraulic legs. It strides over ground no tracked machine could cross, and its huge bucket moves hillsides."}},
     };

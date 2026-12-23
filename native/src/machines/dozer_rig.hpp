@@ -7,9 +7,12 @@
 
 #include "machines/wheeled_rigs.hpp"
 
+#include <algorithm>
 #include <cstdlib>
+#include <optional>
 
 namespace machines {
+using three::Vec2;
 
 struct DozerSpec {
     const char* name;
@@ -33,6 +36,12 @@ struct DozerSpec {
     struct Travel { double max_speed, turn_speed, motor_force, power; };
     Travel travel;
     double lift_min, lift_max, arm_force, capacity;  // deg, deg, N, m³
+    // What the browser's dozers do not have or share (the BZ-72's own: dozer72_rig.hpp).
+    double pitch_min = -10, pitch_max = 12, tilt_max = 8;             // deg
+    double lift_speed = 14, pitch_speed = 10, tilt_speed = 7;         // deg/s
+    double wing_from = 1e9, wing_out = 0;                             // a U-blade's wings (Terrain::blade_cut)
+    struct Ripper { double min, max, tilt, speed, tilt_speed, draft; };  // deg (up at max), deg/s; N per m of depth and shank
+    std::optional<Ripper> ripper = {};
 };
 inline DozerSpec dozer_bz24() {
     return {"BULLDOZER", "BZ-24", 0.6, 0, 8, 60, 0.27, {0.57, -0.29}, {0.26, 3.07}, {0.03, 3.86},
@@ -227,6 +236,7 @@ inline std::vector<std::pair<double, double>> belt_loop(const std::string& extra
 
 struct DozerPose {
     double lift = 0, pitch = 0, tilt = 0;
+    double ripper = 0, ripper_tilt = 0;  // the ripper below its raised rest (0, down negative), its shanks' lean
 };
 
 struct DozerRig {
@@ -241,10 +251,61 @@ struct DozerRig {
     std::vector<Belt> belts;
     std::vector<int> belt_meshes;  // the belts' mesh nodes
 
+    // The rest is the BZ-72's (dozer72_rig.hpp); the browser's dozers have none of it.
+    /// A part that points from one pin to another: a push arm, or a cylinder's barrel with its rod back from the far pin.
+    struct Aim {
+        int from = -1, to = -1, part = -1, rod = -1;
+        Vec3 d0;  // the direction it is modelled in
+    };
+    std::vector<Aim> push_arms, aims;  // the push arms first: they carry pins of cylinders
+    int ripper_arms = -1, ripper_frame = -1;
+    std::vector<Vec3> ripper_tips;                     // in the ripper frame's own frame
+    std::vector<double> blade_shell;                   // triangles in the blade's frame the grains meet, in place of the drawn blade
+    std::vector<std::vector<float>> blade_hulls;       // convex solids in the blade's frame, in place of the shell's one
+    struct Wheel { int obj; double r; int side; };
+    std::vector<Wheel> wheels;
+    /// A track of chain links from pin to pin, run round `loop` (z, y; backwards along the ground).
+    struct Chain {
+        std::vector<Vec2> loop;  // closed: its first point again at the end
+        std::vector<double> cum;
+        int shoes = 0, mesh = -1;
+        double half_span = 0, last[2] = {NAN, NAN};
+        double length() const { return cum.empty() ? 0 : cum.back(); }
+        Vec2 at(double s) const {
+            s = std::fmod(std::fmod(s, length()) + length(), length());
+            const size_t k = std::min(size_t(std::upper_bound(cum.begin(), cum.end(), s) - cum.begin()), cum.size() - 1);
+            const double t = (s - cum[k - 1]) / three::jmax(1e-9, cum[k] - cum[k - 1]);
+            const Vec2 &a = loop[k - 1], &b = loop[k];
+            return Vec2{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+        }
+    } chain;
+
+    void aim(const Aim& a, const Mat4& inv) {
+        auto pin = [&](int n) {
+            const auto& w = rig.at(n).world.e;
+            Vec3 p{w[12], w[13], w[14]};
+            return p.apply_matrix4(inv);
+        };
+        const Vec3 from = pin(a.from), to = pin(a.to);
+        Vec3 d = to;
+        d.sub(from).normalize();
+        Quat q;
+        q.set_from_unit_vectors(a.d0, d);
+        rig.at(a.part).position = from;
+        rig.at(a.part).quaternion = q;
+        if (a.rod < 0) return;
+        rig.at(a.rod).position = to;
+        rig.at(a.rod).quaternion = q;
+    }
+
     void pose(const DozerPose& p) {
         rig.set_rotation_x(lift, -p.lift);
         rig.set_rotation_x(pitch, p.pitch);
         rig.set_rotation_z(tilt, p.tilt);
+        if (ripper_arms >= 0) {
+            rig.set_rotation_x(ripper_arms, p.ripper);
+            rig.set_rotation_x(ripper_frame, p.ripper_tilt - p.ripper);  // it keeps its attitude as it goes down
+        }
         rig.update_world();
         Mat4 inv = rig.at(0).world;
         inv.invert();
@@ -260,6 +321,10 @@ struct DozerRig {
             rig.at(c.rod).position = e;
             rig.at(c.rod).quaternion = q;
         }
+        if (push_arms.empty() && aims.empty()) return;
+        for (const auto& a : push_arms) aim(a, inv);
+        rig.update_world();
+        for (const auto& a : aims) aim(a, inv);
     }
     void tracks(const double* travel) {
         for (size_t i = 0; i < belts.size(); ++i)
@@ -268,11 +333,31 @@ struct DozerRig {
                 belts[i].expand(m.geo.position);
                 ++m.version;
             }
+        if (chain.shoes) run_chain(travel);
+    }
+    void run_chain(const double* travel) {
+        auto& inst = rig.meshes[size_t(rig.at(chain.mesh).mesh)].instances;
+        const double pitch = chain.length() / chain.shoes;
+        for (int side = 0; side < 2; ++side) {
+            if (travel[side] == chain.last[side]) continue;
+            chain.last[side] = travel[side];
+            for (int k = 0; k < chain.shoes; ++k) {
+                const Vec2 a = chain.at(k * pitch + travel[side]), b = chain.at((k + 1) * pitch + travel[side]);
+                Quat q;
+                q.set_from_axis_angle(Vec3{1, 0, 0}, -js::atan2(b.y - a.y, b.x - a.x));
+                Mat4 m;
+                m.compose(Vec3{side == 0 ? chain.half_span : -chain.half_span, (a.y + b.y) / 2, (a.x + b.x) / 2}, q, Vec3{1, 1, 1});
+                for (size_t e = 0; e < 16; ++e) inst[size_t(side * chain.shoes + k)][e] = float(m.e[e]);
+            }
+            for (const auto& w : wheels)
+                if (w.side == side) rig.set_rotation_x(w.obj, travel[side] / w.r);
+        }
     }
 };
 
 inline std::optional<DozerRig> load_dozer_rig(const std::string& path, const DozerSpec& spec, std::string* err = nullptr) {
-    std::vector<std::string> need = {"body", "arms", "moldboard"};
+    std::vector<std::string> need = {"body", "moldboard"};
+    if (!spec.ripper) need.push_back("arms");  // the BZ-72's push arms are parts of their own
     for (const auto& c : spec.cylinders) {
         need.push_back(c.barrel);
         need.push_back(c.rod);
@@ -339,7 +424,7 @@ inline std::optional<DozerRig> load_dozer_rig(const std::string& path, const Doz
     const Vec3 trunnion = M(0, spec.trunnion[0], spec.trunnion[1]), pin = M(0, spec.pin[0], spec.pin[1]), edge = M(0, spec.edge[0], spec.edge[1]);
     d.lift = r.group(0);
     r.at(d.lift).position = trunnion;
-    mesh(d.lift, "arms", trunnion);
+    if (parts->has("arms")) mesh(d.lift, "arms", trunnion);
     d.pitch = r.group(d.lift);
     {
         Vec3 p = pin;

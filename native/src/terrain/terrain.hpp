@@ -239,11 +239,13 @@ public:
         return m * CELL * CELL;
     }
 
+    /// `wing_from`, `wing_out`: a U-blade's wings (the native game's own): beyond wing_from from its middle the edge runs
+    /// forward, wing_out ahead at its ends. Without them, the browser's straight blade.
     void blade_cut(double cx, double cz, double fx, double fz, double half_w, double back, double edge_y, double slope,
-                   double top_y, double dir, BladeCut& out) {
+                   double top_y, double dir, BladeCut& out, double wing_from = 1e9, double wing_out = 0) {
         out = {};
         const double sx = -fz, sz = fx, area = CELL * CELL;
-        const double reach = back + 3.6, r = js::hypot({half_w + 0.6, reach});
+        const double reach = back + 3.6, r = js::hypot({half_w + 0.6, reach + wing_out});
         const int ix0 = std::max(2, int(std::floor(to_grid(cx - r)))), ix1 = std::min(N - 2, int(std::ceil(to_grid(cx + r))));
         const int iz0 = std::max(2, int(std::floor(to_grid(cz - r)))), iz1 = std::min(N - 2, int(std::ceil(to_grid(cz + r))));
         if (ix0 > ix1 || iz0 > iz1) return;
@@ -251,7 +253,9 @@ public:
         for (int iz = iz0; iz <= iz1; ++iz)
             for (int ix = ix0; ix <= ix1; ++ix) {
                 const double x = ix * CELL - HALF - cx, z = iz * CELL - HALF - cz;
-                const double along = x * fx + z * fz, side = x * sx + z * sz;
+                const double side = x * sx + z * sz;
+                const double wing = std::fabs(side) > wing_from ? std::fmin(1.0, (std::fabs(side) - wing_from) / (half_w - wing_from)) * wing_out : 0;
+                const double along = x * fx + z * fz - wing;
                 if (along < -back - 0.05 || along > reach || std::fabs(side) > half_w + 0.5) continue;
                 const size_t i = index(ix, iz);
                 const double e = edge_y + slope * js::clamp(side, -half_w, half_w);
@@ -292,11 +296,11 @@ public:
                 mark_dirty(ix, iz);
                 const double j = js::hash2(double(ix * 7 + blade_seq_), double(iz * 13 - blade_seq_));
                 const double s = std::fabs(side) > half_w - 0.5 ? side * 0.9 : side;
-                double a = dir >= 0 ? 0.3 + j * 0.9 : -back - 0.3 - j * 0.6;
+                double a = (dir >= 0 ? 0.3 + j * 0.9 : -back - 0.3 - j * 0.6) + wing;
                 double px = cx + fx * a + sx * s, pz = cz + fz * a + sz * s;
                 if (dir >= 0 && height_at(px, pz) > top_y) {
                     const double o = (side >= 0 ? 1 : -1) * (half_w + 0.35 + j * 0.7);
-                    a = 0.1 - j * 0.8;
+                    a = 0.1 - j * 0.8 + wing;
                     px = cx + fx * a + sx * o;
                     pz = cz + fz * a + sz * o;
                 }

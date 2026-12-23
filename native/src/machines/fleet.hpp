@@ -10,6 +10,7 @@
 #include "machines/backhoe_rig.hpp"
 #include "machines/crane_rig.hpp"
 #include "machines/dozer_rig.hpp"
+#include "machines/dozer72_rig.hpp"
 #include "machines/excavator_rig.hpp"
 #include "machines/excavator90_rig.hpp"
 #include "machines/grader_rig.hpp"
@@ -57,6 +58,7 @@ struct Fleet {
     std::optional<RecoveryRig> recovery;
     std::optional<TransporterRig> transporter;
     std::optional<WalkerRig> walker;
+    std::optional<DozerRig> dozer72;          // the heavy bulldozer,
     std::optional<ExcavatorRig> excavator90;  // the heavy excavator, and
     std::optional<TrencherRig> trencher;  // the native game's own (no such machine in the browser)
 
@@ -96,6 +98,7 @@ struct Fleet {
 };
 
 /// Where the native game's own machines start: x, z, heading.
+inline constexpr double DOZER72_SPOT[3] = {48, 16, std::numbers::pi * 0.25};
 inline constexpr double EXCAVATOR90_SPOT[3] = {38, 27, std::numbers::pi * 0.75};
 inline constexpr double TRENCHER_SPOT[3] = {40, -14, std::numbers::pi * 0.25};
 
@@ -221,6 +224,9 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, 
     if ((f.excavator90 = load_excavator90_rig(own + "/excavator90.glb", &err)))  // as the excavator, RIDE_HEIGHT + 0.3 up
         place("excavator90", f.excavator90->rig, body(EXCAVATOR90_SPOT[0], h(EXCAVATOR90_SPOT[0], EXCAVATOR90_SPOT[1]) + 0.6 + 0.3, EXCAVATOR90_SPOT[1], EXCAVATOR90_SPOT[2]));
     else failed("excavator90", err);
+    if ((f.dozer72 = load_dozer72_rig(own + "/dozer72.glb", &err)))
+        place("dozer BZ-72", f.dozer72->rig, body(DOZER72_SPOT[0], h(DOZER72_SPOT[0], DOZER72_SPOT[1]) + f.dozer72->spec.ride + 0.25, DOZER72_SPOT[1], DOZER72_SPOT[2]));
+    else failed("dozer BZ-72", err);
 
     for (const auto& p : f.placed)
         if (p.name.find("hook") == std::string::npos && p.name.find("trailer") == std::string::npos &&

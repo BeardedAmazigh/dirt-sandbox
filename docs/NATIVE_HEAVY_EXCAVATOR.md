@@ -37,4 +37,4 @@ Its joints stop where the arm would touch itself, so they reach less far than th
 standing still, two bucketfuls dug, swung and tipped out, the earth kept, driving, turning, resting. `--nudge N` starts it
 elsewhere, `--spots` lists clear places. `app_smoke_excavator90`: the game itself, `--drive --machine excavator90`.
 
-Multiplayer: `kVersion` is 3, since the list of machines changed: both players need the same download.
+Multiplayer: `kVersion` went to 3, since the list of machines changed (4 since the heavy bulldozer): both players need the same download.

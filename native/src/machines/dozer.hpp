@@ -59,6 +59,10 @@ public:
     int stones = 0;
     bool cutting = false;
     double relief = 0;
+    /// The ripper (a dozer that has one): its arms below their raised rest and its shanks' lean (rad, rad/s); how deep its
+    /// deepest tooth runs in the ground (m); native ground it has loosened (m³).
+    std::array<double, 2> rip_j{0, 0}, rip_v{0, 0};
+    double rip_depth = 0, ripped = 0;
     /// Joint angles and speeds: lift, pitch, tilt (rad, rad/s).
     std::array<double, 3> j{6 * dozer_detail::DEG, 0, 0}, jv{0, 0, 0};
     sim::Bucket& blade_h;
@@ -72,9 +76,13 @@ public:
           rig(r), spec(r.spec), blade_h(first_pose_and_attach(world, r)), grains_(world.grains()), stone_src_(stones_src) {
         using namespace dozer_detail;
         const DozerSpec& S = spec;
-        joint_[0] = {S.lift_min * DEG, S.lift_max * DEG, 14 * DEG, 60 * DEG};
-        joint_[1] = {-10 * DEG, 12 * DEG, 10 * DEG, 40 * DEG};
-        joint_[2] = {-8 * DEG, 8 * DEG, 7 * DEG, 30 * DEG};
+        joint_[0] = {S.lift_min * DEG, S.lift_max * DEG, S.lift_speed * DEG, 60 * DEG};
+        joint_[1] = {S.pitch_min * DEG, S.pitch_max * DEG, S.pitch_speed * DEG, 40 * DEG};
+        joint_[2] = {-S.tilt_max * DEG, S.tilt_max * DEG, S.tilt_speed * DEG, 30 * DEG};
+        if (S.ripper) {
+            rip_joint_[0] = {(S.ripper->min - S.ripper->max) * DEG, 0, S.ripper->speed * DEG, 50 * DEG};
+            rip_joint_[1] = {-S.ripper->tilt * DEG, S.ripper->tilt * DEG, S.ripper->tilt_speed * DEG, 30 * DEG};
+        }
         trunnion_ = Vec3{0, S.trunnion[0] - S.ride, S.trunnion[1] - S.z_mid};
         pin_ = Vec3{0, S.pin[0] - S.trunnion[0], S.pin[1] - S.trunnion[1]};
         edge_ = Vec3{0, S.edge[0] - S.pin[0], S.edge[1] - S.pin[1]};
@@ -93,7 +101,15 @@ public:
         DirtBodyDesc kd{DIRT_BODY_KINEMATIC_POSITION, {0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 1};
         blade_body = must(phys_.add_body(kd));
         const auto hull = blade_h.hull_points();
-        if (!hull.empty()) {
+        if (!r.blade_hulls.empty()) {
+            for (const auto& h : r.blade_hulls) {
+                DirtColliderDesc hd{DIRT_SHAPE_CONVEX_HULL, {}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_FROM_DENSITY, 0, 1, groups::tool,
+                                    h.data(), uint32_t(h.size() / 3), 0};
+                const DirtCollider c = must(phys_.add_collider(blade_body, hd));
+                if (blade_collider == DIRT_NONE) blade_collider = c;
+                else wing_colliders_.push_back(c);
+            }
+        } else if (!hull.empty()) {
             DirtColliderDesc hd{DIRT_SHAPE_CONVEX_HULL, {}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_FROM_DENSITY, 0, 1, groups::tool,
                                 hull.data(), uint32_t(hull.size() / 3), 0};
             blade_collider = must(phys_.add_collider(blade_body, hd));
@@ -125,6 +141,11 @@ public:
     void step(double dt, const Input& in) override {
         must(read_body());
         const auto saved = j;
+        const auto rip_saved = rip_j;
+        if (spec.ripper) {
+            drive(rip_joint_[0], rip_j[0], rip_v[0], in.aux2, dt);
+            drive(rip_joint_[1], rip_j[1], rip_v[1], in.stick, dt);
+        }
         drive(0, blade_control(in.boom, dt), dt);
         drive(1, -in.bucket, dt);
         drive(2, game_ && std::fabs(in.swing) < 0.05 ? level_blade() : in.swing, dt);
@@ -136,6 +157,12 @@ public:
         const auto blade = blade_work(dt);
         stall = stall || blade.stall;
         cutting = blade.cutting;
+        if (spec.ripper && rip(dt)) {  // on rock: no deeper
+            rip_j = rip_saved;
+            rip_v = {0, 0};
+            sync_visual();
+        }
+        if (rip_depth > 0.05 && speed() > 0.05) cutting = true;
         if (stall) {
             j = saved;
             for (double& v : jv) v *= 0.3;
@@ -168,7 +195,7 @@ private:
     void sync_visual() {
         root_q_ = rotation();
         root.compose(Vec3{pose_[0], pose_[1], pose_[2]}, root_q_, Vec3{1, 1, 1});
-        rig.pose({j[0], j[1], j[2]});
+        rig.pose({j[0], j[1], j[2], rip_j[0], rip_j[1]});
         rig.rig.update_world(&root);
     }
     /// The blade's grains shape at the machine's first pose (the Crawler body is made, the joints at rest).
@@ -178,6 +205,7 @@ private:
         sync_visual();
         Mat4 inv = r.rig.at(r.blade).world;
         inv.invert();
+        if (!r.blade_shell.empty()) return world.grains().attach_bucket(r.rig.at(r.blade).world, r.blade_shell, true);
         std::vector<double> tris;
         std::vector<int> stack{r.blade};
         while (!stack.empty()) {
@@ -218,13 +246,20 @@ private:
     }
 
     void drive(int k, double cmd, double dt) {
-        const auto& J = joint_[size_t(k)];
-        const double target = j[size_t(k)] + cmd * 10;
-        const double want = three::clamp((target - j[size_t(k)]) * 6, -J.speed, J.speed);
-        jv[size_t(k)] += three::clamp(want - jv[size_t(k)], -J.accel * dt, J.accel * dt);
-        j[size_t(k)] += jv[size_t(k)] * dt;
-        if (j[size_t(k)] < J.min) { j[size_t(k)] = J.min; jv[size_t(k)] = 0; }
-        if (j[size_t(k)] > J.max) { j[size_t(k)] = J.max; jv[size_t(k)] = 0; }
+        drive(joint_[size_t(k)], j[size_t(k)], jv[size_t(k)], cmd, dt);
+    }
+    static void drive(const dozer_detail::JointSpec& J, double& a, double& v, double cmd, double dt) {
+        const double target = a + cmd * 10;
+        const double want = three::clamp((target - a) * 6, -J.speed, J.speed);
+        v += three::clamp(want - v, -J.accel * dt, J.accel * dt);
+        a += v * dt;
+        if (a < J.min) { a = J.min; v = 0; }
+        if (a > J.max) { a = J.max; v = 0; }
+    }
+    /// How far ahead of the edge's middle a U-blade's edge is at `side` (0 on a straight blade).
+    double wing(double side) const {
+        const double o = std::fabs(side) - spec.wing_from;
+        return o > 0 ? three::jmin(1, o / (spec.blade_half_w - spec.wing_from)) * spec.wing_out : 0;
     }
 
     /// The game's cross-slope control (as grade control on a real dozer): with the tilt keys off, the blade is tilted
@@ -288,6 +323,7 @@ private:
 
     Work blade_work(double dt);
     bool prop_reaction(double dt);
+    bool rip(double dt);
     bool machine_reaction(double dt);
     bool tool_reaction(Vec3 force, const Vec3& at, double dt);
     void stone(double x, double z, double size, const Vec3& f, double v);
@@ -297,6 +333,8 @@ private:
     sim::GranularSim<Terrain>& grains_;
     Stones& stone_src_;
     std::array<dozer_detail::JointSpec, 3> joint_{};
+    std::array<dozer_detail::JointSpec, 2> rip_joint_{};
+    std::vector<DirtCollider> wing_colliders_;  // a U-blade's wings, beside blade_collider
     Vec3 trunnion_, pin_, edge_;
     terrain::BladeCut cut_{};
     Vec3 prev_edge_;
@@ -334,7 +372,7 @@ inline Dozer::Work Dozer::blade_work(double dt) {
         load = 0;
         return {false, false};
     }
-    T.blade_cut(edge.x, edge.z, f.x, f.z, spec.blade_half_w, 0.55, edge.y, slope, top, vf < -0.03 ? -1 : 1, out);
+    T.blade_cut(edge.x, edge.z, f.x, f.z, spec.blade_half_w, 0.55, edge.y, slope, top, vf < -0.03 ? -1 : 1, out, spec.wing_from, spec.wing_out);
     load = out.heap;
     moved += out.native;
     bool stall = false;
@@ -370,7 +408,7 @@ inline Dozer::Work Dozer::blade_work(double dt) {
         for (int k = 0; k < n; ++k) {
             const double size = stone_src_.size();
             const double s = (r_() * 2 - 1) * (spec.blade_half_w - 0.3);
-            const double a = 0.45 + size + r_() * 0.4;
+            const double a = 0.45 + size + r_() * 0.4 + wing(s);
             stone(edge.x + f.x * a + sx * s, edge.z + f.z * a + sz * s, size, f, three::jmax(0, vf));
         }
     }
@@ -381,7 +419,7 @@ inline Dozer::Work Dozer::blade_work(double dt) {
         while (spill_debt_ >= 1) {
             spill_debt_ -= 1;
             const double s = (r_() * 2 - 1) * (spec.blade_half_w - 0.3);
-            const double a = 0.35 + r_() * 0.7;
+            const double a = 0.35 + r_() * 0.7 + wing(s);
             const double x = edge.x + f.x * a + sx * s, z = edge.z + f.z * a + sz * s;
             const int ix = int(js::round(Terrain::to_grid(x))), iz = int(js::round(Terrain::to_grid(z)));
             const size_t i = T.index(ix, iz);
@@ -409,7 +447,8 @@ inline void Dozer::stone(double x, double z, double size, const Vec3& f, double 
 inline bool Dozer::prop_reaction(double dt) {
     Vec3 imp, at;
     int n = 0;
-    for (const auto& c : tool_contacts(phys_, blade_collider)) {
+    for (size_t k = 0; k <= wing_colliders_.size(); ++k)
+    for (const auto& c : tool_contacts(phys_, k == 0 ? blade_collider : wing_colliders_[k - 1])) {
         const double sgn = c.flipped ? -1 : 1, ji = c.impulse;
         if (ji <= 0) continue;
         imp.x -= double(c.normal[0]) * ji * sgn;
@@ -425,9 +464,54 @@ inline bool Dozer::prop_reaction(double dt) {
     return tool_reaction(imp.divide_scalar(three::jmax(dt, 1e-4)), at.divide_scalar(n), dt);
 }
 
+/// The ripper's shanks (as the grader's, MotorGrader::rip): below the native surface they break it loose, a furrow that
+/// narrows with depth, and drag on the machine by how deep they run. The blade then moves the loose earth easily. On rock
+/// they go no deeper (returns true).
+inline bool Dozer::rip(double dt) {
+    Terrain& T = terrain_;
+    const Mat4& frame = rig.rig.at(rig.ripper_frame).world;
+    rip_depth = 0;
+    must(read_vel());
+    const double sp = js::hypot({vel_[0], vel_[2]});
+    Vec3 left{1, 0, 0};
+    left.apply_quaternion(root_q_);
+    double draft = 0;
+    bool on_rock = false;
+    int in_ground = 0;
+    Vec3 at;
+    for (const Vec3& tip : rig.ripper_tips) {
+        Vec3 p = tip;
+        p.apply_matrix4(frame);
+        if (!Terrain::in_bounds(p.x, p.z, 3)) continue;
+        // Moving, a tooth meets the ground just ahead of it: where it is, it has broken it already.
+        const double a = sp < 0.05 ? 0 : 0.3 / sp;
+        const size_t i = T.index(int(js::round(Terrain::to_grid(p.x + vel_[0] * a))), int(js::round(Terrain::to_grid(p.z + vel_[2] * a))));
+        const double rock = T.rock(i), soil = T.soil(i), depth = rock + soil - p.y;
+        if (depth <= 0) continue;
+        if (p.y < rock - 0.02) on_rock = true;
+        draft += spec.ripper->draft * three::jmin(depth, soil + 0.2);
+        rip_depth = three::jmax(rip_depth, depth);
+        at.add(p);
+        in_ground++;
+        if (sp < 0.05) continue;  // standing, a tooth only sinks in
+        for (int o = -2; o <= 2; ++o) {
+            const double d = o * Terrain::CELL;
+            ripped += T.loosen(p.x + left.x * d, p.z + left.z * d, p.y + std::fabs(d) * 0.9);
+        }
+    }
+    if (draft > 0 && sp > 0.02) {
+        at.divide_scalar(in_ground);
+        const double f = draft * three::jmin(1, sp / 0.2) * dt / sp;
+        impulse(-vel_[0] * f, 0, -vel_[2] * f, at);
+        must(read_vel());
+    }
+    return on_rock && rip_v[0] < 0;
+}
+
 inline bool Dozer::machine_reaction(double dt) {
     if (push_shapes_.empty()) {
         push_shapes_ = {PushShape{"blade", {DIRT_QUERY_COLLIDER_SHAPE, {0, 0}, blade_collider, {}, {}}, {}, {}}};
+        for (DirtCollider c : wing_colliders_) push_shapes_.push_back({"wing" + std::to_string(c), {DIRT_QUERY_COLLIDER_SHAPE, {0, 0}, c, {}, {}}, {}, {}});
         push_.emplace(phys_, pushed, spec.arm_force, std::vector<DirtBody>{body, blade_body});
     }
     PushShape& b = push_shapes_[0];
@@ -435,6 +519,7 @@ inline bool Dozer::machine_reaction(double dt) {
     blade_world().decompose(b.pos, b.rot, sc);
     const auto& e = blade_world().e;
     b.pos = Vec3{e[12], e[13], e[14]};
+    for (size_t k = 1; k < push_shapes_.size(); ++k) { push_shapes_[k].pos = b.pos; push_shapes_[k].rot = b.rot; }
     const PushResult r = push_->step(push_shapes_, dt);
     if (r.force.length_sq() < 1e-6) return false;
     return tool_reaction(r.force, r.at, dt) || r.stall;

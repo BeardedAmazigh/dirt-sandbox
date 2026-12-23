@@ -108,6 +108,7 @@ jobs:
           cp native/build/smoke_garage_splash.bmp ci_splash.bmp
           cp native/build/smoke_lake.bmp ci_lake_frame.bmp
           cp native/build/smoke_map_ui.bmp ci_map_ui.bmp
+          cp native/build/smoke_dozer72_ui.bmp ci_dozer72_ui.bmp
           cp native/build/smoke_mission_ui.bmp ci_mission_ui.bmp
           cp native/build/smoke_net_host_ui.bmp ci_net_host.bmp || true
           cp native/build/smoke_net_guest_ui.bmp ci_net_guest.bmp || true
@@ -127,7 +128,7 @@ jobs:
           tail -n 8 preview/checks/checks_report.txt
           rm preview/checks/checks_report.txt
           cat > preview/README.txt <<'TXT'
-          Dirt Sandbox native engine - preview (the game's world and 3D view; all 17 machines drive)
+          Dirt Sandbox native engine - preview (the game's world and 3D view; all 18 machines drive)
 
           Double-click dirt_native.exe. Needs Windows 10/11 64-bit and a Direct3D 12 GPU.
           (Or install it: DirtSandboxNative-Setup.exe on the release page puts this same folder in
@@ -137,7 +138,7 @@ jobs:
           Rapier) on a scripted scene: a trench dug into the river, its spoil heaped and grains poured,
           shown in 3D as the browser draws it (ground colours, levels of detail, sky, fog, sunlight).
           Trees, boulders and rocks from the browser's model packs (models/: keep it beside dirt_native.exe), the land beyond the map, ink outlines.
-          The 17 machines stand at their spawn spots (--look 10 4 to see the yard) and all drive as in the
+          The 18 machines stand at their spawn spots (--look 10 4 to see the yard) and all drive as in the
           browser: W/S throttle and brake, A/D steer, V or Tab next machine (the camera follows it).
           Excavator: E/Q swing, I/K boom, J/L stick, U/O bucket; it digs and can load a dump truck.
           Wheel loader: I/K arm, U/O bucket. Backhoe loader: C turns the seat round; facing the loader it
@@ -154,6 +155,7 @@ jobs:
           It opens in the garage (pick a machine, DRIVE); Esc opens the menu (resume, garage, reset,
           settings, sound, controls, quit). 1-4 gears, F cruise, R reset the machine, H help, M mute.
           Sound: the browser's field recordings (sounds/: keep it beside dirt_native.exe, credits inside).
+          Heavy bulldozer: as the dozers, and B/N ripper down/up, J/L its teeth's lean.
           Mouse: drag to orbit, wheel to zoom. Keys: X contours, F1 overlay, F2 vsync.
           --drive: the excavator drives itself.
           Options: --cpu-grains (grains on the CPU threads), --diag (the earlier Phase 2 test scene).
@@ -204,10 +206,10 @@ jobs:
           notes="Native engine preview from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}: the game's world and 3D view, the excavator, loaders, dozers, grader, dump trucks and cars driving (docs/NATIVE_PHASE6.md). ci_smoke_frame.bmp, ci_machines_frame.bmp and ci_driving_frame.bmp are the CI smoke runs' last frames (software GPU). Install: DirtSandboxNative-Setup.exe (for your Windows account, no administrator rights; Start menu and desktop shortcuts; uninstall from Installed apps). Or without installing: download dirt-native-windows.zip, unzip, run dirt_native.exe."
           nets=$(ls ci_net_*.bmp ci_splash.bmp 2>/dev/null || true)
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp $nets --clobber
+            gh release upload "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_dozer72_ui.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp $nets --clobber
             gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"
           else
-            gh release create "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp --prerelease --target "$GITHUB_SHA" \
+            gh release create "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_dozer72_ui.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp --prerelease --target "$GITHUB_SHA" \
               --title "Native engine preview (Windows)" --notes "$notes"
           fi
 
