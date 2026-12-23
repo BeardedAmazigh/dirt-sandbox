@@ -243,6 +243,19 @@ public:
         }
     }
 
+    /// What hung on the hooks is let go in a saved game: the slings are not part of it.
+    void state(StateIo& io) override { io(slew, slew_vel, luff, luff_vel, hoist, hoist_vel, delivered_); }
+    std::vector<DirtBody> moving_bodies() const override {
+        std::vector<DirtBody> out{body};
+        for (const auto& h : hooks) out.push_back(h.body);
+        return out;
+    }
+    void restored() override {
+        update_visual();
+        update_crane_colliders();
+        for (size_t i = 0; i < hooks.size(); ++i) make_rope(i);
+    }
+
     /// Rated load (t) with the boom slewed and luffed as given: within the boom's own rating, and a margin of what
     /// would tip the crane over the nearest edge of its tracks. Both hook blocks count against it.
     double capacity_at(double s, double l) {

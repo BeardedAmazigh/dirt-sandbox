@@ -52,7 +52,8 @@ public:
         size_t placed = 0;             // index into Fleet::placed
         /// The machine's other bodies' placements (hook blocks, the trailer): Fleet::placed index, world matrix.
         std::vector<std::pair<size_t, const Mat4*>> parts;
-        Vec3 start{};                  // where it began (for the smoke run's check)
+        Vec3 start{};                  // where it began (for the smoke run's check): a saved game's, where it was left
+        Vec3 home{};                   // where a new game has it
     };
 
     /// The chassis for each of the Fleet's driven rigs that loaded. The world must outlive this.
@@ -92,7 +93,7 @@ public:
             if (e.chassis) e.chassis->water_at = [&world](double x, double z) { return double(world.depth_at(x, z)); };
             e.machine->pushed = &pushed_;
             const auto t = e.machine->translation();
-            e.start = Vec3{t[0], t[1], t[2]};
+            e.home = e.start = Vec3{t[0], t[1], t[2]};
             list_.push_back(std::move(e));
         };
         // The browser's spawn spots (main.ts), or the hangar's on the game's map, as the Fleet uses.

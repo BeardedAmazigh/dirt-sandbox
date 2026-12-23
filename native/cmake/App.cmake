@@ -165,8 +165,8 @@ add_test(NAME slump_bench COMMAND dirt_slump_bench --warp --repeat 1 --json ${CM
 # default; the Phase 2 scene with --diag).
 add_test(NAME app_smoke COMMAND dirt_native --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report.json
   --trace ${CMAKE_CURRENT_BINARY_DIR}/smoke_trace.csv)
-# The machines' yard, from farther away: the machines drawn, cast shadows, show up in the picture.
-add_test(NAME app_smoke_machines COMMAND dirt_native --smoke 120 --warp --look 10 4 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_machines.json)
+# The hangar's apron with the machines in their line, from farther away: the machines drawn, cast shadows, show up in the picture.
+add_test(NAME app_smoke_machines COMMAND dirt_native --smoke 120 --warp --look 56 26 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_machines.json)
 # Phase 6.5b/c: the active machine (the excavator, as in the browser) drives itself (--drive), the camera on it;
 # it must get somewhere, the others stay put.
 add_test(NAME app_smoke_drive COMMAND dirt_native --smoke 300 --warp --drive --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_drive.json)
@@ -182,9 +182,9 @@ add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 --warp --garage -
 add_test(NAME app_smoke_ui_scale COMMAND dirt_native --smoke 120 --warp --garage --ui-scale 1.5 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_ui_scale.json)
 # FULL SCREEN: the window over the whole desktop, drawn at its size.
 add_test(NAME app_smoke_fullscreen COMMAND dirt_native --smoke 90 --warp --garage --fullscreen --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_fullscreen.json)
-# Phase 7.3b: the yard at GRAPHICS LOW: the scene drawn at 80% and filtered up, a 1024 shadow map, no outlines,
+# Phase 7.3b: the same at GRAPHICS LOW: the scene drawn at 80% and filtered up, a 1024 shadow map, no outlines,
 # fewer tufts, shorter shadow distances; the capture checks must still see every kind of thing.
-add_test(NAME app_smoke_low COMMAND dirt_native --smoke 120 --warp --look 10 4 --graphics low --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_low.json)
+add_test(NAME app_smoke_low COMMAND dirt_native --smoke 120 --warp --look 56 26 --graphics low --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_low.json)
 # The first mission (docs/NATIVE_MISSION.md, M3): its briefing over the game.
 add_test(NAME app_smoke_mission COMMAND dirt_native --smoke 120 --warp --mission --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_mission.json)
 # Multiplayer (docs/NATIVE_MULTIPLAYER.md): a host and a guest on this machine through the local relay; the guest's
@@ -194,6 +194,10 @@ if(DIRT_NODE)
   add_test(NAME app_smoke_net COMMAND ${DIRT_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/../relay/duo.js $<TARGET_FILE:dirt_native> ${CMAKE_CURRENT_BINARY_DIR})
   set_tests_properties(app_smoke_net PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
 endif()
+# Saved games (docs/NATIVE_SAVES.md): the excavator drives off, the game is saved, taken down and loaded in the same
+# process, as LOAD GAME does; the report and the picture are the loaded game's.
+add_test(NAME app_smoke_save COMMAND dirt_native --smoke 300 --warp --size 800 450 --drive --save-load ${CMAKE_CURRENT_BINARY_DIR}/smoke_save.dirtsave
+  --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_save.json)
 # The map view (docs/NATIVE_MISSION.md, M2): the full map open over the game, with the machines on it.
 add_test(NAME app_smoke_map COMMAND dirt_native --smoke 120 --warp --map --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_map.json)
 # The highland lake (docs/NATIVE_MISSION.md) from afar: its water held up in the basin, the ridge and the slope to

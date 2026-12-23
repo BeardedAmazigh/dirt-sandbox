@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -99,6 +100,8 @@ std::expected<void, std::string> App::init(const Options& o) {
                                SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                                    (o.fullscreen || (!o.smoke_frames && !o.windowed && !o.diag && o.bench.empty() && Settings::load().fullscreen) ? SDL_WINDOW_FULLSCREEN : 0));
     if (!window_) return std::unexpected(std::string("SDL_CreateWindow: ") + SDL_GetError());
+    if (o.window_at) SDL_SetWindowPosition(window_, o.window_at->first, o.window_at->second);
+    if (o.maximized) SDL_MaximizeWindow(window_);
     auto hwnd = static_cast<HWND>(
         SDL_GetPointerProperty(SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
     if (!hwnd) return std::unexpected("the window has no HWND");
@@ -405,9 +408,15 @@ std::expected<void, std::string> App::init_world() {
     if (!w) return std::unexpected("world: " + err(w.error()));
     sim_ = std::move(*w);
     if (!stage(LoadStage::water)) return stopped;
-    auto wg = gpu::WorldGpu::create(d, *load_ring_, *sim_);
-    if (!wg) return std::unexpected("world (GPU): " + err(wg.error()));
-    wgpu_ = std::move(*wg);
+    // A saved game's ground and water are put in first (below, once everything in it is made).
+    auto make_water = [&]() -> std::expected<void, std::string> {
+        auto wg = gpu::WorldGpu::create(d, *load_ring_, *sim_);
+        if (!wg) return std::unexpected("world (GPU): " + err(wg.error()));
+        wgpu_ = std::move(*wg);
+        return {};
+    };
+    if (opt_.load.empty())
+        if (auto r = make_water(); !r) return r;
     // The model packs, in models/ beside the program.
     const char* base = SDL_GetBasePath();
     const std::string models = std::string(base ? base : "") + "models";
@@ -508,7 +517,7 @@ std::expected<void, std::string> App::init_world() {
     }
     sim_->before_step = [this](sim::World& world) {
         // The scripted trench (a test scene, not gameplay) runs only in the smoke runs, which check it.
-        if (opt_.smoke_frames) demo_(world, world.stats().steps);
+        if (opt_.smoke_frames && opt_.load.empty()) demo_(world, world.stats().steps);
         if (bench_ && driven_) {
             // main.ts: the benchmark's controls replace the player's, then the active machine's gear applies.
             controls_ = bench_->before_step();
@@ -537,6 +546,19 @@ std::expected<void, std::string> App::init_world() {
     if (!opt_.smoke_frames && !bench_) settings_ = Settings::load();  // a benchmark runs on the defaults, as every run
     if (!opt_.graphics.empty()) settings_.quality = opt_.graphics;
     if (!stage(LoadStage::pictures)) return stopped;
+    if (!opt_.load.empty()) {
+        auto file = save::read_file(opt_.load);
+        if (!file) return std::unexpected(file.error());
+        const auto open = save::open(*file);
+        if (!open) return std::unexpected(open.error());
+        auto to = parts();
+        if (auto r = save::apply(*open, to); !r) return r;
+        loaded_ = open->info;
+        played_s_ = loaded_.played;
+        for (size_t i = 0; i < gears_.size() && i < loaded_.gears.size(); ++i) gears_[i].gear = std::clamp(int(loaded_.gears[i]), 1, 4);
+        if (auto r = make_water(); !r) return r;
+        if (auto r = update_props(); !r) return r;
+    }
     // The garage at the start, behind the loading screen while the machines' pictures are taken (not in smoke
     // runs, unless --garage).
     if (driven_ && !bench_ && (!opt_.smoke_frames || opt_.garage)) {
@@ -579,6 +601,11 @@ std::expected<void, std::string> App::init_world() {
         if (mapgen::highland() && (!opt_.smoke_frames || opt_.mission)) {
             mission_ = std::make_unique<mission::Mission>();
             map_->path = mission_->route();
+            if (loaded_.mission) {
+                const auto& l = loaded_;
+                mission_->adopt({l.progress, l.best, l.held, l.elapsed, l.front_x, l.front_z, l.canal, l.joined, l.won});
+                mission_ui_.briefing = false;
+            }
         }
     }
     auto gb = d.buffer(uint64_t(kFrames) * kMaxViewGrains * 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
@@ -602,12 +629,31 @@ std::expected<void, std::string> App::finish_world() {
         if (garage_.open) drive_selected();  // straight into the game
         start_net(opt_.host, opt_.host ? opt_.host_code : opt_.join);
     }
+    if (!opt_.load.empty() && driven_) {  // straight back into the saved game
+        garage_.selected = driven_->active_index();
+        drive_selected();
+        cam_.yaw = loaded_.yaw;
+        cam_.pitch = std::clamp(double(loaded_.pitch), 0.05, 1.35);
+        cam_.dist = std::clamp(double(loaded_.dist), 5.0, 70.0);
+        help_ = false;
+        tell("Game loaded");
+    }
+    if (!opt_.notice.empty()) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Dirt Sandbox", opt_.notice.c_str(), window_);
+    opt_.notice.clear();
+    for (int i = 0; i < save::kSlots && !opt_.smoke_frames; ++i) {
+        std::error_code ec;
+        garage_.saves = garage_.saves || std::filesystem::exists(save::file_path(slot_file(i)), ec);
+    }
     // The camera starts on the demo's trench, as the browser's starts on the excavator (--look: elsewhere, from
     // farther away).
     if (opt_.look) cam_.dist = opt_.look_dist > 0 ? opt_.look_dist : 28;
     {
         const auto [ax, az] = look_at_xz();
         cam_.target = {ax, sim_->terrain().height_at(ax, az) + 2.2, az};
+    }
+    if (!opt_.load.empty() && driven_) {
+        const auto t = machine_pos(driven_->active_index());
+        cam_.target = {t[0], t[1] + 2.2, t[2]};
     }
     return {};
 }
@@ -622,6 +668,7 @@ App::~App() {
     if (bodies_map_) bodies_.res->Unmap(0, nullptr);
     if (grains_map_) grains_buf_.res->Unmap(0, nullptr);
     if (view_grains_map_) view_grains_buf_.res->Unmap(0, nullptr);
+    sound_.reset();  // before SDL_Quit
     // The world's GPU half and its grain solver go before the device.
     renderer_.reset();
     wgpu_.reset();
@@ -796,6 +843,7 @@ int App::run() {
             continue;
         }
         ++frames_;
+        if (!garage_.open && !loading()) played_s_ += dt;
         const double ms = double(SDL_GetPerformanceCounter() - now) * 1000.0 / freq;
         cpu_frame_ms_ += (ms - cpu_frame_ms_) * 0.05;
         frame_ms_ += (wall_ms - frame_ms_) * 0.05;
@@ -818,6 +866,10 @@ int App::run() {
     if (opt_.smoke_frames) {
         if (auto r = capture_check(); !r) failures_.push_back("capture: " + err(r.error()));
         smoke_checks();
+        if (!opt_.save_load.empty() && opt_.load.empty() && failures_.empty()) {
+            if (auto r = save_game(opt_.save_load); !r) failures_.push_back("save: " + r.error());
+            else if (auto l = load_game_file(opt_.save_load); !l) failures_.push_back("load: " + l.error());
+        }
     }
     for (const auto& f : failures_) std::fprintf(stderr, "smoke check failed: %s\n", f.c_str());
     const int code = failures_.empty() ? 0 : 1;
@@ -1552,7 +1604,7 @@ void App::smoke_checks() {
     // A multiplayer run plays fewer frames than asked when the other player leaves first.
     const uint64_t ran = net_run ? std::min<uint64_t>(frames_, opt_.smoke_frames) : opt_.smoke_frames;
     expect(s.steps + 2 >= ran, std::format("only {} fixed steps", s.steps));
-    expect(s.steps < sim::RiverbankDemo::STEPS || demo_.spilled == sim::RiverbankDemo::GRAINS,
+    expect(!opt_.load.empty() || s.steps < sim::RiverbankDemo::STEPS || demo_.spilled == sim::RiverbankDemo::GRAINS,
            std::format("{} grains poured", demo_.spilled));
     expect(wgpu_->stats().ticks * 2 + 2 >= ran, std::format("{} water ticks", wgpu_->stats().ticks));
     expect(wgpu_->stats().bands > 0, "no water bands read back");
@@ -1571,7 +1623,17 @@ void App::smoke_checks() {
         expect(garage_.open && !loading(), "the garage is not open");
         expect(capture_.machine_pixels > 2000, std::format("{} machine pixels in the garage", capture_.machine_pixels));
     }
-    if (!opt_.look && !opt_.drive && !opt_.garage) {  // the trench: water and grains in the picture
+    if (!opt_.load.empty()) {  // a saved game: its machine where it was left, and standing still
+        const auto& e = driven_->active();
+        expect(e.name == loaded_.machine, std::format("driving the {}, not the saved {}", e.name, loaded_.machine));
+        for (const auto& x : driven_->entries())
+            expect(machines::Driven::travelled(x) < 1, std::format("the loaded {} moved {:.1f} m", x.name, machines::Driven::travelled(x)));
+        const double d = std::hypot(e.start.x - e.home.x, e.start.z - e.home.z);
+        expect(d > 3, std::format("the {} was loaded {:.1f} m from where a new game has it", e.name, d));
+        expect(played_s_ > loaded_.played && loaded_.played > 1, std::format("{:.1f} s played, {:.1f} when saved", played_s_, loaded_.played));
+        expect(capture_.machine_pixels > 2000, std::format("{} machine pixels in the loaded game", capture_.machine_pixels));
+    }
+    if (!opt_.look && !opt_.drive && !opt_.garage && opt_.load.empty()) {  // the trench: water and grains in the picture
         expect(capture_.water_pixels > 1000, std::format("{} water pixels in the frame", capture_.water_pixels));
         // A grain is about 0.1 m across: a pixel or two at the camera's distance, so ask for a quarter of a pixel each.
         expect(view_count_ == 0 || (capture_.grain_pixels > 0 && capture_.grain_pixels * 4 >= view_count_),
@@ -1599,7 +1661,7 @@ void App::smoke_checks() {
     if (landscape)
         expect(capture_.water_pixels > 1000, std::format("{} water pixels in the landscape view", capture_.water_pixels));
     // The highland map (docs/NATIVE_MISSION.md) has fewer boulder spots (185) than the browser's.
-    expect(rs.boulders >= (mapgen::highland() ? 180u : 190u) && rs.rocks == 85 && (landscape || (rs.rocks_drawn > 0 && capture_.rock_pixels > 50)),
+    expect(rs.boulders >= (mapgen::highland() ? 180u : 190u) && rs.rocks == 85 && (landscape || opt_.look || opt_.drive || opt_.garage || !opt_.load.empty() || (rs.rocks_drawn > 0 && capture_.rock_pixels > 50)),
            std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));
     expect(rs.far_triangles == 180000, std::format("far terrain: {} triangles", rs.far_triangles));
     expect(rs.machines == (mapgen::highland() ? 16u : 18u) && rs.machine_instances > 300 && rs.machine_meshes > 200,
@@ -1737,6 +1799,89 @@ void App::escape() {
             driven_->select(driving_);
         }
     } else menu_.show();
+}
+
+// ---- Saved games (docs/NATIVE_SAVES.md).
+
+save::Result App::save_game(const std::string& file) {
+    if (file.empty()) return std::unexpected("Windows gave no folder to save in");
+    if (!sim_ || !driven_ || net_) return std::unexpected("only a single player game can be saved");
+    save::Info i;
+    i.when = int64_t(std::time(nullptr));
+    i.played = played_s_;
+    i.machine = driven_->active().name;
+    i.yaw = float(cam_.yaw);
+    i.pitch = float(cam_.pitch);
+    i.dist = float(cam_.dist);
+    for (const auto& g : gears_) i.gears.push_back(uint8_t(g.gear));
+    if (mission_) {
+        const auto s = mission_->state();
+        i.mission = true;
+        i.progress = s.progress, i.best = s.best, i.held = s.held, i.elapsed = s.elapsed, i.front_x = s.front_x, i.front_z = s.front_z;
+        i.canal = s.canal, i.joined = s.joined, i.won = s.won;
+    }
+    try {
+        auto from = parts();
+        return save::write_file(file, save::capture(from, i));
+    } catch (const std::exception& e) {
+        return std::unexpected(e.what());
+    }
+}
+
+save::Result App::load_game_file(const std::string& file) {
+    // Everything that can be checked is, while the game being played is still there.
+    const auto bytes = save::read_file(file);
+    if (!bytes) return std::unexpected(bytes.error());
+    const auto open = save::open(*bytes);
+    if (!open) return std::unexpected(open.error());
+    if (!save::fits(*open, *sim_)) return std::unexpected("it was saved on another version of the map");
+    Options o = opt_;
+    o.load = file;
+    o.host = o.drive = o.garage = false;
+    o.join.clear();
+    o.host_code.clear();
+    o.machine.clear();
+    o.look.reset();
+    if (!o.smoke_frames) {  // the window where it is
+        o.fullscreen = is_fullscreen();
+        o.windowed = !o.fullscreen;
+        o.maximized = (SDL_GetWindowFlags(window_) & SDL_WINDOW_MAXIMIZED) != 0;
+        int x = 0, y = 0, w = 0, h = 0;
+        if (o.windowed && !o.maximized && SDL_GetWindowSize(window_, &w, &h) && SDL_GetWindowPosition(window_, &x, &y) && w > 0 && h > 0) {
+            o.width = uint32_t(w);
+            o.height = uint32_t(h);
+            o.window_at = std::pair{x, y};
+        }
+    }
+    reload_ = std::move(o);
+    quit_ = true;
+    return {};
+}
+
+void App::read_slots() {
+    menu_.slots.clear();
+    for (int i = 0; i < save::kSlots; ++i) {
+        const auto s = save::look(slot_file(i));
+        screens::SaveSlot v;
+        v.used = s.used;
+        v.broken = !s.error.empty();
+        if (!s.used) v.what = "empty";
+        else if (v.broken) v.what = s.error;
+        else {
+            const std::time_t t = std::time_t(s.info.when);
+            std::tm tm{};
+            char day[32] = "";
+            if (localtime_s(&tm, &t) == 0) std::strftime(day, sizeof day, "%d %b %Y %H:%M", &tm);
+            std::string machine = s.info.machine;
+            for (size_t k = 0; k < driven_->size(); ++k)
+                if (driven_->at(k).name == s.info.machine) machine = hud::info_of(driven_->at(k)).name;
+            const int min = int(s.info.played / 60);
+            v.what = std::format("{} \xC2\xB7 {} \xC2\xB7 {}", day, machine, min >= 60 ? std::format("{} h {:02}", min / 60, min % 60) : std::format("{} min", min));
+            if (s.info.won) v.what += " \xC2\xB7 mission done";
+            else if (s.info.mission && s.info.best > 0.005f) v.what += std::format(" \xC2\xB7 mission {:.0f}%", s.info.best * 100);
+        }
+        menu_.slots.push_back(std::move(v));
+    }
 }
 
 void App::drive_selected() {
@@ -2063,8 +2208,15 @@ double App::radius_of(size_t i) {
 
 void App::draw_screens() {
     if (loading()) return;  // behind the loading screen
-    if (garage_.open) {
+    if (garage_.open && menu_.open) {
+        // LOAD GAME over the valley: the garage comes back with the menu closed.
+    } else if (garage_.open) {
         auto r = screens::draw_garage(fonts_, garage_, cards_, settings_);
+        if (r.load && !net_) {
+            menu_.show(screens::Page::load);
+            menu_.playing = garage_.started;
+            read_slots();
+        }
         if (r.select >= 0) driven_->select(size_t(r.select));
         if (r.layout) settings_changed();
         if (r.drive) drive_selected();
@@ -2100,6 +2252,21 @@ void App::draw_screens() {
             menu_.open = false;
         }
         else if (act == screens::Action::quit) quit_ = true;
+        else if (act == screens::Action::slots) {
+            menu_.playing = true;
+            read_slots();
+        } else if (act == screens::Action::save) {
+            if (auto r = save_game(slot_file(menu_.slot)); r) {
+                menu_.open = false;
+                garage_.saves = true;
+                tell(std::format("Game saved in slot {}", menu_.slot + 1));
+            } else {
+                menu_.trouble = "The game could not be saved: " + r.error();
+                read_slots();
+            }
+        } else if (act == screens::Action::load) {
+            if (auto r = load_game_file(slot_file(menu_.slot)); !r) menu_.trouble = "This game cannot be loaded: " + r.error();
+        }
         else if (act == screens::Action::host) start_net(true, "");
         else if (act == screens::Action::join) start_net(false, menu_.code);
         else if (act == screens::Action::leave) stop_net(net_ && net_->host() ? "You ended the game" : "You left the game");

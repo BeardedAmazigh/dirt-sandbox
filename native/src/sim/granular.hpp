@@ -218,6 +218,15 @@ public:
     Bucket& bucket(size_t k) { return *buckets_[k]; }
     Bed& bed(size_t k) { return *beds_[k]; }
 
+    /// The buckets and beds taken as standing still where they are now (a saved game's machines put in their places:
+    /// moved there by a step, their tools would sweep the grains on the way).
+    void resync();
+    /// A saved game's grain: as spill, up to the limit itself.
+    bool restore(double x, double y, double z, double vx, double vy, double vz) {
+        if (n_ >= limit) return false;
+        add(x, y, z, vx, vy, vz);
+        return true;
+    }
     bool spill(double x, double y, double z, double vx, double vy, double vz);
     struct Cut { double cut = 0, pushed = 0, native = 0; };
     Cut excavate(Bucket& bk, bool commit = true);

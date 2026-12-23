@@ -16,7 +16,12 @@
 namespace app::screens {
 
 // ---- The pause menu (menu.ts GameMenu).
-enum class Page { main, settings, audio, controls, multiplayer };
+enum class Page { main, settings, audio, controls, multiplayer, save, load };
+/// A saved game as its slot shows it.
+struct SaveSlot {
+    bool used = false, broken = false;
+    std::string what;  // when, the machine, the mission; why it cannot be loaded; "empty"
+};
 struct Menu {
     bool open = false;
     Page page = Page::main;
@@ -24,17 +29,28 @@ struct Menu {
     double auto_ui = 1;      // what INTERFACE SIZE AUTO chose for this window, shown on its button
     char name[25] = {};      // MULTIPLAYER: this player's name, the code to join
     char code[8] = {};
+    std::vector<SaveSlot> slots;  // SAVE GAME and LOAD GAME: read when the page is opened
+    int slot = 0;                 // the one chosen (Action::save, Action::load)
+    int armed = -1;               // clicked once: a second click replaces it, or leaves the game being played
+    bool playing = true;          // a game is being played (loading another leaves it)
+    bool from_garage = false;     // LOAD GAME opened from the garage: back goes there
+    std::string trouble;          // why the last save or load did not work
     /// Esc: back a page, then resume (menu.ts keydown).
     void escape() {
-        if (page == Page::main) open = false;
+        armed = -1;
+        trouble.clear();
+        if (page == Page::main || from_garage) open = false;
         else page = Page::main;
     }
-    void show() {
+    void show(Page p = Page::main) {
         open = true;
-        page = Page::main;
+        page = p;
+        from_garage = p != Page::main;
+        armed = -1;
+        trouble.clear();
     }
 };
-enum class Action { none, resume, garage, reset, quit, host, join, leave };
+enum class Action { none, resume, garage, reset, quit, host, join, leave, slots, save, load };  // slots: read them
 /// What the MULTIPLAYER page shows of a game in progress (docs/NATIVE_MULTIPLAYER.md).
 struct NetView {
     bool active = false, host = false;
@@ -57,10 +73,12 @@ struct Garage {
     bool started = false;  // driven once: Esc goes back to the machine being driven
     size_t selected = 0;
     bool scroll = true;    // bring the selected card into view
+    bool saves = false;    // there are saved games: LOAD A SAVED GAME is offered
 };
 struct GarageResult {
     int select = -1;   // a card was clicked
     bool drive = false;
+    bool load = false;    // LOAD A SAVED GAME
     bool layout = false;  // the keyboard choice changed (in the settings)
 };
 GarageResult draw_garage(const hud::Fonts& f, Garage& g, std::span<const Card> cards, Settings& s);

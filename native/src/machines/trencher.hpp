@@ -153,6 +153,11 @@ public:
         boom = crumb = TrencherRig::BOOM_UP;
         boom_v_ = slide = crumb_up = chain = 0;
     }
+    void state(StateIo& io) override { io(boom, crumb, crumb_up, slide, moved, spoil_, stones); }
+    void restored() override {
+        update_visual();
+        place_tool(phys_, boom_body, rig.rig.at(rig.boom).world);
+    }
     /// Earth on the chain and augers, not yet laid down (m³).
     double carried() const { return spoil_; }
 

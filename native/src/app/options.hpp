@@ -41,6 +41,11 @@ struct Options {
     int adapter = -1;           // --adapter N: that graphics adapter (dirt_native --gpu-info lists them)
     std::string gpu_info;       // --gpu-info FILE: write what every graphics adapter can do, and exit
     std::vector<std::string> bench;   // --bench all|dig,water,...: the browser's benchmark scenarios (docs/NATIVE_PHASE7.md)
+    std::string load;           // --load FILE: a saved game (docs/NATIVE_SAVES.md) instead of a new one
+    std::string save_load;      // --save-load FILE: in a smoke run, save there at the end, load it back and run again
+    std::string notice;         // said once the game is on screen (a save that could not be loaded)
+    bool maximized = false;     // the window as it was before a load
+    std::optional<std::pair<int, int>> window_at;
     double bench_scale = 1;           // --bench-scale S: each scenario S times as long (CI: short runs to check the scripts)
     std::string bench_out = "bench_native.json";  // --bench-out FILE
 };

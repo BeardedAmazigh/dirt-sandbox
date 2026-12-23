@@ -5,6 +5,7 @@
 #include "water/water_init.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 
@@ -111,6 +112,41 @@ dirt::Result<World::Frame> World::frame(double dt) {
 void World::set_depth(uint32_t b0, uint32_t rows, const float* depth, size_t stride) {
     const size_t S = water::kCoarse;
     for (size_t k = 0; k < size_t(rows) * S && (b0 * S + k) < depth_.size(); ++k) depth_[b0 * S + k] = depth[k * stride];
+}
+
+dirt::Result<> World::restore_ground(const std::vector<float>& depths) {
+    if (auto r = colliders_.rebuild(phys_, terrain_); !r) return r;
+    const size_t S = water::kCoarse, V = size_t(Terrain::V);
+    if (depths.size() != S * S || start_.bed.size() != S * S) return {};
+    // A coarse cell is four cells of the simulation, each at the mean height of its four corners. The simulation fills
+    // them to one level (water.hlsl init): the level that leaves the saved mean depth over the four beds.
+    for (size_t b = 0; b < S; ++b)
+        for (size_t a = 0; a < S; ++a) {
+            const size_t j = b * S + a;
+            const double d = double(depths[j]);
+            const bool was = start_.depth[j] > 0;
+            if (d < 1e-3) {
+                start_.depth[j] = depth_[j] = 0;
+                start_.fxp[j] = start_.fxn[j] = start_.fzp[j] = start_.fzn[j] = 0;
+                continue;
+            }
+            std::array<double, 4> bed{};
+            for (size_t k = 0; k < 4; ++k) {
+                const size_t i = (b * 2 + k / 2) * V + a * 2 + k % 2;
+                bed[k] = (terrain_.height(i) + terrain_.height(i + 1) + terrain_.height(i + V) + terrain_.height(i + V + 1)) / 4;
+            }
+            std::sort(bed.begin(), bed.end());
+            double level = 0, sum = 0;
+            for (size_t n = 1; n <= 4; ++n) {  // the n lowest under water
+                sum += bed[n - 1];
+                level = (4 * d + sum) / double(n);
+                if (n == 4 || level <= bed[n]) break;
+            }
+            start_.depth[j] = depth_[j] = float(d);
+            start_.bed[j] = float(level - d);
+            if (!was) start_.fxp[j] = start_.fxn[j] = start_.fzp[j] = start_.fzn[j] = 0;
+        }
+    return {};
 }
 
 float World::depth_at(double x, double z) const {

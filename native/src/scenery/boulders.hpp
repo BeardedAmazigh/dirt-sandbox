@@ -217,6 +217,23 @@ public:
         }
     }
 
+    /// A saved game's: a dug rock made again, in the order they were (its pose is the caller's to set). False when there is
+    /// no room for it or no such rock.
+    bool restore_dug(uint32_t variant, double size, const std::array<float, 3>& colour) {
+        if (variant >= shapes_.size() || free_[variant].empty() || !(size > 0.01 && size < 10)) return false;
+        Item it;
+        it.variant = variant;
+        it.slot = free_[variant].back();
+        free_[variant].pop_back();
+        it.size = size;
+        it.dug = true;
+        it.colour = colour;
+        make_body(it, 0, 0, 0, Quat{0, 0, 0, 1});
+        items.push_back(it);
+        dug_.push_back(it.body);
+        return true;
+    }
+
     /// Every boulder's pose (7 floats each: position, rotation x, y, z, w), in `items`' order.
     const std::vector<float>& read_poses() {
         bodies_.resize(items.size());

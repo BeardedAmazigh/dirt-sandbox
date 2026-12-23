@@ -132,6 +132,8 @@ public:
         torque_ = 0; brake_pedal_ = 0; hold_pedal_ = 0; gear_ = 1;
     }
 
+    void state(StateIo& io) override { io(steer, steer_vel, speed_limit); }
+
     /// Refreshes the body's pose and velocities from Rapier (after a world step).
     dirt::Result<> read_body() {
         float p[7];

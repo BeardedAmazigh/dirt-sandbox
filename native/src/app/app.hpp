@@ -24,6 +24,7 @@
 #include "gpu/grains_gpu.hpp"
 #include "gpu/world_gpu.hpp"
 #include "machines/driven.hpp"
+#include "save/save_game.hpp"
 #include "scenery/crops.hpp"
 #include "scenery/ground_cover.hpp"
 #include "scenery/props.hpp"
@@ -52,6 +53,8 @@ public:
     static std::expected<std::unique_ptr<App>, std::string> create(const Options& o);
     /// Runs until the window closes (or the smoke frames are done); returns the process exit code.
     int run();
+    /// After run(): the options to start again with, when the player loaded a saved game.
+    const std::optional<Options>& reload() const { return reload_; }
     ~App();
 
 private:
@@ -178,6 +181,15 @@ private:
     hud::Fonts fonts_;
     std::vector<hud::Gear> gears_;  // each machine's (main.ts gearOf)
     bool help_ = true;
+    // Saved games (docs/NATIVE_SAVES.md), single player.
+    std::optional<Options> reload_;
+    save::Info loaded_;             // --load: what the save says of the camera, the gears and the mission
+    double played_s_ = 0;           // time spent in this game, over all its saves
+    static std::string slot_file(int i) { return Settings::folder("save" + std::to_string(i + 1) + ".dirtsave"); }
+    save::Parts parts() { return {*sim_, driven_.get(), boulders_.get(), forest_.get(), props_.get()}; }
+    void read_slots();
+    save::Result save_game(const std::string& file);
+    save::Result load_game_file(const std::string& file);  // checks it, then asks for the reload
     // Phase 6.8b: the settings, the pause menu, the garage and the machines' pictures.
     Settings settings_;
     screens::Menu menu_;

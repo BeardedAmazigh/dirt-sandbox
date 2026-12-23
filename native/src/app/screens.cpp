@@ -262,12 +262,43 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
             if (item(F, "##resume", "RESUME", "Esc", true)) act = Action::resume;
             if (item(F, "##garage", "GARAGE", "pick another machine")) act = Action::garage;
             if (item(F, "##reset", "RESET MACHINE", "back on its wheels where it stands")) act = Action::reset;
+            if (!net.active) {  // single player (in a room the world is everyone's)
+                auto open_slots = [&](Page p) {
+                    m.page = p;
+                    m.armed = -1;
+                    m.trouble.clear();
+                    act = Action::slots;
+                };
+                if (item(F, "##save", "SAVE GAME", "the ground, the water and every machine")) open_slots(Page::save);
+                if (item(F, "##load", "LOAD GAME", "go back to a saved game")) open_slots(Page::load);
+            }
             if (item(F, "##settings", "SETTINGS", "graphics \xC2\xB7 camera \xC2\xB7 keyboard")) m.page = Page::settings;
             if (item(F, "##audio", "AUDIO", s.muted ? std::string("muted") : "volume " + pct(s.master))) m.page = Page::audio;
             if (item(F, "##multi", "MULTIPLAYER", net.active ? (net.host ? "your room " : "room ") + net.code : std::string("up to 7 players, one machine each")))
                 m.page = Page::multiplayer;
             if (item(F, "##controls", "CONTROLS", "keys and mouse")) m.page = Page::controls;
             if (item(F, "##quit", "QUIT", "back to the desktop")) act = Action::quit;
+        } else if (m.page == Page::save || m.page == Page::load) {
+            const bool saving = m.page == Page::save;
+            head(F, saving ? "SAVE" : "LOAD", "GAME", "ON THIS COMPUTER");
+            for (int i = 0; i < int(m.slots.size()); ++i) {
+                const SaveSlot& sl = m.slots[size_t(i)];
+                const bool ask = m.armed == i;
+                const std::string label = ask ? std::string(saving ? "REPLACE IT?" : "LOAD IT?") : std::format("SLOT {}", i + 1);
+                const std::string say = !ask ? sl.what : saving ? std::string("click again to save over it") : std::string("click again: the game being played is left");
+                if (!item(F, std::format("##slot{}", i).c_str(), label.c_str(), say, ask)) continue;
+                if (!saving && (!sl.used || sl.broken)) continue;
+                if (!ask && (saving ? sl.used : m.playing)) m.armed = i;
+                else {
+                    m.slot = i;
+                    m.armed = -1;
+                    act = saving ? Action::save : Action::load;
+                }
+            }
+            if (!m.trouble.empty()) note(F, m.trouble.c_str());
+            else note(F, saving ? "A load hanging on a crane's hook is set free, and everything starts again at rest."
+                                : "What you did since you last saved is lost when another game is loaded.");
+            if (back(F)) m.escape();
         } else if (m.page == Page::settings) {
             head(F, "SETTINGS", nullptr, "SAVED ON THIS COMPUTER");
             float y0;
@@ -464,7 +495,8 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
         }
     }
     end_box();
-    if (act != Action::none) m.open = false;
+    // The slots keep it open: a save or a load that did not work says why there.
+    if (act != Action::none && act != Action::slots && act != Action::save && act != Action::load) m.open = false;
     return act;
 }
 
@@ -585,7 +617,12 @@ GarageResult draw_garage(const Fonts& F, Garage& g, std::span<const Card> cards,
         dl->AddRectFilled({o.x, y + dy}, {o.x + bs.x, y + bs.y + dy}, hover ? rgba(242, 192, 98) : GOLD, 8);
         spaced(dl, F.black, 15, {o.x + 26, y + 12 + dy}, DARK, drive, 0.18f);
         rich(dl, F, 11, o.x + bs.x + 14, y + bs.y / 2 + 4, GREY, "{Enter} drive \xC2\xB7 {\xE2\x97\x82}{\xE2\x96\xB8} browse");
-        ImGui::SetCursorScreenPos({o.x, y + bs.y + 6});
+        if (g.saves) {
+            ImGui::SetCursorScreenPos({o.x, y + bs.y + 16});
+            static const std::string load[] = {"LOAD A SAVED GAME"};
+            if (seg(F, "load", load, -1) == 0) res.load = true;
+        }
+        ImGui::SetCursorScreenPos({o.x, y + bs.y + (g.saves ? 46.0f : 6.0f)});
         ImGui::Dummy({dw, 0});
     }
     end_box();

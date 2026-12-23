@@ -256,6 +256,19 @@ public:
         break_logs(dt);
     }
 
+    /// A saved game's: tree `ti` is no longer standing (its pieces follow, restore_piece).
+    bool restore_fallen(int ti) {
+        if (ti < 0 || size_t(ti) >= state.size() || state[size_t(ti)].fallen) return false;
+        drop_trunk(state[size_t(ti)]);
+        return true;
+    }
+    /// ... and a piece of it where it lay, as `saved` describes it (its tree, ends and pose; bodies are made anew).
+    bool restore_piece(const Piece& saved, bool stump) {
+        if (saved.tree < 0 || size_t(saved.tree) >= trees.size() || !state[size_t(saved.tree)].fallen || !(saved.y1 > saved.y0)) return false;
+        add_piece(saved.tree, saved.y0, saved.y1, saved.pos, saved.rot, DIRT_NONE, saved.cap_low, saved.cap_high, stump);
+        return true;
+    }
+
     /// Forest.onSurfaceChanged: trees whose ground was dug out from under them (or heaped over them) fall.
     /// The rectangle is in vertices, as Terrain.onSurfaceChanged hands it out.
     template <class T>
@@ -448,19 +461,25 @@ private:
         }
     }
 
+    /// A standing tree's trunk leaves the physics.
+    void drop_trunk(State& st) {
+        st.fallen = true;
+        if (st.collider == DIRT_NONE) return;
+        by_collider_.erase(st.collider);
+        const double none = 0;
+        must(phys_.tree_trunks(std::span(&st.collider, 1), std::span(&none, 1)));
+        must(phys_.remove_collider(st.collider, false));
+        st.collider = DIRT_NONE;
+    }
+
     /// Forest.fell: topple a standing tree towards (dx, dz). Snapped by a push, it leaves a stump; undermined
     /// (`uproot`), it goes over roots and all.
     void fell(int ti, double dx, double dz, std::optional<Crash> crash = std::nullopt, bool uproot = false) {
         State& st = state[size_t(ti)];
         if (st.fallen || st.collider == DIRT_NONE) return;
         const Tree& t = trees[size_t(ti)];
-        st.fallen = true;
         ++knocked;
-        by_collider_.erase(st.collider);
-        const double none = 0;
-        must(phys_.tree_trunks(std::span(&st.collider, 1), std::span(&none, 1)));
-        must(phys_.remove_collider(st.collider, false));
-        st.collider = DIRT_NONE;
+        drop_trunk(st);
         double l = js::hypot({dx, dz});
         if (l < 1e-3) {
             const double a = js::hash2(t.x * 10, t.z * 10) * 3.141592653589793 * 2;

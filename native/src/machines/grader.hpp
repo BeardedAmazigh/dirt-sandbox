@@ -250,6 +250,17 @@ public:
         cmd_ = 0;
     }
 
+    void state(StateIo& io) override { io(steer, steer_vel, j, jv, moved, ripped); }
+    void restored() override {
+        update_visual();
+        update_colliders();
+        for (auto& b : blades) {
+            place_tool(phys_, b.body, rig.rig.at(b.obj).world);
+            b.prev_tip = tip_local_of(b);
+            b.prev_w = world_pos(rig.rig.at(b.obj).world);
+        }
+    }
+
 private:
     struct DigResult { bool stall, cutting; double rate; };
 

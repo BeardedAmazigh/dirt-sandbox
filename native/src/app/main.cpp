@@ -67,20 +67,30 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (!opt->gpu_info.empty()) return gpu_info(opt->gpu_info);
-    auto a = app::App::create(*opt);
-    if (!a) {
-        std::fprintf(stderr, "dirt_native: %s\n", a.error().c_str());
-        if (!opt->report.empty()) {
-            std::string m;
-            for (char c : a.error()) {
-                if (c == '"' || c == '\\') m += '\\';
-                if (static_cast<unsigned char>(c) >= 0x20) m += c;
-            }
-            std::ofstream(opt->report) << "{\n  \"ok\": false,\n  \"failures\": [\"start: " << m << "\"]\n}\n";
+    for (;;) {
+        auto a = app::App::create(*opt);
+        if (!a && !opt->load.empty() && !opt->smoke_frames) {  // a new game rather than none
+            opt->notice = "The saved game could not be loaded: " + a.error();
+            opt->load.clear();
+            continue;
         }
-        if (!opt->smoke_frames)
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Dirt Sandbox", a.error().c_str(), nullptr);
-        return 1;
+        if (!a) {
+            std::fprintf(stderr, "dirt_native: %s\n", a.error().c_str());
+            if (!opt->report.empty()) {
+                std::string m;
+                for (char c : a.error()) {
+                    if (c == '"' || c == '\\') m += '\\';
+                    if (static_cast<unsigned char>(c) >= 0x20) m += c;
+                }
+                std::ofstream(opt->report) << "{\n  \"ok\": false,\n  \"failures\": [\"start: " << m << "\"]\n}\n";
+            }
+            if (!opt->smoke_frames)
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Dirt Sandbox", a.error().c_str(), nullptr);
+            return 1;
+        }
+        const int code = (*a)->run();
+        // LOAD GAME: this game is taken down and another made, from the save.
+        if (!(*a)->reload()) return code;
+        *opt = *(*a)->reload();
     }
-    return (*a)->run();
 }

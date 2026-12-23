@@ -88,6 +88,9 @@ public:
     dirt::Physics& physics() { return phys_; }
     GranularSim<Terrain>& grains() { return *grains_; }
     TerrainColliders& colliders() { return colliders_; }
+    /// A saved game's ground written into the terrain: the colliders take it now, and the water starts at the saved depths
+    /// on it (before the water simulation is made: it begins from take_start_water).
+    dirt::Result<> restore_ground(const std::vector<float>& depths);
     /// The starting water, for the water simulation to begin from (moved out once).
     water::Coarse take_start_water() { return std::move(start_); }
 

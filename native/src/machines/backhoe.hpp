@@ -207,6 +207,21 @@ public:
         cmd_ = 0;
     }
 
+    void state(StateIo& io) override {
+        bool back = seat == Seat::backhoe;
+        io(back, steer, steer_vel, arm, arm_vel, bucket_f, bucket_f_vel, swing, swing_vel, boom, boom_vel, dipper, dipper_vel, bucket, bucket_vel);
+        io(stab, stab_vel, moved);
+        seat = back ? Seat::backhoe : Seat::loader;
+    }
+    void restored() override {
+        update_visual();
+        update_colliders();
+        for (BackhoeTool* t : {&loader, &hoe}) {
+            place_tool(phys_, t->body, rig.rig.at(t->group).world);
+            tool_reset(*t);
+        }
+    }
+
 private:
     template <class T>
     static T must(dirt::Result<T> r) {

@@ -38,10 +38,12 @@ struct Settings {
     }
 
     /// The file, in the user's settings folder; empty if SDL cannot name one.
-    static std::string path() {
+    static std::string path() { return folder("settings.txt"); }
+    /// A file of the player's (the settings, the saved games), or nothing when there is no such folder.
+    static std::string folder(const std::string& file) {
         char* p = SDL_GetPrefPath("DirtSandbox", "DirtSandbox");
         if (!p) return {};
-        std::string s = std::string(p) + "settings.txt";
+        std::string s = std::string(p) + file;
         SDL_free(p);
         return s;
     }

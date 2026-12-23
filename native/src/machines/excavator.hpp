@@ -303,6 +303,20 @@ public:
         if (legs) legs->reset();
     }
 
+    void state(StateIo& io) override {
+        for (Joint* k : {&swing, &boom_j, &stick_j, &bucket_j}) io(k->angle, k->vel);
+        io(moved);
+    }
+    void restored() override {
+        must(read_body());
+        if (legs) legs->reset();  // its feet down under it
+        update_visual();
+        bucket_h.world = rig.rig.at(rig.bucket).world;
+        place_tool(phys_, bucket_body, bucket_h.world);
+        prev_tip_ = tip_world();
+        prev_tip_.apply_matrix4(root.inverse());
+    }
+
     /// machineCom: the whole machine's centre of mass, arm and load included (machine frame, x and z).
     Vec3 machine_com() {
         Mat4 inv = root.inverse();

@@ -216,6 +216,16 @@ public:
 
     Vec3 bucket_pos() const { return world_pos(bucket_world()); }
 
+    void state(StateIo& io) override { io(steer, steer_vel, arm, arm_vel, tilt, tilt_vel, moved); }
+    void restored() override {
+        update_visual();
+        update_colliders();
+        place_tool(phys_, bucket_body, bucket_world());
+        prev_tip_ = tip_world();
+        prev_tip_.apply_matrix4(root.inverse());
+        prev_bucket_w_ = world_pos(bucket_world());
+    }
+
 private:
     template <class T>
     static T must(dirt::Result<T> r) {

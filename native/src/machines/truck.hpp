@@ -100,6 +100,15 @@ public:
         wheel_visuals(rig.rig);
     }
 
+    void state(StateIo& io) override {
+        Chassis::state(io);
+        io(tip, tip_vel, bed.h, bed.pour);
+    }
+    void restored() override {
+        update_visual();
+        update_body_colliders();
+    }
+
 private:
     template <class Grains>
     sim::Bed& attach(Grains& grains, TruckRig& r) {

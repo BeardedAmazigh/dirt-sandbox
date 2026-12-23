@@ -817,6 +817,19 @@ void GranularSim<T>::step(double dt) {
 }
 
 template <class T>
+void GranularSim<T>::resync() {
+    auto one = [](auto& b) {
+        Vec3 scale;
+        b.m0 = b.m1 = b.ms = b.world;
+        b.m0.decompose(b.pos0, b.q0, scale);
+        b.pos1 = b.pos0;
+        b.q1 = b.q0;
+    };
+    for (auto& b : buckets_) one(*b);
+    for (auto& b : beds_) one(*b);
+}
+
+template <class T>
 void GranularSim<T>::pack_shapes() {
     std::vector<double> parts;
     shape_off_.clear();

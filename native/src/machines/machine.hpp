@@ -10,6 +10,7 @@
 #include "sim/three_math.hpp"
 
 #include <array>
+#include <span>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -190,6 +191,43 @@ inline Quat world_quat(const Mat4& m) {
     return q;
 }
 
+/// A machine's own state as numbers, for the saved games (save/save_game.hpp): one walk over the same fields writes them
+/// or reads them back. `ok` goes false when the saved numbers do not fit the walk.
+class StateIo {
+public:
+    std::vector<double> v;
+    bool loading = false, ok = true;
+    void operator()(double& x) {
+        if (loading) x = take(x);
+        else v.push_back(x);
+    }
+    void operator()(float& x) { double d = x; (*this)(d); x = float(d); }
+    void operator()(int& x) { double d = x; (*this)(d); x = int(d); }
+    void operator()(bool& x) { double d = x; (*this)(d); x = d != 0; }
+    template <class T, size_t N>
+    void operator()(std::array<T, N>& a) { for (auto& x : a) (*this)(x); }
+    void operator()(std::vector<float>& a) { for (auto& x : a) (*this)(x); }
+    template <class A, class B, class... More>
+    void operator()(A& a, B& b, More&... more) { (*this)(a); (*this)(b, more...); }
+    bool done() const { return ok && at_ == v.size(); }
+
+private:
+    double take(double was) {
+        if (at_ >= v.size()) { ok = false; return was; }
+        return v[at_++];
+    }
+    size_t at_ = 0;
+};
+
+/// A tool's kinematic body put where its part is drawn, at once: moved there by a step it would sweep through the world.
+inline void place_tool(dirt::Physics& phys, DirtBody b, const Mat4& m) {
+    Vec3 p, s;
+    Quat q;
+    m.decompose(p, q, s);
+    const float d[7] = {float(p.x), float(p.y), float(p.z), float(q.x), float(q.y), float(q.z), float(q.w)};
+    if (auto r = phys.set_poses(std::span(&b, 1), d, true); !r) throw std::runtime_error("machine: " + r.error().message);
+}
+
 class Machine {
 public:
     virtual ~Machine() = default;
@@ -211,6 +249,12 @@ public:
     virtual double swing_speed() const { return 0; }
     /// Its digging tools (the browser's `tools`), in order; none for a machine without.
     virtual std::vector<sim::Bucket*> tools() { return {}; }
+
+    /// Saved games: its joints, tools and counters; its dynamic bodies (this one, a trailer, hook blocks); and, once both
+    /// are back on a machine just made, what follows from them (what each tool remembers of the step before).
+    virtual void state(StateIo&) {}
+    virtual std::vector<DirtBody> moving_bodies() const { return {body}; }
+    virtual void restored() { update_visual(); }
 
     DirtBody body = DIRT_NONE;
     Mat4 root;  // the machine's frame in the world (the browser's root group), from the body's pose

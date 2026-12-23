@@ -236,6 +236,19 @@ public:
         jl_ = 0;
     }
 
+    void state(StateIo& io) override {
+        Chassis::state(io);
+        io(ramps, ramp_vel_, ramps_down, hauled_);
+    }
+    std::vector<DirtBody> moving_bodies() const override { return {body, trailer}; }
+    void restored() override {
+        update_visual();
+        update_wheel_colliders();
+        update_ramp_colliders();
+        const auto t = trailer_pose();
+        last_trailer_ = {t[0], t[1], t[2]};
+    }
+
     void update_visual() override {
         (void)read_body();
         sync_visual();

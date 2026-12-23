@@ -41,6 +41,11 @@ public:
     void u32(uint32_t v) { u16(uint16_t(v)); u16(uint16_t(v >> 16)); }
     void i16(int16_t v) { u16(uint16_t(v)); }
     void f32(float v) { u32(std::bit_cast<uint32_t>(v)); }
+    void f64(double v) {
+        const uint64_t b = std::bit_cast<uint64_t>(v);
+        u32(uint32_t(b));
+        u32(uint32_t(b >> 32));
+    }
     void str(std::string_view s) {
         const size_t n = std::min<size_t>(s.size(), 255);
         u8(uint8_t(n));
@@ -69,6 +74,16 @@ public:
     uint32_t u32() { const uint32_t a = u16(); return a | uint32_t(u16()) << 16; }
     int16_t i16() { return int16_t(u16()); }
     float f32() { return std::bit_cast<float>(u32()); }
+    double f64() {
+        const uint64_t a = u32();
+        return std::bit_cast<double>(a | uint64_t(u32()) << 32);
+    }
+    std::span<const uint8_t> bytes(size_t n) {
+        if (n > d_.size() - std::min(p_, d_.size())) { ok_ = false; return {}; }
+        const auto s = d_.subspan(p_, n);
+        p_ += n;
+        return s;
+    }
     std::string str() {
         const size_t n = u8();
         if (p_ + n > d_.size()) { ok_ = false; return {}; }

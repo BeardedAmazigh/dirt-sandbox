@@ -240,6 +240,20 @@ public:
         must(phys_.set_velocities(std::span(&hook, 1), zero, true));
     }
 
+    /// What hung on the hook is let go in a saved game: the sling is not part of it.
+    void state(StateIo& io) override {
+        Chassis::state(io);
+        for (auto& l : legs) io(l.ram, l.reach, l.hit);
+        io(slew, slew_vel, luff, luff_vel, hoist, hoist_vel, beam, delivered_, set_up_);
+    }
+    std::vector<DirtBody> moving_bodies() const override { return {body, hook}; }
+    void restored() override {
+        update_visual();
+        update_wheel_colliders();
+        update_crane_colliders();
+        make_rope();
+    }
+
     /// Rated net load (t) with the boom slewed and luffed as given.
     double capacity_at(double s, double l) {
         using namespace crane_detail;

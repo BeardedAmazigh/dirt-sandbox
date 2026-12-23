@@ -15,7 +15,7 @@ static bool to_u32(std::string_view s, uint32_t& out) {
 }
 
 const char* usage() {
-    return "dirt_native [--warp] [--browser-map] [--debug] [--no-vsync] [--size W H] [--fullscreen | --windowed] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z [--look-dist D]] [--drive] [--garage] [--map] [--mission] [--host [CODE]] [--join CODE] [--relay URL] [--name NAME] [--graphics auto|low|medium|high] [--ui-scale S] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
+    return "dirt_native [--warp] [--browser-map] [--debug] [--no-vsync] [--size W H] [--fullscreen | --windowed] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z [--look-dist D]] [--drive] [--garage] [--map] [--mission] [--load FILE] [--save-load FILE] [--host [CODE]] [--join CODE] [--relay URL] [--name NAME] [--graphics auto|low|medium|high] [--ui-scale S] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
 }
 
 std::optional<Options> parse(int argc, char** argv, std::string& error) {
@@ -76,6 +76,10 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
         } else if (a == "--join" || a == "--relay" || a == "--name") {
             ok = i + 1 < argc;
             if (ok) (a == "--join" ? o.join : a == "--relay" ? o.relay : o.name) = argv[++i];
+        }
+        else if (a == "--load" || a == "--save-load") {
+            ok = i + 1 < argc;
+            if (ok) (a == "--load" ? o.load : o.save_load) = argv[++i];
         }
         else if (a == "--ui-scale") {
             ok = i + 1 < argc;

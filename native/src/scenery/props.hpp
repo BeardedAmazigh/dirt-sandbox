@@ -887,6 +887,13 @@ public:
 
     DirtBody fixed_body() const { return fixed_; }
 
+    /// A saved game's: breakable `bi` broken again, in the order they were (its debris is the caller's to pose).
+    bool restore_broken(int bi) {
+        if (bi < 0 || size_t(bi) >= breakables.size() || breakables[size_t(bi)].broken) return false;
+        break_piece(bi, 0, 0, 0);
+        return true;
+    }
+
 private:
     dirt::Physics& phys_;
     DirtBody fixed_ = DIRT_NONE;
