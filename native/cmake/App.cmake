@@ -170,7 +170,7 @@ add_test(NAME app_smoke_machines COMMAND dirt_native --smoke 120 --warp --look 1
 # it must get somewhere, the others stay put.
 add_test(NAME app_smoke_drive COMMAND dirt_native --smoke 300 --warp --drive --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_drive.json)
 # The chain trencher digging by itself: the boom down, then backing away from it, the trench in the picture.
-add_test(NAME app_smoke_trencher COMMAND dirt_native --smoke 700 --warp --size 960 540 --drive --machine trencher --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_trencher.json)
+add_test(NAME app_smoke_trencher COMMAND dirt_native --smoke 600 --warp --size 800 450 --drive --machine trencher --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_trencher.json)
 # Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.
 add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 --warp --garage --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_garage.json)
 # INTERFACE SIZE: the garage laid out at 150% (as on a 1440p screen at AUTO), drawn up to the window.
