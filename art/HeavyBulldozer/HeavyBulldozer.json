@@ -3,7 +3,7 @@
  "model": "BZ-72",
  "asset": "HeavyBulldozer.glb",
  "generator": "HeavyBulldozer.py",
- "status": "not loaded by the game yet; keys follow DozerSpec and DozerRig (src/dozerModel.ts, native/src/machines/dozer_rig.hpp); the ripper follows the grader's (native/src/machines/grader.hpp)",
+ "status": "the native game's BZ-72 (native/src/machines/dozer72_rig.hpp holds these numbers; nothing reads this file); keys follow DozerSpec and DozerRig (src/dozerModel.ts, native/src/machines/dozer_rig.hpp); the ripper follows the grader's (native/src/machines/grader.hpp)",
  "axes": "+x the driver's left, +y up, +z forward (towards the blade); metres; origin on the ground under the middle of the tracks",
  "spec": {
   "mass": 72000,

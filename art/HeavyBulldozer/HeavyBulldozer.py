@@ -20,7 +20,7 @@ import sys
 import bpy  # before bmesh: it brings it, when run as a module
 import bmesh
 import numpy as np
-from mathutils import Matrix, Quaternion, Vector
+from mathutils import Euler, Matrix, Quaternion, Vector
 from mathutils.bvhtree import BVHTree
 
 NAME = "HeavyBulldozer"
@@ -1268,6 +1268,7 @@ def set_pose(lift=0.0, pitch=0.0, tilt=0.0, ripper=RIP_REST, ripper_tilt=0.0):
 
 
 TRACK_PERIOD, TRACK_FRAMES = 3, 24
+TRUTH = {}  # (clip, frame) -> where each moving part is, with the constraints: verify() holds the .glb's clips to it
 
 
 def animate():
@@ -1305,7 +1306,7 @@ def animate():
     done = {}
     for name, (grp, joints, poses) in CL.items():
         keys = {n: [] for n in joints + follow[grp]}
-        for fr in range(0, poses[-1][0] + 1, 4):
+        for fr in range(0, poses[-1][0] + 1, 2):
             a, b = next((x, y) for x, y in zip(poses, poses[1:]) if x[0] <= fr <= y[0])
             t = (fr - a[0]) / (b[0] - a[0])
             t = t * t * (3 - 2 * t)
@@ -1314,7 +1315,9 @@ def animate():
             for n in keys:
                 e = ob[n].evaluated_get(dg)
                 m = e.parent.matrix_world.inverted() @ e.matrix_world
-                keys[n].append((fr, tuple(m.to_euler(ob[n].rotation_mode))))
+                last = keys[n][-1:] and Euler(keys[n][-1][1], ob[n].rotation_mode)
+                keys[n].append((fr, tuple(m.to_euler(ob[n].rotation_mode, last) if last else m.to_euler(ob[n].rotation_mode))))
+            TRUTH[name, fr] = {n: ob[n].evaluated_get(dg).matrix_world.copy() for n in keys}
         done[name] = keys
     set_pose()
     for name, keys in done.items():
@@ -1506,7 +1509,7 @@ def metadata(rep, solids):
     J = lambda k, speed, accel: {"start": 32.0 if k == "ripper" else 0.0, "min": RANGE[k][0], "max": RANGE[k][1], "speed": speed, "accel": accel}
     return {
         "name": "HEAVY BULLDOZER", "model": "BZ-72", "asset": NAME + ".glb", "generator": NAME + ".py",
-        "status": "not loaded by the game yet; keys follow DozerSpec and DozerRig (src/dozerModel.ts, native/src/machines/dozer_rig.hpp); the ripper follows the grader's (native/src/machines/grader.hpp)",
+        "status": "the native game's BZ-72 (native/src/machines/dozer72_rig.hpp holds these numbers; nothing reads this file); keys follow DozerSpec and DozerRig (src/dozerModel.ts, native/src/machines/dozer_rig.hpp); the ripper follows the grader's (native/src/machines/grader.hpp)",
         "axes": "+x the driver's left, +y up, +z forward (towards the blade); metres; origin on the ground under the middle of the tracks",
         "spec": {"mass": 72000, "power_hp": 580, "ride": 0.5, "z_mid": 0.0,
                  "trunnion": yz(TRUNNION), "pin": yz(PIN), "edge": yz(MOLD[0]),
@@ -1565,6 +1568,33 @@ def verify(want, mats, tris):
         assert got == parent, (n, got, parent)
         err[n] = max(abs(a - c) for r1, r2 in zip(Z @ m @ Z.inverted(), world(nodes[n])) for a, c in zip(r1, r2))
     assert max(err.values()) < 1e-3, sorted(err.items(), key=lambda x: -x[1])[:5]
+    # every clip, played from the file alone: each moving part where the constraints had it
+    blob = b[28 + struct.unpack("<I", b[12:16])[0]:]
+    def numbers(k):
+        a = j["accessors"][k]
+        v = j["bufferViews"][a["bufferView"]]
+        return np.frombuffer(blob, np.float32, a["count"] * {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[a["type"]], v.get("byteOffset", 0) + a.get("byteOffset", 0)).reshape(a["count"], -1)
+    off = {}
+    for an in j["animations"]:
+        ch = {}
+        for c in an["channels"]:
+            q = an["samplers"][c["sampler"]]
+            ch.setdefault(c["target"]["node"], {})[c["target"]["path"]] = (numbers(q["input"])[:, 0], numbers(q["output"]))
+        def played(i, t):
+            n = dict(j["nodes"][i])
+            for path, (ts, v) in ch.get(i, {}).items():
+                k = int(np.clip(np.searchsorted(ts, t, side="right") - 1, 0, max(len(ts) - 2, 0)))
+                u = float(np.clip((t - ts[k]) / (ts[k + 1] - ts[k]), 0, 1)) if len(ts) > 1 else 0.0
+                x, y = v[k], v[min(k + 1, len(v) - 1)]
+                n[path] = tuple(float(w) for w in x + ((-y if path == "rotation" and x @ y < 0 else y) - x) * u)
+            m = local(n)
+            return played(par[i], t) @ m if i in par else m
+        for (name, fr), at in TRUTH.items():
+            if name == an["name"]:
+                for n, m in at.items():
+                    off[name, n] = max(off.get((name, n), 0), max(abs(a - c) for r1, r2 in zip(Z @ m @ Z.inverted(), played(nodes[n], fr / 24)) for a, c in zip(r1, r2)))
+    assert {n for n, _ in off} == {n for n, _ in TRUTH}
+    assert max(off.values()) < 2e-3, sorted(off.items(), key=lambda x: -x[1])[:8]
     # and by Blender's own importer: meshes, materials, size
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=os.path.join(OUT, NAME + ".glb"))
@@ -1574,7 +1604,7 @@ def verify(want, mats, tris):
     t = sum(sum(len(p.vertices) - 2 for p in o.data.polygons) for o in ms)
     assert abs(t - tris) <= tris * 0.002, (t, tris)
     return {"nodes": len(j["nodes"]), "meshes": len(j["meshes"]), "materials": len(j["materials"]), "images": len(j["images"]), "clips": {a["name"]: len(a["channels"]) for a in j["animations"]},
-            "extensions": j.get("extensionsUsed", []), "worst_placement_error_m": round(max(err.values()), 6), "reimported_objects": len([o for o in bpy.data.objects if o.name in want]), "reimported_triangles": t}
+            "extensions": j.get("extensionsUsed", []), "worst_placement_error_m": round(max(err.values()), 6), "worst_clip_error": round(max(off.values()), 6), "reimported_objects": len([o for o in bpy.data.objects if o.name in want]), "reimported_triangles": t}
 
 
 if __name__ == "__main__":
@@ -1625,7 +1655,15 @@ if __name__ == "__main__":
     flat = lambda s: re.sub(r"\[\s+([-\d.,\s]+?)\s+\]", lambda m: "[" + re.sub(r"\s+", " ", m[1]) + "]", s)
     with open(os.path.join(OUT, NAME + ".json"), "w") as f:
         f.write(flat(json.dumps(meta, indent=1)) + "\n")
-    # for the export only: the ripper frame's driver becomes keys
+    # for the export only: the arms and cylinders move by their keys alone. The exporter samples one object's clip at a
+    # time: a constraint still on would aim it at a blade left in another clip's pose.
+    for o in vis:
+        if o.constraints:
+            e = o.evaluated_get(dg)
+            m = e.parent.matrix_world.inverted() @ e.matrix_world
+            o.constraints.clear()
+            o.rotation_euler = m.to_euler(o.rotation_mode)
+    # and the ripper frame's driver becomes keys
     bpy.data.objects["RipperFrame"].driver_remove("rotation_euler", 0)
     for name, k in late:
         clip(bpy.data.objects["RipperFrame"], name, rotation_euler=k)
