@@ -30,4 +30,4 @@ machine is `native/src/machines/trencher.hpp` on the dozers' crawler tracks (`cr
 earth kept, leaning and rocking, driving off, resting. `--nudge N` starts it elsewhere. `app_smoke_trencher`: the game
 itself, `--drive --machine trencher`.
 
-Multiplayer: `kVersion` is 2, since the list of machines changed: both players need the same download.
+Multiplayer: `kVersion` went to 2, since the list of machines changed (3 since the heavy excavator): both players need the same download.

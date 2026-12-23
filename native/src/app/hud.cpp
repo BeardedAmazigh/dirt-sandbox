@@ -240,7 +240,7 @@ std::span<const HelpRow> common_help() { return COMMON; }
 
 std::span<const HelpRow> help_for(const std::string& name) {
     static const std::map<std::string, std::span<const HelpRow>> help{
-        {"EXCAVATOR", EXCAVATOR},     {"WALKING EXCAVATOR", WALKER}, {"WHEEL LOADER", LOADER}, {"BACKHOE LOADER", BACKHOE},
+        {"EXCAVATOR", EXCAVATOR},     {"HEAVY EXCAVATOR", EXCAVATOR}, {"WALKING EXCAVATOR", WALKER}, {"WHEEL LOADER", LOADER}, {"BACKHOE LOADER", BACKHOE},
         {"MOTOR GRADER", GRADER},     {"BULLDOZER", DOZER},          {"CRAWLER DOZER", DOZER}, {"DUMP TRUCK", TRUCK},
         {"HAUL TRUCK", TRUCK},        {"SITE CAR", CAR},             {"CREW WAGON", CAR},      {"TRUCK CRANE", CRANE},
         {"MOBILE CRANE", CRANE},      {"RECOVERY CRANE", RECOVERY},  {"TRANSPORTER", TRANSPORTER},

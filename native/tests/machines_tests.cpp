@@ -184,7 +184,7 @@ int main(int argc, char** argv) {
         std::printf("%s: %u meshes; %d differ in material, %d in place, %d in geometry\n", name.c_str(), nm, bad_mat, bad_matrix, bad_geo);
         fails += bad_mat + bad_matrix + bad_geo + (order.size() != nm);
     }
-    // The fleet at its spawn spots on a plain 2 m high: all 16 machines and their 4 hooks, trailer and 3 rope sets placed,
+    // The fleet at its spawn spots on a plain 2 m high: all 17 machines and their 4 hooks, trailer and 3 rope sets placed,
     // each standing above the ground (the ropes, posed in world space, at the origin), every draw's matrix finite.
     {
         struct Flat {
@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
         for (const auto& p : fl->placed) low += p.root.e[13] < 2 && p.name.find("ropes") == std::string::npos;
         std::printf("fleet: %u machines, %zu rigs placed, %zu draws (%zu not finite, %zu rigs under the ground)\n", fl->machines, fl->placed.size(),
                     draws.size(), bad, low);
-        fails += int(!fl->errors.empty()) + (fl->machines != 16) + (fl->placed.size() != 24) + int(bad) + int(low) + draws.empty();
+        fails += int(!fl->errors.empty()) + (fl->machines != 17) + (fl->placed.size() != 25) + int(bad) + int(low) + draws.empty();
     }
     std::printf(fails ? "machines: %d FAILED\n" : "machines: all passed\n", fails);
     return fails ? 1 : 0;

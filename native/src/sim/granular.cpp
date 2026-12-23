@@ -46,7 +46,7 @@ GrainParams grain::params() {
 
 // ---------------------------------------------------------------- BucketShape
 
-BucketShape::BucketShape(const std::vector<double>& tris, bool open_) : open(open_) {
+BucketShape::BucketShape(const std::vector<double>& tris, bool open_, bool covered) : open(open_) {
     const size_t nv = tris.size() / 3;
     double x0 = INF, x1 = -INF;
     for (size_t i = 0; i < nv; ++i) { x0 = jmin(x0, tris[i * 3]); x1 = jmax(x1, tris[i * 3]); }
@@ -137,7 +137,7 @@ BucketShape::BucketShape(const std::vector<double>& tris, bool open_) : open(ope
     for (int iz = 0; iz < H; ++iz)
         for (int iy = 0; iy < W; ++iy)
             if (in_hull_exact(gy0 + iy * res, gz0 + iz * res)) hull_mask[size_t(iz) * W + size_t(iy)] = 1;
-    build_cavity(e0, e1);
+    build_cavity(e0, e1, covered);
     double cells = 0;
     for (const uint8_t v : cavity) cells += v;
     cavity_volume = cells * res * res * 2 * half_w;
@@ -156,7 +156,7 @@ double BucketShape::dist_at(double y, double z) const {
     return (D[c] * (1 - ty) + D[c + 1] * ty) * (1 - tz) + (D[c + W] * (1 - ty) + D[c + W + 1] * ty) * tz;
 }
 
-void BucketShape::build_cavity(const Vec2& e0, const Vec2& e1) {
+void BucketShape::build_cavity(const Vec2& e0, const Vec2& e1, bool covered) {
     const int W = gw, H = gh;
     const long WH = long(W) * H;
     std::vector<uint8_t> wall(size_t(WH), 0);
@@ -198,6 +198,7 @@ void BucketShape::build_cavity(const Vec2& e0, const Vec2& e1) {
             if (wall[size_t(j)] == 0) queue.push_back(j);
         }
     }
+    if (covered) return;
     // Keep only what can see out of the mouth.
     for (long c = 0; c < WH; ++c) {
         if (!cavity[size_t(c)]) continue;
@@ -476,8 +477,8 @@ GranularSim<T>::GranularSim(T& terrain, std::unique_ptr<GrainBackend> backend) :
 }
 
 template <class T>
-Bucket& GranularSim<T>::attach_bucket(const Mat4& world, const std::vector<double>& tris, bool open) {
-    buckets_.push_back(std::make_unique<Bucket>(world, int(buckets_.size()) + 1, BucketShape(tris, open)));
+Bucket& GranularSim<T>::attach_bucket(const Mat4& world, const std::vector<double>& tris, bool open, bool covered) {
+    buckets_.push_back(std::make_unique<Bucket>(world, int(buckets_.size()) + 1, BucketShape(tris, open, covered)));
     shapes_dirty_ = true;
     return *buckets_.back();
 }

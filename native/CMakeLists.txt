@@ -317,6 +317,11 @@ add_executable(dirt_trencher_tests tests/trencher_tests.cpp)
 target_link_libraries(dirt_trencher_tests PRIVATE dirt_sim dirt_models)
 add_test(NAME trencher COMMAND dirt_trencher_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models)
 
+# The heavy excavator (the native game's own) digging, dumping and driving: its rig, its load, the earth kept, the machine steady.
+add_executable(dirt_excavator90_tests tests/excavator90_tests.cpp)
+target_link_libraries(dirt_excavator90_tests PRIVATE dirt_sim dirt_models)
+add_test(NAME excavator90 COMMAND dirt_excavator90_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --highland)
+
 # The wheel loader digging, loading and pushing a truck in the native loop, against the browser's own (loader_ref.f64).
 add_executable(dirt_loader_tests tests/loader_tests.cpp)
 target_link_libraries(dirt_loader_tests PRIVATE dirt_sim dirt_models)
@@ -424,11 +429,11 @@ set(_dirt_labels
   "water_init:parity" "ground_colour:parity" "forest:parity" "js_pow:parity" "js_math:parity" "machines:parity"
   "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
   "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"
-  "walker:parity" "dozer:parity" "dozer_ride_trench:invariants" "dozer_ride_work:invariants" "dozer_ride_pit:invariants" "trencher:invariants" "loader:parity|invariants" "grader:parity" "backhoe:parity" "crane:parity"
+  "walker:parity" "dozer:parity" "dozer_ride_trench:invariants" "dozer_ride_work:invariants" "dozer_ride_pit:invariants" "trencher:invariants" "excavator90:invariants" "loader:parity|invariants" "grader:parity" "backhoe:parity" "crane:parity"
   "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit" "gpu_requirements:unit" "quality:unit" "loading:unit"
   "gpu:gpu|unit" "gpu_slump:gpu|invariants" "gpu_water:gpu|parity|invariants" "gpu_grains:gpu|parity|invariants"
   "gpu_world:gpu|invariants" "water_bench:bench|gpu" "slump_bench:bench|gpu" "app_smoke:app" "app_smoke_machines:app"
-  "app_smoke_drive:app" "app_smoke_trencher:app" "app_smoke_garage:app" "app_smoke_ui_scale:app" "app_smoke_low:app|gpu" "app_smoke_lake:app|gpu" "app_smoke_map:app" "app_smoke_mission:app" "app_smoke_net:app|net" "app_smoke_diag:app" "app_bench:app|bench")
+  "app_smoke_drive:app" "app_smoke_trencher:app" "app_smoke_excavator90:app" "app_smoke_garage:app" "app_smoke_ui_scale:app" "app_smoke_low:app|gpu" "app_smoke_lake:app|gpu" "app_smoke_map:app" "app_smoke_mission:app" "app_smoke_net:app|net" "app_smoke_diag:app" "app_bench:app|bench")
 foreach(_entry IN LISTS _dirt_labels)
   string(REPLACE ":" ";" _parts "${_entry}")
   list(GET _parts 0 _name)

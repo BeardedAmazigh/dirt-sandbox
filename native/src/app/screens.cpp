@@ -472,6 +472,7 @@ const std::map<std::string, About>& about() {
         {"BACKHOE LOADER", {"DIG \xC2\xB7 LOAD", "Two machines in one: a loader bucket at the front, a digging arm at the back. Turn the seat to change ends, and put the stabilisers down before you dig."}},
         {"BULLDOZER", {"PUSH", "The heavyweight. Drop the blade and shove whole banks of earth across the site. Its steel tracks grip hard on slopes and press ruts into the ground they cross."}},
         {"CRAWLER DOZER", {"PUSH", "A small, nimble dozer on narrow tracks, for tidy grading, trimming banks and tight corners."}},
+        {"HEAVY EXCAVATOR", {"DIG \xC2\xB7 HEAVY", "Ninety tonnes on wide tracks. Its bucket takes nearly twice the crawler excavator's and its arm pushes three times as hard, but it swings, digs and travels slower: for deep pits and for filling the big truck."}},
         {"CHAIN TRENCHER", {"TRENCH", "A digging chain on a long boom. Lower it into the ground and back away: it cuts a narrow trench up to 1.9 m deep and lays the earth in a row on either side. The deeper it digs, the slower it goes."}},
         {"MOTOR GRADER", {"GRADE", "A long blade slung under the frame, to cut and level roads. Angle it, bank it, slide it sideways, and rip hard ground with the ripper at the back."}},
         {"DUMP TRUCK", {"HAUL", "A six-wheeled tipper. Get it loaded, drive the dirt to where it is needed and raise the body to dump it."}},

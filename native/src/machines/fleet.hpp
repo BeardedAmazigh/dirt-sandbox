@@ -11,6 +11,7 @@
 #include "machines/crane_rig.hpp"
 #include "machines/dozer_rig.hpp"
 #include "machines/excavator_rig.hpp"
+#include "machines/excavator90_rig.hpp"
 #include "machines/grader_rig.hpp"
 #include "machines/loader_rig.hpp"
 #include "machines/recovery_rig.hpp"
@@ -56,6 +57,7 @@ struct Fleet {
     std::optional<RecoveryRig> recovery;
     std::optional<TransporterRig> transporter;
     std::optional<WalkerRig> walker;
+    std::optional<ExcavatorRig> excavator90;  // the heavy excavator, and
     std::optional<TrencherRig> trencher;  // the native game's own (no such machine in the browser)
 
     std::vector<Placed> placed;
@@ -89,7 +91,8 @@ struct Fleet {
     }
 };
 
-/// Where the trencher starts: x, z, heading.
+/// Where the native game's own machines start: x, z, heading.
+inline constexpr double EXCAVATOR90_SPOT[3] = {38, 27, std::numbers::pi * 0.75};
 inline constexpr double TRENCHER_SPOT[3] = {40, -14, std::numbers::pi * 0.25};
 
 namespace fleet_detail {
@@ -211,6 +214,9 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, 
     if ((f.trencher = load_trencher_rig(own + "/trencher.glb", &err)))
         place("trencher", f.trencher->rig, body(TRENCHER_SPOT[0], h(TRENCHER_SPOT[0], TRENCHER_SPOT[1]) + TrencherRig::RIDE + 0.25, TRENCHER_SPOT[1], TRENCHER_SPOT[2]));
     else failed("trencher", err);
+    if ((f.excavator90 = load_excavator90_rig(own + "/excavator90.glb", &err)))  // as the excavator, RIDE_HEIGHT + 0.3 up
+        place("excavator90", f.excavator90->rig, body(EXCAVATOR90_SPOT[0], h(EXCAVATOR90_SPOT[0], EXCAVATOR90_SPOT[1]) + 0.6 + 0.3, EXCAVATOR90_SPOT[1], EXCAVATOR90_SPOT[2]));
+    else failed("excavator90", err);
 
     for (const auto& p : f.placed)
         if (p.name.find("hook") == std::string::npos && p.name.find("trailer") == std::string::npos &&

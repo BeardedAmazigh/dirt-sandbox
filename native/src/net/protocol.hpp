@@ -14,7 +14,7 @@
 namespace net {
 
 /// Bumped whenever a message changes: a guest on another version is told to update.
-constexpr uint8_t kVersion = 2;  // 2: the chain trencher joined the machines
+constexpr uint8_t kVersion = 3;  // 2: the chain trencher joined the machines; 3: the heavy excavator
 constexpr uint8_t kAll = 255;
 constexpr uint8_t kNobody = 255;
 

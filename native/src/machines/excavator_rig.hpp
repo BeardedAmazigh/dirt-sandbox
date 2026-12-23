@@ -23,6 +23,7 @@ struct ExcavatorRig {
         int obj = -1, parent = -1, end_obj = -1;
         Vec3 base, end_local;
         double len0 = 0;
+        int rod = -1;  // a rod of its own, reaching back from the far pin (else the one mesh stretches between the pins)
     };
     std::vector<Cyl> cyls;
     Vec3 pS, rS, b0_local, j_prev;
@@ -32,6 +33,8 @@ struct ExcavatorRig {
     // points; the bucket's width (excavatorModel.ts mouthLocal, openingLocal, bucketWidth).
     Vec3 mouth_local, opening_local;
     double bucket_width = 0;
+    // The bucket as the earth meets it, where not its own mesh: triangles in its frame (x, y, z a vertex).
+    std::vector<double> bucket_shell;
     // The tracks as the physics sees them (RigTracks): ground contacts (machine space, y 0) under each
     // roller, idler and sprocket; the shoe's width; the idler (front) and sprocket (rear) centres and the
     // track's outer radius round them.
@@ -53,6 +56,7 @@ struct ExcavatorRig {
     std::vector<double> cum;
     double loop_len = 0, pitch = 0, half_span = 0;
     int n_shoes = 0, chain = -1;
+    bool links = false;  // the shoes are chain links, each from pin to pin with its outside up (else centred on the loop, outside down)
 
     static double pitch_of(const Vec3& v) { return js::atan2(v.y, v.z); }
     static Vec3& enlarge(Vec3& v) {
@@ -107,7 +111,12 @@ struct ExcavatorRig {
             Node& o = rig.at(cy.obj);
             o.position = cy.base;
             o.quaternion.set_from_unit_vectors(Vec3{0, 0, 1}, t2.normalize());
-            o.scale.set(1, 1, len / cy.len0);
+            if (cy.rod >= 0) {
+                rig.at(cy.rod).position = t;
+                rig.at(cy.rod).quaternion = o.quaternion;
+            } else {
+                o.scale.set(1, 1, len / cy.len0);
+            }
         }
     }
     void sample(double u, Vec2& out, Vec2& tan) const {
@@ -134,7 +143,13 @@ struct ExcavatorRig {
             for (int k = 0; k < n_shoes; ++k) {
                 Vec2 p2, t2;
                 sample(k * pitch + ph, p2, t2);
-                const double ang = js::atan2(t2.y, -t2.x);
+                double ang = js::atan2(t2.y, -t2.x);
+                if (links) {
+                    Vec2 q2;
+                    sample((k + 1) * pitch + ph, q2, t2);
+                    ang = -js::atan2(q2.y - p2.y, q2.x - p2.x);
+                    p2.add(q2).multiply_scalar(0.5);
+                }
                 Quat q;
                 q.set_from_axis_angle(Vec3{1, 0, 0}, ang);
                 Mat4 m;

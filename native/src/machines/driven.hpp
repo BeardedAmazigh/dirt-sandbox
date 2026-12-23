@@ -7,7 +7,8 @@
 // their Fleet placements (hook blocks and the trailer included) moved to their bodies each frame. They share one
 // register of machines being pushed by a tool (machineContact.ts), and one Stones (stones.ts). As in main.ts: the
 // TC-16's hook takes hold of no machine, the recovery crane's hooks not of the truck cranes' hook blocks nor
-// theirs of its hooks, and the transporter carries what stands on its deck. Last, the native game's own chain trencher.
+// theirs of its hooks, and the transporter carries what stands on its deck. Last, the native game's own
+// chain trencher and heavy excavator.
 #pragma once
 
 #include "machines/backhoe.hpp"
@@ -114,6 +115,8 @@ public:
         if (fleet.wagon) add("wagon", std::make_unique<Car>(world, *fleet.wagon, crew_wagon(), -16, -12, -PI * 0.75));
         if (fleet.walker) add("walker", std::make_unique<Excavator>(world, *fleet.walker, -4, -14, PI * 0.15, walker_spec()));
         if (fleet.trencher) add("trencher", std::make_unique<Trencher>(world, stones_, *fleet.trencher, TRENCHER_SPOT[0], TRENCHER_SPOT[1], TRENCHER_SPOT[2]));
+        if (fleet.excavator90)
+            add("excavator90", std::make_unique<Excavator>(world, *fleet.excavator90, EXCAVATOR90_SPOT[0], EXCAVATOR90_SPOT[1], EXCAVATOR90_SPOT[2], excavator90_spec()));
         // Who takes hold of what (main.ts).
         TruckCrane* tc16 = nullptr;
         std::vector<TruckCrane*> cranes;
@@ -195,6 +198,42 @@ public:
 
     /// main.ts WALKER_SPEC.
     static ExcavatorSpec walker_spec() { return {"WALKING EXCAVATOR", "STRIDER", 100000, 12000, 640000, 480000, 65}; }
+    /// The heavy excavator: 90 t with its arm (17 t) and bucket (5 t). As far as its joints go nothing of the arm touches
+    /// (art/HeavyExcavator_90T checks it); everything moves slower than the EX-22's.
+    static ExcavatorSpec excavator90_spec() {
+        ExcavatorSpec s;
+        s.name = "HEAVY EXCAVATOR";
+        s.model = "EX-90";
+        s.mass = 68000;
+        s.arm_mass = 17000;
+        s.arm_force = 460000;
+        s.swing_torque = 420000;
+        s.travel_scale = 1.1;
+        s.joints = {{{0, 0, 20, 14}, {-42, 58, 14, 24}, {-125, -32, 18, 32}, {-150, 3, 32, 60}}};
+        ExcavatorBuild& b = s.build;
+        b.drive = 90.0 / 26;  // the weight on the tracks over the EX-22's
+        b.grip_ease = 4;
+        b.frame_mass = 11000;
+        b.car_mass = 8000;
+        b.house_mass = 38000;
+        b.bucket_mass = 5000;
+        b.frame_r = 0.42;
+        b.car_y = 0.53;
+        b.car_half[0] = 0.32;
+        b.car_half[1] = 1.15;
+        b.house_half[0] = 1.75;
+        b.house_half[1] = 0.95;
+        b.house_half[2] = 2.9;
+        b.house_at[0] = 1.95;
+        b.house_at[1] = -1.45;
+        b.boom_r = 0.5;
+        b.stick_r = 0.42;
+        b.bucket_scale = 1.7;
+        b.full_load = 4.7;
+        b.belly_y = 0.12;
+        b.belly_scale = 1.4;
+        return s;
+    }
 
 private:
     Fleet& fleet_;

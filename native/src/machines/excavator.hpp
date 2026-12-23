@@ -41,6 +41,21 @@
 
 namespace machines {
 
+/// What the tracked excavator's body is, where the browser has it fixed for the EX-22: the defaults are those numbers.
+struct ExcavatorBuild {
+    double drive = 1;  // the suspension, the travel motors, the brakes and the belts' mass, over the EX-22's
+    /// How gently the grousers' resistance sets in with slip, over the EX-22's: at a greater weight and height it would
+    /// overshoot from one step to the next, and the machine tremble where it stands.
+    double grip_ease = 1;
+    double frame_mass = 4000, car_mass = 5000, house_mass = 9000, bucket_mass = 1400;  // kg (frame: each track's)
+    double frame_r = 0.3;                                                             // the tracks' capsules
+    double car_y = 0.23, car_half[2] = {0.18, 1.2};                                   // the car body: middle's height; half height, half length
+    double house_half[3] = {1.25, 0.6, 1.5}, house_at[2] = {1.0, -0.4};               // y, z
+    double boom_r = 0.32, stick_r = 0.24;                                             // as they meet other machines
+    double bucket_scale = 1, full_load = 1.4;                                         // m³ whose weight the arm bears
+    double belly_y = -0.05, belly_scale = 1;                                          // the car body's underside, and its length
+};
+
 /// ExcavatorSpec: what sets one excavator apart from another.
 struct ExcavatorSpec {
     std::string name = "EXCAVATOR", model = "EX-22";
@@ -49,6 +64,9 @@ struct ExcavatorSpec {
     /// Travel and turning speed (and the ramp and power that reach them) over the browser's: 1 in the parity
     /// tests; the native game's excavator runs at 1.3 (a tuning the player asked for).
     double travel_scale = 1;
+    ExcavatorBuild build{};
+    struct Reach { double min, max, speed, accel; };  // deg, deg/s, deg/s²
+    std::optional<std::array<Reach, 4>> joints{};     // swing (its reach unused), boom, stick, bucket
 };
 
 namespace excavator_detail {
@@ -62,7 +80,7 @@ struct Travel {
 };
 constexpr Travel TRAVEL{};
 constexpr double ARC_CONTACTS[3] = {35, 60, 82};
-constexpr double ARC_STIFF = 3, ARC_LATERAL = 0.15, BELLY_Y = -0.05, SINK_PRESSURE = 80000, SHEAR_SAT = 4;
+constexpr double ARC_STIFF = 3, ARC_LATERAL = 0.15, SINK_PRESSURE = 80000, SHEAR_SAT = 4;
 struct Soil { double c, tan_phi, K, dig; };
 constexpr Soil COMPACT{9000, 0.65, 0.035, 0.02}, LOOSE{2500, 0.62, 0.05, 0.06}, ROCK{0, 0.6, 0.01, 0};
 }  // namespace excavator_detail
@@ -112,6 +130,7 @@ private:
         : rig(r), spec(std::move(s)), bucket_h(attach(world.grains(), r)), walker_(walker), world_(world), phys_(world.physics()),
           terrain_(world.terrain()), grains_(world.grains()) {
         using namespace excavator_detail;
+        const ExcavatorBuild& B = spec.build;
         random = [rng = sim::grain::Rng(0x5eed)]() mutable { return rng(); };
         tip_local_ = r.tip_local;
         mouth_local_ = r.mouth_local;
@@ -142,19 +161,21 @@ private:
         const auto idl = r.idler, spr = r.sprocket;
         if (!walker) {
         tip_base_ = half_span + shoe_w / 2;
-        const double frame_r = 0.3, frame_y = -RIDE_HEIGHT + 0.36 + frame_r;
+        const double frame_r = B.frame_r, frame_y = -RIDE_HEIGHT + 0.36 + frame_r;
         const double frame_half = (idl.z - spr.z) / 2 - 0.25, frame_z = (idl.z + spr.z) / 2;
         const float s2 = float(0.7071067811865476);
         for (double side : {-1.0, 1.0}) {
             DirtColliderDesc c{DIRT_SHAPE_CAPSULE, {float(frame_half), float(frame_r), 0}, {float(side * half_span), float(frame_y), float(frame_z)},
-                               {s2, 0, 0, s2}, 1, 0.05f, 0, DIRT_MASS_GIVEN, 4000, 1, groups::vehicle, nullptr, 0, 0};
+                               {s2, 0, 0, s2}, 1, 0.05f, 0, DIRT_MASS_GIVEN, float(B.frame_mass), 1, groups::vehicle, nullptr, 0, 0};
             must(phys_.add_collider(body, c));
         }
         car_w_ = three::jmax(0.5, half_span - shoe_w / 2 - 0.08);
-        DirtColliderDesc cb{DIRT_SHAPE_ROUND_CUBOID, {float(car_w_ - 0.1), 0.18f, 1.2f}, {0, 0.23f, 0}, {0, 0, 0, 1}, 1, 0.3f, 0,
-                            DIRT_MASS_GIVEN, 5000, 1, groups::vehicle, nullptr, 0, 0.1f};
+        DirtColliderDesc cb{DIRT_SHAPE_ROUND_CUBOID, {float(car_w_ - 0.1), float(B.car_half[0]), float(B.car_half[1])}, {0, float(B.car_y), 0}, {0, 0, 0, 1}, 1, 0.3f, 0,
+                            DIRT_MASS_GIVEN, float(B.car_mass), 1, groups::vehicle, nullptr, 0, 0.1f};
         must(phys_.add_collider(body, cb));
-        DirtColliderDesc hc{DIRT_SHAPE_CUBOID, {1.25f, 0.6f, 1.5f}, {0, 1.0f, -0.4f}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_GIVEN, 9000, 1,
+        house_off_ = Vec3{0, B.house_at[0], B.house_at[1]};
+        DirtColliderDesc hc{DIRT_SHAPE_CUBOID, {float(B.house_half[0]), float(B.house_half[1]), float(B.house_half[2])},
+                            {0, float(house_off_.y), float(house_off_.z)}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_GIVEN, float(B.house_mass), 1,
                             groups::vehicle, nullptr, 0, 0};
         house_collider = must(phys_.add_collider(body, hc));
         }
@@ -162,7 +183,7 @@ private:
         // The kinematic bucket: a ball behind the cavity first, then the bucket's whole shell.
         DirtBodyDesc kd{DIRT_BODY_KINEMATIC_POSITION, {0, 0, 0}, {0, 0, 0, 1}, {0, 0, 0}, {0, 0, 0}, 0, 0, 0, 1};
         bucket_body = must(phys_.add_body(kd));
-        const double ks = walker ? WalkerRig::SCALE : 1;
+        const double ks = walker ? WalkerRig::SCALE : B.bucket_scale;
         Vec3 back = mouth_local_;
         back.add_scaled(opening_local_, -0.4 * ks);
         DirtColliderDesc ball{DIRT_SHAPE_BALL, {float(0.38 * ks), 0, 0}, {float(back.x), float(back.y), float(back.z)}, {0, 0, 0, 1}, 1, 0.5f, 0,
@@ -194,6 +215,14 @@ private:
                 }
             }
         dig_scale_ = three::jmax(1, bucket_capacity() / STD_BUCKET);
+        if (spec.joints) {
+            Joint* all[4] = {&swing, &boom_j, &stick_j, &bucket_j};
+            for (size_t k = 0; k < 4; ++k) {
+                const auto& r = (*spec.joints)[k];
+                const double at = all[k]->angle / DEG;
+                *all[k] = k == 0 ? joint(at, -1e9, 1e9, r.speed, r.accel) : joint(at, r.min, r.max, r.speed, r.accel);
+            }
+        }
         if (spec.bucket_open) bucket_j.max = *spec.bucket_open * DEG;
         // Boulders and logs meet the bucket's whole shell, not just a ball at its back.
         if (const auto hull = bucket_h.hull_points(); !hull.empty()) {
@@ -283,7 +312,7 @@ public:
         boom_mid.add(world_pos(rig.stick)).multiply_scalar(0.5).apply_matrix4(inv);
         Vec3 bucket_at = world_pos(rig.bucket);
         bucket_at.apply_matrix4(inv);
-        const double bucket_mass = 1400 + three::jmin(load(), bucket_capacity()) * 1700;
+        const double bucket_mass = spec.build.bucket_mass + three::jmin(load(), bucket_capacity()) * 1700;
         const double m = spec.arm_mass + bucket_mass;
         b.multiply_scalar(total_mass).add_scaled(boom_mid, spec.arm_mass).add_scaled(bucket_at, bucket_mass).divide_scalar(total_mass + m);
         b.y = 0;
@@ -326,6 +355,7 @@ private:
     static sim::Bucket& attach(Grains& grains, ExcavatorRig& r) {
         const Mat4 id;
         r.rig.update_world(&id);
+        if (!r.bucket_shell.empty()) return grains.attach_bucket(r.rig.at(r.bucket).world, r.bucket_shell, false, true);
         Mat4 inv = r.rig.at(r.bucket).world;
         inv.invert();
         std::vector<double> tris;
@@ -521,7 +551,8 @@ inline void Excavator::tracks(double dt, const Input& in) {
     right.apply_quaternion(rot);
     int n_bottom = 0;
     for (const auto& c : contacts_) n_bottom += c.bottom ? 1 : 0;
-    const double kN = (SUSP_K * 12) / n_bottom, cN = (SUSP_C * 12) / n_bottom;
+    const double drive = spec.build.drive;
+    const double kN = (SUSP_K * drive * 12) / n_bottom, cN = (SUSP_C * drive * 12) / n_bottom;
     const double area = shoe_width_ * seg_len_;
 
     // 1. Normal loads and ground properties at each contact (the rays all cast at once: nothing between
@@ -620,7 +651,7 @@ inline void Excavator::tracks(double dt, const Input& in) {
                 }
             }
             if (c.ct->bottom) {
-                plough(c.normal, slip_l, slip_t, pl_);
+                plough(c.normal, slip_l / spec.build.grip_ease, slip_t / spec.build.grip_ease, pl_);
                 fl += pl_[0];
                 ft += pl_[1];
             }
@@ -631,12 +662,12 @@ inline void Excavator::tracks(double dt, const Input& in) {
         for (int si = 0; si < 2; ++si) {
             const double v = belt[si];
             const double f_max =
-                travelling ? three::jmin(TRAVEL.motor_force, TRAVEL.power * travel_k / three::jmax(std::fabs(v), 0.4)) : TRAVEL.brake_force;
+                travelling ? three::jmin(TRAVEL.motor_force * drive, TRAVEL.power * drive * travel_k / three::jmax(std::fabs(v), 0.4)) : TRAVEL.brake_force * drive;
             const double e = belt_cmd_[si] - v;
-            belt_hold_[si] = three::clamp(belt_hold_[si] + e * h, -f_max / TRAVEL.hold, f_max / TRAVEL.hold);
-            const double motor = three::clamp(TRAVEL.stiffness * e + TRAVEL.hold * belt_hold_[si], -f_max, f_max);
+            belt_hold_[si] = three::clamp(belt_hold_[si] + e * h, -f_max / (TRAVEL.hold * drive), f_max / (TRAVEL.hold * drive));
+            const double motor = three::clamp(TRAVEL.stiffness * drive * e + TRAVEL.hold * drive * belt_hold_[si], -f_max, f_max);
             const double internal = TRAVEL.internal * side_load[si] * js::tanh(v / 0.05);
-            belt[si] += ((motor - internal - ground[si]) / TRAVEL.belt_mass) * h;
+            belt[si] += ((motor - internal - ground[si]) / (TRAVEL.belt_mass * drive)) * h;
         }
     }
     for (int si = 0; si < 2; ++si) belt_travel[si] += belt[si] * dt;
@@ -681,7 +712,7 @@ inline void Excavator::belly(const Vec3& pos, const Quat& rot, const Vec3& fwd, 
     if (up.y < 0.5) return;
     for (double lz : {-1.65, -0.9, 0.0, 0.9, 1.65})
         for (double lx : {-0.5, 0.5}) {
-            Vec3 p{lx * car_w_, BELLY_Y, lz};
+            Vec3 p{lx * car_w_, spec.build.belly_y, lz * spec.build.belly_scale};
             p.apply_quaternion(rot).add(pos);
             if (!Terrain::in_bounds(p.x, p.z, 3)) continue;
             const double ground = tr.height_at(p.x, p.z);
@@ -730,7 +761,7 @@ inline void Excavator::arm_forces(double dt) {
     Vec3 boom_mid = world_pos(rig.stick);
     boom_mid.add(world_pos(rig.boom)).multiply_scalar(0.5);
     const Vec3 bucket_at = world_pos(rig.bucket);
-    double bucket_mass = 1400 + three::jmin(load(), 1.4) * 1700;
+    double bucket_mass = spec.build.bucket_mass + three::jmin(load(), spec.build.full_load) * 1700;
     const double ground = terrain_.height_at(bucket_at.x, bucket_at.z);
     bucket_mass *= three::clamp((bucket_at.y - ground) / 0.6, 0, 1);
     const Vec3 com = world_com();
@@ -815,8 +846,8 @@ inline bool Excavator::prop_reaction(double dt) {
 inline bool Excavator::machine_reaction(double dt) {
     if (push_shapes_.empty()) {
         PushShape bk{"bucket", {DIRT_QUERY_COLLIDER_SHAPE, {0, 0}, bucket_collider, {}, {}}, {}, {}};
-        PushShape bm{"boom", {DIRT_QUERY_CAPSULE, {1, 0.32f}, DIRT_NONE, {}, {}}, {}, {}};
-        PushShape sk{"stick", {DIRT_QUERY_CAPSULE, {1, 0.24f}, DIRT_NONE, {}, {}}, {}, {}};
+        PushShape bm{"boom", {DIRT_QUERY_CAPSULE, {1, float(spec.build.boom_r)}, DIRT_NONE, {}, {}}, {}, {}};
+        PushShape sk{"stick", {DIRT_QUERY_CAPSULE, {1, float(spec.build.stick_r)}, DIRT_NONE, {}, {}}, {}, {}};
         push_shapes_ = {bk, bm, sk};
         push_.emplace(phys_, pushed, spec.arm_force, std::vector<DirtBody>{body, bucket_body});
     }
@@ -839,8 +870,8 @@ inline bool Excavator::machine_reaction(double dt) {
         capsule_pose(f, t, ps.pos, ps.rot);
         ps.shape.half[0] = float(three::jmax(0.05, (len - 2 * inset) / 2));
     };
-    seg(bm, a, b, 0.32);
-    seg(sk, b, c, 0.24);
+    seg(bm, a, b, spec.build.boom_r);
+    seg(sk, b, c, spec.build.stick_r);
     const PushResult r = push_->step(push_shapes_, dt);
     if (r.force.length_sq() < 1e-6) return false;
     return arm_reaction(r.force, r.at, dt) || r.stall;

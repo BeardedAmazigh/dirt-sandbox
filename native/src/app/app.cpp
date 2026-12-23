@@ -830,6 +830,17 @@ void App::read_keys() {
         controls_.throttle = driven_->active().trencher->boom > 20 * std::numbers::pi / 180 ? -1 : 0;
         return;
     }
+    if (opt_.drive && driven_->active().name == "excavator90") {  // it digs: out, down, in, rolled up and lifted (deg, till frame)
+        constexpr double POSES[5][4] = {{20, -65, -60, 270}, {9, -70, -55, 400}, {13, -100, -75, 520}, {16, -105, -89, 580}, {35, -105, -108, 1e9}};
+        const auto& x = *driven_->active().excavator;
+        size_t p = 0;
+        while (double(frames_) > POSES[p][3]) ++p;
+        auto lever = [](double to, double rad) { return std::clamp((to - rad * 180 / std::numbers::pi) / 4, -1.0, 1.0); };
+        controls_.boom = lever(POSES[p][0], x.boom_j.angle);
+        controls_.stick = lever(POSES[p][1], x.stick_j.angle);
+        controls_.bucket = lever(POSES[p][2], x.bucket_j.angle);
+        return;
+    }
     if (opt_.drive) {
         controls_.throttle = 1;
         controls_.steer = 0.25;  // D a quarter: a gentle turn, clear of the HT-30
@@ -1385,7 +1396,7 @@ void App::world_overlay() {
         }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; every machine drives: excavators, loaders, dozers, grader, trucks, cars, cranes, transporter, walker, trencher");
+    ImGui::TextDisabled("Scripted scene: a trench dug into the river, its spoil heaped, grains poured; every machine drives: excavators, loaders, dozers, grader, trucks, cars, cranes, transporter, walker, trencher, heavy excavator");
     ImGui::TextDisabled("W/S throttle  A/D steer  E/Q swing/slew/tilt  I/K boom/blade/tip/ramps  J/L stick/hoist  U/O bucket/pitch/grab  T/G push/stabilisers/outriggers  B/N ripper  C seat  V/Tab next machine  Mouse drag orbit  wheel zoom  X contours  F1 overlay  F2 vsync  Esc quit");
     ImGui::End();
 }
@@ -1418,11 +1429,13 @@ void App::smoke_checks() {
     }
     // --drive: the first machine drove off under its own power, and the camera went with it.
     if (opt_.drive && !net_run) {
-        expect(driven_ && driven_->size() == 16, std::format("{} driving machines", driven_ ? driven_->size() : 0));
+        expect(driven_ && driven_->size() == 17, std::format("{} driving machines", driven_ ? driven_->size() : 0));
         if (driven_) {
             const double d = machines::Driven::travelled(driven_->active());
             if (const auto* x = driven_->active().trencher)
                 expect(d > 0.5 && x->moved > 1 && x->depth > 0.8, std::format("the trencher went {:.1f} m, {:.2f} m deep, {:.1f} m3 dug", d, x->depth, x->moved));
+            else if (driven_->active().name == "excavator90")
+                expect(driven_->active().excavator->load() > 2, std::format("the heavy excavator lifted {:.2f} m3", driven_->active().excavator->load()));
             else expect(d > (driven_->active().excavator ? 3 : 5), std::format("the {} drove {:.1f} m", driven_->active().name, d));  // tracks: 1.5 m/s at most
             for (const auto& e : driven_->entries())
                 if (&e != &driven_->active())
@@ -1507,7 +1520,7 @@ void App::smoke_checks() {
     expect(rs.boulders >= (mapgen::highland() ? 180u : 190u) && rs.rocks == 85 && (landscape || (rs.rocks_drawn > 0 && capture_.rock_pixels > 50)),
            std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));
     expect(rs.far_triangles == 180000, std::format("far terrain: {} triangles", rs.far_triangles));
-    expect(rs.machines == 16 && rs.machine_instances > 300 && rs.machine_meshes > 200,
+    expect(rs.machines == 17 && rs.machine_instances > 300 && rs.machine_meshes > 200,
            std::format("{} machines, {} meshes, {} placed", rs.machines, rs.machine_meshes, rs.machine_instances));
     expect(!opt_.look || landscape || (rs.machine_draws > 0 && rs.machine_shadow_draws > 0 && capture_.machine_pixels > 2000),
            std::format("looking at the machines: {} draws, {} into the shadow map, {} machine pixels", rs.machine_draws,

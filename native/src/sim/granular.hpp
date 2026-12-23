@@ -88,8 +88,9 @@ public:
     bool ok = false, open = false;
     double y0 = 0, y1 = 0, z0 = 0, z1 = 0;
 
-    /// From the bucket's triangles (x, y, z per vertex, three vertices a triangle) in its own frame.
-    BucketShape(const std::vector<double>& tris, bool open);
+    /// From the bucket's triangles (x, y, z per vertex, three vertices a triangle) in its own frame. `covered`: what lies
+    /// under a plate reaching over the mouth is in the bucket too (its triangles are then the plain shell, no hinges).
+    BucketShape(const std::vector<double>& tris, bool open, bool covered = false);
     double dist_at(double y, double z) const;
     bool in_hull(double y, double z) const;
     bool inside(double y, double z) const;
@@ -106,7 +107,7 @@ public:
 
 private:
     bool in_hull_exact(double y, double z) const;
-    void build_cavity(const Vec2& e0, const Vec2& e1);
+    void build_cavity(const Vec2& e0, const Vec2& e1, bool covered);
 };
 
 class GranularSimBase;
@@ -212,7 +213,7 @@ public:
     /// Clods made since the last take (the renderer takes them).
     std::vector<ClodEvent> clods;
 
-    Bucket& attach_bucket(const Mat4& world, const std::vector<double>& tris, bool open = false);
+    Bucket& attach_bucket(const Mat4& world, const std::vector<double>& tris, bool open = false, bool covered = false);
     Bed& attach_bed(const Mat4& world, const BedSpec& spec);
     Bucket& bucket(size_t k) { return *buckets_[k]; }
     Bed& bed(size_t k) { return *beds_[k]; }

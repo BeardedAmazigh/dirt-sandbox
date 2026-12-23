@@ -1436,11 +1436,11 @@ def metadata(rep, solids):
     contacts = [[round(TRACK_L * s, 3), 0, round(f, 3)] for _, s in SIDES for f in ROLLERS + [IDLER[0], SPROCKET[0]]]
     return {
         "name": "HEAVY EXCAVATOR", "model": "EX-90", "asset": NAME + ".glb", "generator": NAME + ".py",
-        "status": "not loaded by the game yet; keys follow ExcavatorSpec, the Joint table and RigTracks of src/excavator.ts, src/excavatorModel.ts and native/src/machines/excavator*.hpp",
+        "status": "the native game's EX-90 (native/src/machines/excavator90_rig.hpp and Driven::excavator90_spec hold these numbers; nothing reads this file); keys follow ExcavatorSpec, the Joint table and RigTracks of src/excavator.ts, src/excavatorModel.ts and native/src/machines/excavator*.hpp",
         "axes": "+x the driver's left, +y up, +z forward (towards the bucket); metres; origin on the ground under the slewing centre; the game's machine frame puts the track bottoms at y = -0.5",
-        "spec": {"mass": 90000, "arm_mass": 17500, "arm_force": 460000, "swing_torque": 420000, "bucket_open": RANGE["bucket"][1], "note": "starting values, to be tuned in the game"},
+        "spec": {"mass": 90000, "arm_mass": 17000, "arm_force": 460000, "swing_torque": 420000, "bucket_open": RANGE["bucket"][1], "note": "as in the game; mass with the arm (17 t) and the bucket (5 t)"},
         "size": rep["size_m"],
-        "joints_deg": {"boom": J("boom", 14, 24), "stick": J("stick", 18, 32), "bucket": J("bucket", 32, 60), "swing": {"start": 0, "min": None, "max": None, "speed": 32, "accel": 14},
+        "joints_deg": {"boom": J("boom", 14, 24), "stick": J("stick", 18, 32), "bucket": J("bucket", 32, 60), "swing": {"start": 0, "min": None, "max": None, "speed": 20, "accel": 14},
                        "convention": "boom: pitch of foot to stick pin; stick: pitch of stick pin to bucket pin, less the boom's; bucket: pitch of bucket pin to tooth point, less the stick's; node.rotation.x = -(angle - rest)"},
         "rest_deg": {k: round(v, 3) for k, v in REST.items()},
         "nodes": {"under": "Undercarriage", "house": "UpperStructure", "boom": "Boom", "stick": "Stick", "bucket": "Bucket", "rocker": "BucketRocker", "hlink": "BucketLink",
