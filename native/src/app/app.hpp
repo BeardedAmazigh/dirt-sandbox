@@ -6,6 +6,8 @@
 #include "app/bench.hpp"
 #include "app/diag_world.hpp"
 #include "app/options.hpp"
+#include "app/image_file.hpp"
+#include "app/loading.hpp"
 #include "app/quality.hpp"
 #include "app/renderer.hpp"
 #include "app/gpu_usage.hpp"
@@ -16,6 +18,7 @@
 #include "app/net_session.hpp"
 #include "app/screens.hpp"
 #include "app/settings.hpp"
+#include "app/splash.hpp"
 #include "core/jobs.hpp"
 #include "core/metrics.hpp"
 #include "gpu/grains_gpu.hpp"
@@ -55,7 +58,14 @@ private:
     App() = default;
     std::expected<void, std::string> init(const Options& o);
     gpu::Result<> create_scene_texture(uint32_t w, uint32_t h);
+    // The start (docs/NATIVE_PHASE7.md 7.6): init_world() on a loader thread while this one draws the loading screen.
+    std::expected<void, std::string> load_game();
     std::expected<void, std::string> init_world();
+    std::expected<void, std::string> finish_world();
+    gpu::Result<> splash_frame(double dt);
+    std::optional<ImTextureID> picture(const Image& im, gpu::Resource& tex, const wchar_t* name);
+    gpu::Result<> capture_back(ID3D12GraphicsCommandList* cl, gpu::Resource& to, D3D12_PLACED_SUBRESOURCE_FOOTPRINT& fp);
+    bool sim_ready() const { return world_ || (sim_ && renderer_ && view_grains_map_); }
     gpu::Result<> frame(double dt);
     gpu::Result<> diag_view(ID3D12GraphicsCommandList* cl, uint32_t slot);
     gpu::Result<> world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, const std::optional<std::array<int, 4>>& surface, double dt);
@@ -90,6 +100,21 @@ private:
     float* grains_map_ = nullptr;
 
     std::optional<DiagWorld> world_;  // --diag only
+
+    LoadProgress load_;
+    SplashFade splash_;
+    SplashArt art_;
+    gpu::Resource splash_bg_, splash_icons_;
+    bool splash_on_ = true;                   // still over the game
+    std::optional<gpu::FrameRing> load_ring_;  // the loader's own command lists
+    uint32_t load_w_ = 0, load_h_ = 0;        // the window's size when it began
+    struct {
+        double seconds = 0, longest_ms = 0;   // the loader's time; the longest wait between two frames meanwhile
+        uint64_t frames = 0;                  // drawn meanwhile
+        std::array<double, size_t(LoadStage::done)> stage_ms{};
+    } load_stats_;
+    gpu::Resource splash_rb_;                 // a smoke run's picture of it (readback)
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT splash_fp_{};
 
     // The game's world (Phase 4.4).
     std::unique_ptr<core::Jobs> jobs_;
@@ -170,6 +195,16 @@ private:
     void draw_screens();
     std::pair<render::Vec3, double> bounds_of(size_t i);
     double radius_of(size_t i);
+    // The machines drawn between the physics' steps (not in smoke runs and benchmarks, a step a frame; a guest's are
+    // smoothed by the session).
+    bool smoothing() const { return !opt_.smoke_frames && !bench_ && !guest(); }
+    void smooth_machines(int steps);
+    void unsmooth_machines();
+    std::vector<machines::Mat4> pose_was_, pose_now_;  // each placement at the last two steps
+    int pose_steps_ = 1;
+    double smooth_t_ = 1;
+    std::vector<float> grains_was_, grains_now_;
+    uint64_t grain_step_ = UINT64_MAX;
     // Phase 6.8c: the sound (null without recordings), heard from the camera.
     std::unique_ptr<GameSound> sound_;
     std::string sound_error_;

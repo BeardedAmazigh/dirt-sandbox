@@ -23,10 +23,14 @@ struct Preset {
     double machine_shadows; // machines cast shadows within this distance of the camera (m)
     double max_scale;       // highest render resolution, as a share of the window's
     double min_scale;       // the lowest the automatic resolution may go
+    // The native view's own (post.hlsl); not in quality.ts.
+    int ao = 0;             // ambient obscurance: samples a pixel (0 off)
+    bool glow = false;      // the glow round what is brighter than white
+    bool smooth = true;     // edges smoothed (FXAA)
 };
 
-inline constexpr Preset kHigh{"high", 4, true, 2048, 1.0, 48, 90, 1, 1};
-inline constexpr Preset kMedium{"medium", 2, true, 2048, 0.65, 30, 50, 1, 1};
+inline constexpr Preset kHigh{"high", 4, true, 2048, 1.0, 48, 90, 1, 1, 14, true};
+inline constexpr Preset kMedium{"medium", 2, true, 2048, 0.65, 30, 50, 1, 1, 8, true};
 inline constexpr Preset kLow{"low", 0, false, 1024, 0.4, 16, 30, 0.8, 0.8};
 
 /// The setting's values, as menu.ts stores them.

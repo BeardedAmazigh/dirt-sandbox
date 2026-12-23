@@ -20,6 +20,7 @@
 // rest), each shown mesh once per placement with its material; the glass blended after the rest.
 #pragma once
 
+#include "app/loading.hpp"
 #include "core/jobs.hpp"
 #include "gpu/d3d12.hpp"
 #include "gpu/pipelines.hpp"
@@ -37,6 +38,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -65,7 +67,8 @@ public:
     /// rocks are drawn).
     static gpu::Result<std::unique_ptr<Renderer>> create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
                                                          sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h,
-                                                         const std::string& models);
+                                                         const std::string& models,
+                                                         const std::function<void(LoadStage)>& stage = {});
     gpu::Result<> resize(uint32_t w, uint32_t h);
     /// The GRAPHICS presets (app/quality.hpp). The scene drawn at `scale` of the window (0.5..1), the composite
     /// filtering it up; the sun's shadow map `size` texels a side. Both remake textures: the GPU must be idle.
@@ -115,6 +118,9 @@ public:
         bool shadows = true;                  // the sun's shadows
         double contour_step = 1;              // m between the contour lines (the menu's spacing)
         bool outlines = true;                 // the ink outlines round trees (and later machines and rocks)
+        int ao = 0;                           // ambient obscurance: samples a pixel, 0 off (post.hlsl; presets)
+        bool glow = false;                    // the glow round what is brighter than white (presets)
+        bool smooth = true;                   // edges smoothed (FXAA; presets)
         double tree_shadows = 48;             // trees cast shadows within this distance of lod_centre (m; presets)
         double machine_shadows = 90;          // machines cast shadows within this distance of lod_centre (m; presets)
     };
@@ -175,6 +181,15 @@ private:
         rocks_shadow_, far_, machines_, machines_double_, glass_, glass_double_, machines_shadow_;
     gpu::Resource hdr_, what_, depth_, shadow_, normals_;
     std::optional<gpu::DescriptorHeap> rtv_, dsv_;
+    // The native view's own effects (post.hlsl): the obscurance at half the scene's size, two glow textures at an
+    // eighth, the composite's picture before its edges are smoothed; each with a view to read and one to write.
+    struct PostTex {
+        gpu::Resource tex;
+        gpu::DescriptorHeap::Slot srv, uav;
+        uint32_t w = 0, h = 0;
+    };
+    PostTex ao_, glow_a_, glow_b_, ldr_;
+    gpu::Pipeline ao_pass_, glow_pass_, fxaa_pass_;
     gpu::DescriptorHeap::Slot hdr_srv_, what_srv_, shadow_srv_, normals_srv_, depth_srv_;
     uint32_t w_ = 0, h_ = 0;          // the scene's targets (the window's size times scale_)
     uint32_t out_w_ = 0, out_h_ = 0;  // the window's: the composite's output

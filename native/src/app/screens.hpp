@@ -65,7 +65,4 @@ struct GarageResult {
 };
 GarageResult draw_garage(const hud::Fonts& f, Garage& g, std::span<const Card> cards, Settings& s);
 
-/// The loading screen (the pictures being taken behind it): `done` of `total`.
-void draw_loading(const hud::Fonts& f, size_t done, size_t total);
-
 }  // namespace app::screens

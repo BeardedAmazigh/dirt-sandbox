@@ -680,25 +680,4 @@ GarageResult draw_garage(const Fonts& F, Garage& g, std::span<const Card> cards,
     return res;
 }
 
-void draw_loading(const Fonts& F, size_t done, size_t total) {
-    const ImVec2 view = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos({0, 0});
-    ImGui::SetNextWindowSize(view);
-    if (begin_box("##loading", {0, 0}, 0, rgba(18, 20, 22), false)) {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        const float size = 44, w = spaced(nullptr, F.black, size, {}, 0, "SANDBOX", 0.08f);
-        const ImVec2 o{std::round((view.x - w) / 2), std::round(view.y / 2 - size * 1.4f)};
-        const float h = brand(dl, F, o, size);
-        const char* t = "Setting up the valley\xE2\x80\xA6";
-        const float tw = spaced(nullptr, F.regular, 13, {}, 0, t, 0.04f);
-        spaced(dl, F.regular, 13, {std::round((view.x - tw) / 2), o.y + h}, SOFT, t, 0.04f);
-        const float bw = 240, by = o.y + h + 28;
-        const ImVec2 b0{std::round((view.x - bw) / 2), by};
-        dl->AddRectFilled(b0, {b0.x + bw, by + 6}, rgba(58, 64, 69), 3);
-        const float f = total ? float(done) / float(total) : 0;
-        if (f > 0) dl->AddRectFilled(b0, {b0.x + bw * f, by + 6}, GOLD, 3);
-    }
-    end_box();
-}
-
 }  // namespace app::screens

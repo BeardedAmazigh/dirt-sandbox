@@ -174,8 +174,6 @@ Result<Device> Device::create(const DeviceDesc& d) {
     dev.queue_->SetName(L"direct queue");
     if (auto r = check(dev.device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&dev.fence_)), "CreateFence"); !r)
         return std::unexpected(r.error());
-    dev.event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!dev.event_) return std::unexpected(Error{HRESULT_FROM_WIN32(GetLastError()), "CreateEvent"});
     if (auto r = check(dev.queue_->GetTimestampFrequency(&dev.ts_freq_), "GetTimestampFrequency"); !r)
         return std::unexpected(r.error());
     return dev;
@@ -183,12 +181,11 @@ Result<Device> Device::create(const DeviceDesc& d) {
 
 Device::Device(Device&& o) noexcept
     : factory_(std::move(o.factory_)), adapter_(std::move(o.adapter_)), device_(std::move(o.device_)),
-      queue_(std::move(o.queue_)), fence_(std::move(o.fence_)), event_(std::exchange(o.event_, nullptr)),
+      queue_(std::move(o.queue_)), fence_(std::move(o.fence_)), lock_(std::move(o.lock_)),
       next_(o.next_), ts_freq_(o.ts_freq_), info_(std::move(o.info_)) {}
 
 Device::~Device() {
     if (queue_ && fence_) (void)wait_idle();
-    if (event_) CloseHandle(event_);
 }
 
 MemoryInfo Device::memory() const {
@@ -206,6 +203,7 @@ MemoryInfo Device::memory() const {
 }
 
 uint64_t Device::signal() {
+    std::lock_guard g(*lock_);
     queue_->Signal(fence_.Get(), ++next_);
     return next_;
 }
@@ -213,11 +211,19 @@ uint64_t Device::signal() {
 Result<> Device::wait(uint64_t value, uint32_t timeout_ms) {
     if (fence_->GetCompletedValue() >= value) return {};
     ZoneScopedN("GPU wait");
-    if (auto r = check(fence_->SetEventOnCompletion(value, event_), "SetEventOnCompletion"); !r) return r;
-    // A removed device never signals: time out and report why instead of hanging.
-    if (WaitForSingleObject(event_, timeout_ms) != WAIT_OBJECT_0)
+    // An event of this wait's own: another thread may be waiting for another value.
+    HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!event) return std::unexpected(Error{HRESULT_FROM_WIN32(GetLastError()), "CreateEvent"});
+    if (auto r = check(fence_->SetEventOnCompletion(value, event), "SetEventOnCompletion"); !r) {
+        CloseHandle(event);
+        return r;
+    }
+    // A removed device never signals: time out and report why instead of hanging. The event is then left open, as
+    // the fence may still set it.
+    if (WaitForSingleObject(event, timeout_ms) != WAIT_OBJECT_0)
         return std::unexpected(
             Error{device_->GetDeviceRemovedReason(), std::format("GPU did not finish within {} ms", timeout_ms)});
+    CloseHandle(event);
     return {};
 }
 
@@ -291,6 +297,7 @@ Result<DescriptorHeap> DescriptorHeap::create(ID3D12Device* d, D3D12_DESCRIPTOR_
 }
 
 Result<DescriptorHeap::Slot> DescriptorHeap::alloc() {
+    std::lock_guard g(*lock_);
     if (free_.empty()) return std::unexpected(Error{E_OUTOFMEMORY, "descriptor heap is full"});
     uint32_t i = free_.back();
     free_.pop_back();
@@ -298,6 +305,7 @@ Result<DescriptorHeap::Slot> DescriptorHeap::alloc() {
 }
 
 void DescriptorHeap::free(uint32_t index) {
+    std::lock_guard g(*lock_);
     if (index < capacity_) free_.push_back(index);
 }
 

@@ -66,6 +66,9 @@ foreach(e sky ground water grains trees rocks machines prints)
 endforeach()
 dirt_shader(scene.hlsl far_vs vs_6_0 g_scene_far_vs)
 dirt_shader(composite.hlsl main cs_6_0 g_composite_cs)
+foreach(e ao glow fxaa)
+  dirt_shader(post.hlsl ${e}_cs cs_6_0 g_post_${e}_cs)
+endforeach()
 dirt_shader(blit.hlsl vs_main vs_6_0 g_blit_vs)
 dirt_shader(blit.hlsl ps_main ps_6_0 g_blit_ps)
 dirt_shader(fill_test.hlsl main cs_6_0 g_fill_test_cs)
@@ -101,9 +104,9 @@ target_link_libraries(dirt_world PUBLIC Tracy::TracyClient)
 # The icon and version resource (installer/dirt_native.rc.in).
 set(DIRT_ICON ${CMAKE_CURRENT_SOURCE_DIR}/../desktop/build/icon.ico)
 configure_file(installer/dirt_native.rc.in ${CMAKE_CURRENT_BINARY_DIR}/dirt_native.rc @ONLY)
-add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/screens.cpp src/app/game_sound.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp src/app/map_view.cpp src/app/mission_ui.cpp src/app/net_session.cpp
+add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/screens.cpp src/app/splash.cpp src/app/image_file.cpp src/app/game_sound.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp src/app/map_view.cpp src/app/mission_ui.cpp src/app/net_session.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/dirt_native.rc)
-target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models dirt_audio dirt_imgui dirt_net SDL3::SDL3-static Tracy::TracyClient pdh)
+target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models dirt_audio dirt_imgui dirt_net SDL3::SDL3-static Tracy::TracyClient pdh ole32 windowscodecs)
 # The model packs and machine models the 3D view draws (and their credits), beside the program: models/.
 set(DIRT_MODEL_FILES vegetation.glb rocks.glb excavator.glb loader.glb grader.glb truck.glb truck2.glb car.glb wagon.glb crane.glb
     crane2.glb backhoe.glb dozer.glb crawler.glb recovery.glb transporter.glb walker.glb CREDITS.txt)
@@ -111,6 +114,11 @@ list(TRANSFORM DIRT_MODEL_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/../public/mo
 add_custom_command(TARGET dirt_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:dirt_native>/models
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DIRT_MODEL_FILES} $<TARGET_FILE_DIR:dirt_native>/models)
+# The loading screen's artwork, beside the program: splash/.
+file(GLOB DIRT_SPLASH_FILES ${CMAKE_CURRENT_SOURCE_DIR}/assets/splash/*)
+add_custom_command(TARGET dirt_native POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:dirt_native>/splash
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DIRT_SPLASH_FILES} $<TARGET_FILE_DIR:dirt_native>/splash)
 # The sound recordings (and their credits), beside the program: sounds/.
 file(GLOB DIRT_SOUND_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../public/sounds/*.mp3)
 list(APPEND DIRT_SOUND_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../public/sounds/sounds.json ${CMAKE_CURRENT_SOURCE_DIR}/../public/sounds/CREDITS.txt)

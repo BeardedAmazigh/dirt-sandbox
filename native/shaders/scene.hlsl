@@ -76,10 +76,51 @@ float height(uint ix, uint iz) {
     return rock[i] + soil[i] + loose[i];
 }
 
+float h21(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+float vn(float2 p) {
+    float2 i = floor(p), f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(h21(i), h21(i + float2(1, 0)), f.x), lerp(h21(i + float2(0, 1)), h21(i + float2(1, 1)), f.x), f.y);
+}
+
+// ---- The native view's own look (docs/NATIVE_PHASE7.md 7.7): the browser's scene, in more natural light.
+// The palette: orange earth towards brown, bright green towards the olive of meadows; everything else as it is.
+float3 natural(float3 c) {
+    float l = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float earth = saturate((c.r - c.g) / max(c.r, 1e-4) * 1.6 - 0.35);
+    c = lerp(c, l * float3(1.62, 0.92, 0.5), earth * 0.7);
+    float green = saturate((c.g - max(c.r, c.b)) / max(c.g, 1e-4) * 1.5);
+    return lerp(c, l * float3(0.86, 1.08, 0.42), green * 0.5);
+}
+// Meadows are not one green: broad lighter and darker sweeps, and drier patches.
+float3 meadow(float3 c, float2 xz) {
+    float green = saturate((c.g - max(c.r, c.b)) / max(c.g, 1e-4) * 2.0);
+    float a = vn(xz * 0.03 + 3.7) * 0.65 + vn(xz * 0.085) * 0.35, b = vn(xz * 0.055 + 41.0) * 0.6 + vn(xz * 0.21 + 9.0) * 0.4;
+    float3 m = c * lerp(0.74, 1.2, a);
+    m = lerp(m, m * float3(1.42, 1.06, 0.72), smoothstep(0.45, 0.8, b) * 0.6);
+    return lerp(c, m, green);
+}
+// The clouds' shadows drifting over the land.
+float cloud_shade(float2 xz) {
+    float2 p = xz * 0.0065 + time * float2(0.011, 0.005);
+    return 1 - 0.42 * smoothstep(0.52, 0.74, vn(p) * 0.68 + vn(p * 2.3 + 5.1) * 0.32);
+}
+// The sky a surface mirrors (paint, steel, wet ground): the sky's own colours above, the land below, blurred by the
+// surface's roughness; Karis' fit of the environment BRDF.
+float3 sky_mirrored(float3 n, float3 world, float3 f0, float roughness) {
+    float3 v = normalize(eye - world), r = reflect(-v, n);
+    float3 up = lerp(sky_horizon, sky_top, pow(saturate(r.y), 0.45)), land = hemi_ground * 0.45;
+    float3 env = lerp(land, up, smoothstep(-0.25 - roughness * 0.3, 0.15 + roughness * 0.3, r.y));
+    float4 k = roughness * float4(-1, -0.0275, -0.572, 0.022) + float4(1, 0.0425, 1.04, -0.04);
+    float a = min(k.x * k.x, exp2(-9.28 * saturate(dot(n, v)))) * k.x + k.y;
+    float2 ab = float2(-1.04, 1.04) * a + k.zw;
+    return env * (f0 * ab.x + ab.y);
+}
+
 // The sun's shadow at a point (1 lit, 0 in shadow): three.js's DirectionalLightShadow with bias -0.0004 and
 // normal bias 0.04 (scenery.ts), filtered over 3 x 3 bilinear comparisons (PCFSoftShadowMap). Outside the
 // shadow camera's box, lit.
-float sun_shadow(float3 world, float3 normal) {
+float sun_map(float3 world, float3 normal) {
     if (shadow_on < 0.5) return 1;
     float4 p = mul(float4(world + normal * 0.04, 1), light_view_proj);
     float2 uv = p.xy * float2(0.5, -0.5) + 0.5;
@@ -88,8 +129,11 @@ float sun_shadow(float3 world, float3 normal) {
     float s = 0;
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) s += shadow_map.SampleCmpLevelZero(shadow_cmp, uv + float2(x, y) * shadow_texel, z);
-    return s / 9;
+    // The box's edge fades out rather than showing as a line on the ground.
+    float2 e = smoothstep(0.88, 1.0, abs(p.xy));
+    return lerp(s / 9, 1, max(e.x, e.y));
 }
+float sun_shadow(float3 world, float3 normal) { return sun_map(world, normal) * cloud_shade(world.xz); }
 
 // three.js: irradiance from the hemisphere and the sun, times the Lambert BRDF (albedo / pi).
 float3 lit(float3 albedo, float3 n, float shadow) {
@@ -99,8 +143,11 @@ float3 lit(float3 albedo, float3 n, float shadow) {
 }
 // three.js Fog: linear in view depth, with a smoothstep.
 float3 fogged(float3 c, float3 world) {
-    float depth = dot(world - eye, cam_forward);
-    return lerp(c, fog_colour, smoothstep(fog_near, fog_far, depth));
+    float3 ray = world - eye;
+    float depth = dot(ray, cam_forward);
+    // The haze is lit by the sun: warmer towards it.
+    float s = pow(saturate(dot(normalize(ray), sun_dir)), 5.0);
+    return lerp(c, lerp(fog_colour, float3(1.02, 0.83, 0.6), s * 0.5), smoothstep(fog_near, fog_far, depth));
 }
 
 // ---------------------------------------------------------------- sky
@@ -118,12 +165,6 @@ SkyOut sky_vs(uint id : SV_VertexID) {
     return o;
 }
 
-float h21(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
-float vn(float2 p) {
-    float2 i = floor(p), f = frac(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return lerp(lerp(h21(i), h21(i + float2(1, 0)), f.x), lerp(h21(i + float2(0, 1)), h21(i + float2(1, 1)), f.x), f.y);
-}
 float fbm(float2 p) {
     float s = 0.0, a = 0.5;
     for (int i = 0; i < 5; i++) {
@@ -326,6 +367,7 @@ Targets ground_ps(GroundOut i) {
     } else {
         colour *= 0.9 + dn * 0.2;  // turf: soft mottling
     }
+    colour = meadow(natural(colour), wp.xz);
     // Rock, in world space: beds, joints, gullies, cracks, warm and dark patches, lichen; a broken edge.
     float edgeN = (vn(float2(face.x * 0.18, face.y * 0.25) + wp.xz * 0.05) - 0.5) * 0.7 + (vn(wp.xz * 1.3 + face.y) - 0.5) * 0.25;
     float rk = smoothstep(0.42, 0.58, vRocky + edgeN * (0.6 + steep * 0.4));
@@ -357,8 +399,10 @@ Targets ground_ps(GroundOut i) {
     float roughness = lerp(0.95, 0.42, gWet * 0.8);
     float shadow = sun_shadow(wp, normalize(i.normal));
     if (gDirt > 0.0) n = normalize(n + gBump);
+    float3 seen = lit_standard(colour, n, roughness, wp, shadow);
+    if (gWet > 0.01) seen += sky_mirrored(n, wp, 0.04, roughness) * gWet * 0.8;
     Targets o;
-    o.colour = float4(fogged(lit_standard(colour, n, roughness, wp, shadow), wp), 1);
+    o.colour = float4(fogged(seen, wp), 1);
     o.what = 1;
     // kind 3: the far terrain, in neither of the outline pass's layers (render.ts).
     o.normal = kind == 3 ? 0 : outline_normal(i.normal, 0.5);
@@ -384,7 +428,7 @@ GroundOut far_vs(uint id : SV_VertexID) {
 // the water's level (a dry corner takes the level beside it, so the surface runs flat into the bank); the
 // flow through the cell and its foam, for the pixel shader's small waves, sheen, sky and sun glint.
 static const float W_MIN_DEPTH = 0.004;
-static const float3 W_COLOUR = float3(0.02843, 0.21223, 0.23074);    // #2f7f84, linear
+static const float3 W_COLOUR = float3(0.018, 0.215, 0.245);          // #2f7f84 in the browser; a little clearer
 static const float3 W_SKY_TOP = float3(0.04971, 0.17465, 0.52712);   // watershade.ts uSkyTop #3f74c0
 static const float3 W_SKY_HOR = float3(0.45641, 0.62396, 0.73791);   // uSkyHorizon #b4cfdf
 
@@ -497,7 +541,7 @@ Targets water_ps(WaterOut i) {
     float fr = 0.03 + 0.97 * pow(1.0 - ndv, 4.0);
     float3 r = reflect(-V, n);
     float3 sky = lerp(W_SKY_HOR, W_SKY_TOP, smoothstep(0.05, 0.55, r.y));
-    float amt = fr * (1.0 - foam) * 0.45;
+    float amt = fr * (1.0 - foam) * 0.62;
     col = lerp(col, sky, amt);
     float glint = pow(max(dot(normalize(r), sun_dir), 0.0), 600.0) * step(0.45, vn(wp.xz * 7.0 + time * 0.8));
     col += float3(1.0, 0.93, 0.8) * glint * 2.5 * (1.0 - foam);
@@ -531,7 +575,7 @@ GrainOut grains_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     GrainOut o;
     o.world = g.xyz + c;
     o.pos = mul(float4(o.world, 1), view_proj);
-    o.tint = TINTS[instance % 5];
+    o.tint = natural(TINTS[instance % 5]);
     return o;
 }
 
@@ -581,7 +625,13 @@ Targets trees_ps(TreeOut i) {
     // kind: 1 receives the sun's shadow (tiers 0 to 2), 0 does not (the coarsest tier).
     float shadow = kind ? sun_shadow(i.world, n) : 1;
     Targets o;
-    o.colour = float4(fogged(lit_standard(i.colour, n, 0.85, i.world, shadow), i.world), 1);
+    if (!kind) shadow = cloud_shade(i.world.xz);
+    float3 albedo = natural(i.colour);
+    float3 seen = lit_standard(albedo, n, 0.85, i.world, shadow);
+    // Leaves let some of the sun through: a crown is not black on the side away from it.
+    float leaf = saturate((albedo.g - albedo.r) / max(albedo.g, 1e-4) * 3);
+    seen += albedo * float3(1.15, 1.2, 0.5) / PI * sun_colour * sun_intensity * saturate(dot(-n, sun_dir) * 0.7 + 0.2) * 0.3 * leaf * shadow;
+    o.colour = float4(fogged(seen, i.world), 1);
     o.what = 4;
     o.normal = outline_normal(n, 1);
     return o;
@@ -739,9 +789,12 @@ Targets machines_ps(MachineOut i, bool front : SV_IsFrontFace) {
     }
     float3 albedo = i.colour;
     if (!front && (flags & 2)) albedo *= 0.45;
-    float shadow = (flags & 4) ? sun_shadow(i.world, n) : 1;
+    if ((flags & 32) && albedo.g > max(albedo.r, albedo.b)) albedo = meadow(natural(albedo), i.world.xz);  // the tufts in the meadow's own greens
+    float shadow = (flags & 4) ? sun_shadow(i.world, n) : cloud_shade(i.world.xz);
+    float3 seen = lit_metal(albedo, n, prm.x, prm.y, i.world, shadow);
+    if (!(flags & 32)) seen += sky_mirrored(n, i.world, lerp(float3(0.04, 0.04, 0.04), albedo, prm.y), max(prm.x, 0.2));
     Targets o;
-    o.colour = float4(fogged(lit_metal(albedo, n, prm.x, prm.y, i.world, shadow), i.world), tint.a);
+    o.colour = float4(fogged(seen, i.world), tint.a);
     // 32: the ground cover (drawn as vegetation); 8: in neither of the outline pass's layers (the grass and
     // flowers), so flagged as the ground they grow from.
     o.what = (flags & 32) ? 4 : 6;
@@ -830,7 +883,7 @@ Targets prints_ps(PrintOut i) {
     float fade = 1 - smoothstep(200.0, 360.0, asfloat(lod_cells) - i.uvb.z);
     float shadow = sun_shadow(i.world, N);
     Targets o;
-    o.colour = float4(fogged(lit_standard(col.rgb, n, 1, i.world, shadow), i.world), col.a * fade);
+    o.colour = float4(fogged(lit_standard(natural(col.rgb), n, 1, i.world, shadow), i.world), col.a * fade);
     o.what = 0;
     o.normal = 0;
     return o;

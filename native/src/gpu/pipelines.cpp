@@ -23,6 +23,9 @@
 #include "g_scene_prints_ps.h"
 #include "g_scene_far_vs.h"
 #include "g_composite_cs.h"
+#include "g_post_ao_cs.h"
+#include "g_post_glow_cs.h"
+#include "g_post_fxaa_cs.h"
 #include "g_fill_test_cs.h"
 #include "g_slump_build_list_cs.h"
 #include "g_slump_commit_cs.h"
@@ -74,6 +77,9 @@ Bytecode scene_prints_vs() { return {g_scene_prints_vs, sizeof g_scene_prints_vs
 Bytecode scene_prints_ps() { return {g_scene_prints_ps, sizeof g_scene_prints_ps}; }
 Bytecode scene_far_vs() { return {g_scene_far_vs, sizeof g_scene_far_vs}; }
 Bytecode composite_cs() { return {g_composite_cs, sizeof g_composite_cs}; }
+Bytecode post_ao_cs() { return {g_post_ao_cs, sizeof g_post_ao_cs}; }
+Bytecode post_glow_cs() { return {g_post_glow_cs, sizeof g_post_glow_cs}; }
+Bytecode post_fxaa_cs() { return {g_post_fxaa_cs, sizeof g_post_fxaa_cs}; }
 Bytecode blit_vs() { return {g_blit_vs, sizeof g_blit_vs}; }
 Bytecode blit_ps() { return {g_blit_ps, sizeof g_blit_ps}; }
 Bytecode fill_test_cs() { return {g_fill_test_cs, sizeof g_fill_test_cs}; }

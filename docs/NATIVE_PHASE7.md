@@ -312,7 +312,36 @@ or down over 0.5 m/s, steps where the body rocks back and forth, and the mean ti
 
 Tracks also crush loose fill under them faster, and pitch and roll rates are capped lower. The browser's ride
 is kept behind the flag, so the `dozer` parity test is unchanged. `dirt_dozer_ride_tests <models> --browser-ride`
-runs the old ride, for comparison. How it feels to drive can only be judged in the game.
+runs the old ride, for comparison.
+
+**That was not enough: the test had missed the real case.** It ran without the stones and boulders digging turns up,
+and never refreshed the ground's colliders, so it did not show what players still saw. With both in, and a plan that
+pivots, pushes and reverses in its own pit, the CZ-7 rolled to 40°. The tests are now `dozer_ride_trench`,
+`dozer_ride_work` and `dozer_ride_pit`. What changed, for the game only:
+
+- **Planted by friction** (`Crawler::plant`): sideways motion and swinging are stopped by the tracks' friction, not
+  only resisted; parked, the tracks are locked; the lean follows the plane under the whole tracks, eased.
+- **Earth slumped onto the shoes lifts the machine, it does not throw it**: the load of buried track ends is capped.
+- **The hull no longer rubs on the pit's walls** while the machine is upright.
+- **The blade levels itself across** (grade control) unless the player tilts it. A leaning blade cut deeper on its low
+  side at each pass, which is how the machine ended up on its side.
+- **Dug stones are debris to a dozer**: it drives over them. Other machines still meet them.
+- Turning is 25% slower and gathers gradually.
+
+| Case | Dug (m³) | Worst roll | Creep when stopped (m/s) |
+|---|---|---|---|
+| BZ-24 pit | 46.8 | 12.2° | 0.028 |
+| CZ-7 pit | 20.7 | 10.9° | 0.011 |
+| BZ-24 trench | 26.0 | 2.3° | 0.000 |
+| CZ-7 trench | 25.6 | 8.0° | 0.000 |
+| BZ-24 work | 2.6 | 4.2° | 0.004 |
+| CZ-7 work | 6.2 | 7.4° | 0.007 |
+
+**Drawn between two steps** (`App::smooth_machines`): the physics runs at 60 steps a second, so on a faster screen the
+machines and the camera moved by jerks. They, and the grains, are now drawn between the last two steps. How it all
+feels can only be judged in the game.
+
+**Fewer stones**: digging turns up 40% fewer rocks and boulders, for every machine (`Stones::rate` 0.6).
 
 ### Interface size (Settings, INTERFACE SIZE)
 
@@ -328,3 +357,37 @@ times smaller and draws it up to the real one; the fonts are rasterised at the d
 Everything drawn with ImGui scales: menus, garage, HUD, mission panels, map, multiplayer names. `--ui-scale S`
 forces a size, and the smoke test `app_smoke_ui_scale` draws the garage at 150% on CI
 (`smoke_ui_scale_ui.bmp`).
+
+## 7.6 The loading screen (`src/app/loading.hpp`, `src/app/splash.cpp`)
+
+The splash artwork fills the window with the game's logo; the label, the bar, the percentage and the five icons are
+drawn live over it. `assets/splash/` holds the picture without its painted bar and icons (`tools/splash_prep.py` makes
+it), and is copied to `splash/` beside the program.
+
+- **Real progress**: the bar shows work done. The loader says which of 13 stages it is on (the map, the soil, the
+  water, the ground's colours, the models, ...). Each stage's share of the bar is an estimate of its share of the time;
+  the smoke reports give the measured times (`loading.stages`).
+- **The window never waits**: the game is made on a thread of its own, with its own command lists; the main thread goes
+  on drawing. `gpu::Device` and `gpu::DescriptorHeap` may be used from both. Closing the window stops the loader at its
+  next stage. What must be on the main thread (settings, network, targets) is `App::finish_world`.
+- **Transitions**: in from black, the bar easing towards what is done (never past it), then a fade into the garage.
+
+Checked by the `loading` unit test, by every smoke run (all of them start this way) and by a picture on the release
+(`ci_splash.bmp`).
+
+## 7.7 The native view's own look (`shaders/post.hlsl`, `shaders/scene.hlsl`)
+
+Until here the native view matched the browser's picture. The browser stays as it is; the native view adds:
+
+| What | GRAPHICS |
+|---|---|
+| Ambient obscurance: contact shading where things meet the ground, in tracks, under machines | HIGH 14 samples, MEDIUM 8 |
+| A glow round the sun and its glints on metal and water | HIGH, MEDIUM |
+| Edges smoothed (FXAA): there was no anti-aliasing before | all |
+| Brown earth and meadow greens in place of orange and bright green, with broad sweeps and dry patches | all |
+| Clouds' shadows drifting over the land | all |
+| Paint, steel and wet ground mirror the sky; leaves let some sun through; haze warmer towards the sun | all |
+| Shadows' edges no longer crawl as the camera moves, nor stop at a line on the ground | all |
+
+Their cost is not measured: CI has no graphics card. `--bench` (7.2) now measures the native view with these on, so
+its GPU times are no longer for the same picture as the browser's.

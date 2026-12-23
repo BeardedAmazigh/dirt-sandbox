@@ -4,8 +4,10 @@
 //
 // Ownership: every object is held by Microsoft::WRL::ComPtr. Errors: functions that can fail return
 // gpu::Result (std::expected) carrying the HRESULT and what was being done; nothing throws.
-// Threads: one thread records and submits (the render thread); the Device may be used from others
-// for resource creation, which D3D12 allows.
+// Threads: each FrameRing belongs to one thread. The Device may be used from several at once (while the game
+// loads, the loader makes resources and submits uploads on a ring of its own as the render thread draws the
+// loading screen): its fence values are handed out under a lock, and each wait has its own event. So may a
+// DescriptorHeap be, for alloc() and free().
 #pragma once
 
 #include "gpu/requirements.hpp"
@@ -18,6 +20,8 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -131,7 +135,7 @@ private:
     Com<ID3D12Device> device_;
     Com<ID3D12CommandQueue> queue_;
     Com<ID3D12Fence> fence_;
-    HANDLE event_ = nullptr;
+    std::unique_ptr<std::mutex> lock_ = std::make_unique<std::mutex>();  // next_ and the signals, in order
     uint64_t next_ = 0;
     uint64_t ts_freq_ = 0;
     AdapterInfo info_;
@@ -151,7 +155,10 @@ public:
     void free(uint32_t index);
     Slot at(uint32_t index) const;
     ID3D12DescriptorHeap* raw() const { return heap_.Get(); }
-    uint32_t used() const { return capacity_ - static_cast<uint32_t>(free_.size()); }
+    uint32_t used() const {
+        std::lock_guard g(*lock_);
+        return capacity_ - static_cast<uint32_t>(free_.size());
+    }
 
 private:
     Com<ID3D12DescriptorHeap> heap_;
@@ -160,6 +167,7 @@ private:
     uint32_t stride_ = 0, capacity_ = 0;
     bool visible_ = false;
     std::vector<uint32_t> free_;
+    std::unique_ptr<std::mutex> lock_ = std::make_unique<std::mutex>();
 };
 
 /// Command allocators for frames in flight, and one command list recorded per frame.

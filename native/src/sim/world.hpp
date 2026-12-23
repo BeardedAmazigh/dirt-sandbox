@@ -27,6 +27,7 @@
 #include "terrain/terrain.hpp"
 #include "water/water_common.hpp"
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <memory>
@@ -73,6 +74,8 @@ public:
     /// One frame of `dt` seconds (at most 0.1 s counts, as in the browser): the fixed steps due (the
     /// browser's accumulator), then 5 and 6.
     dirt::Result<Frame> frame(double dt);
+    /// How far the time has got towards the next fixed step, 0..1 (to draw between two steps).
+    double step_fraction() const { return std::clamp(acc_ / STEP, 0.0, 1.0); }
 
     /// Water depths read back from the water simulation: coarse rows [b0, b0 + rows), kCoarse cells each.
     void set_depth(uint32_t b0, uint32_t rows, const float* depth, size_t stride_floats = 1);

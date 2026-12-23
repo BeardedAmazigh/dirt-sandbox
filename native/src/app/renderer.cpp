@@ -254,14 +254,16 @@ void Renderer::write_dyn(uint32_t slot, DynMesh& dm) {
 
 gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
                                                         sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h,
-                                                        const std::string& models) {
+                                                        const std::string& models, const std::function<void(LoadStage)>& stage) {
     ZoneScopedN("Renderer create");
     std::unique_ptr<Renderer> r(new Renderer(world, jobs));
     r->dev_ = &d;
     r->srv_ = &srv;
     auto* dv = d.raw();
 
+    auto on = [&](LoadStage s) { if (stage) stage(s); };
     // ---- The whole map's colours, on every thread, then up in one copy.
+    on(LoadStage::ground);
     r->colours_cpu_ = std::make_unique<terrain::GroundColours<Terrain>>();
     {
         const auto t0 = std::chrono::steady_clock::now();
@@ -316,6 +318,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
     // pack, the boulders and big rocks from the rock pack; all their meshes in one vertex buffer.
     {
         ZoneScopedN("Models");
+        on(LoadStage::models);
         std::vector<float> verts;  // position, colour, normal
         auto add_mesh = [&](const render::PackGeometry& g) {
             const Mesh m{uint32_t(verts.size() / 9), g.vertices()};
@@ -444,6 +447,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         // copies) in one draw.
         {
             ZoneScopedN("Machines");
+            on(LoadStage::machines);
             r->fleet_ = machines::build_fleet(world.terrain(), models);
             for (const auto& e : r->fleet_->errors) r->stats_.models_error += (r->stats_.models_error.empty() ? "" : "; ") + e;
             r->stats_.machines = r->fleet_->machines;
@@ -524,6 +528,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
     // ---- The land beyond the map, under the detailed ground inside it.
     {
         ZoneScopedN("Far terrain");
+        on(LoadStage::land);
         const auto land = scenery::far_terrain(Terrain::HALF, jobs);
         const size_t n = land.position.size() / 3;
         std::vector<FarVertex> fv(n);
@@ -547,6 +552,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
     }
 
     // ---- Pipelines: one root signature (read from the sky's vertex shader) for every scene pass.
+    on(LoadStage::shaders);
     {
         gpu::GraphicsDesc g;
         g.vs = gpu::shaders::scene_sky_vs();
@@ -671,6 +677,15 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         auto comp = gpu::compute_pipeline(dv, gpu::shaders::composite_cs(), L"composite");
         if (!comp) return std::unexpected(comp.error());
         r->composite_ = std::move(*comp);
+        auto ao = gpu::compute_pipeline(dv, gpu::shaders::post_ao_cs(), L"ambient obscurance");
+        if (!ao) return std::unexpected(ao.error());
+        r->ao_pass_ = std::move(*ao);
+        auto glow = gpu::compute_pipeline(dv, r->ao_pass_.root.Get(), gpu::shaders::post_glow_cs(), L"glow");
+        if (!glow) return std::unexpected(glow.error());
+        r->glow_pass_ = std::move(*glow);
+        auto fxaa = gpu::compute_pipeline(dv, r->ao_pass_.root.Get(), gpu::shaders::post_fxaa_cs(), L"smoothed edges");
+        if (!fxaa) return std::unexpected(fxaa.error());
+        r->fxaa_pass_ = std::move(*fxaa);
     }
 
     // ---- Targets and their descriptors.
@@ -684,6 +699,12 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
     auto s0 = srv.alloc(), s1 = srv.alloc(), s2 = srv.alloc(), s3 = srv.alloc(), s4 = srv.alloc();
     if (!a || !b2 || !b3 || !c || !c2 || !s0 || !s1 || !s2 || !s3 || !s4)
         return std::unexpected(gpu::Error{E_OUTOFMEMORY, "scene descriptors"});
+    for (PostTex* t : {&r->ao_, &r->glow_a_, &r->glow_b_, &r->ldr_}) {
+        auto rd = srv.alloc(), wr = srv.alloc();
+        if (!rd || !wr) return std::unexpected(gpu::Error{E_OUTOFMEMORY, "post descriptors"});
+        t->srv = *rd;
+        t->uav = *wr;
+    }
     r->normals_srv_ = *s3;
     r->depth_srv_ = *s4;
     r->hdr_srv_ = *s0;
@@ -794,6 +815,9 @@ Renderer::~Renderer() {
     if (frame_map_) frame_buf_.res->Unmap(0, nullptr);
     if (machine_map_) machine_inst_.res->Unmap(0, nullptr);
     if (rock_map_) rock_inst_.res->Unmap(0, nullptr);
+    for (PostTex* t : {&ao_, &glow_a_, &glow_b_, &ldr_})
+        for (const auto& s : {t->srv, t->uav})
+            if (srv_ && s.index != UINT32_MAX) srv_->free(s.index);
     if (srv_ && hdr_srv_.index != UINT32_MAX) srv_->free(hdr_srv_.index);
     if (srv_ && what_srv_.index != UINT32_MAX) srv_->free(what_srv_.index);
     if (srv_ && shadow_srv_.index != UINT32_MAX) srv_->free(shadow_srv_.index);
@@ -875,6 +899,20 @@ gpu::Result<> Renderer::create_targets(uint32_t w, uint32_t h) {
     srv_of(what_, kWhat, what_srv_);
     srv_of(normals_, kNormal, normals_srv_);
     srv_of(depth_, DXGI_FORMAT_R32_FLOAT, depth_srv_);
+    auto post = [&](PostTex& t, uint32_t pw, uint32_t ph, DXGI_FORMAT f, const wchar_t* name) -> gpu::Result<> {
+        t.w = std::max(pw, 1u);
+        t.h = std::max(ph, 1u);
+        auto r = d.texture2d(t.w, t.h, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, name);
+        if (!r) return std::unexpected(r.error());
+        t.tex = std::move(*r);
+        srv_of(t.tex, f, t.srv);
+        dv->CreateUnorderedAccessView(t.tex.get(), nullptr, nullptr, t.uav.cpu);
+        return {};
+    };
+    if (auto r = post(ao_, (w_ + 1) / 2, (h_ + 1) / 2, DXGI_FORMAT_R16G16_FLOAT, L"ambient obscurance"); !r) return r;
+    if (auto r = post(glow_a_, w_ / 8, h_ / 8, DXGI_FORMAT_R16G16B16A16_FLOAT, L"glow"); !r) return r;
+    if (auto r = post(glow_b_, w_ / 8, h_ / 8, DXGI_FORMAT_R16G16B16A16_FLOAT, L"glow, blurred across"); !r) return r;
+    if (auto r = post(ldr_, out_w_, out_h_, DXGI_FORMAT_R8G8B8A8_UNORM, L"picture before smoothing"); !r) return r;
     return {};
 }
 
@@ -1016,7 +1054,16 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     const auto& c = v.camera;
     const auto m = c.view_proj();
     const render::Vec3 sun_offset{-55, 48, 38};  // SUN_OFFSET (main.ts): the sun follows the camera's target
-    const auto lm = render::light_view_proj(v.lod_centre + sun_offset, v.lod_centre, kShadowHalf, kShadowNear, kShadowFar);
+    // The shadow box moves by whole texels of its map, so the shadows' edges do not crawl as the camera follows.
+    render::Vec3 box = v.lod_centre;
+    {
+        const auto l = render::normalize(sun_offset), side = render::normalize(render::cross(render::Vec3{0, 1, 0}, l)), top = render::cross(l, side);
+        const double texel = 2 * kShadowHalf / double(shadow_size_);
+        auto along = [&](const render::Vec3& a) { return box.x * a.x + box.y * a.y + box.z * a.z; };
+        const double s = along(side), t = along(top);
+        box = box + side * (std::round(s / texel) * texel - s) + top * (std::round(t / texel) * texel - t);
+    }
+    const auto lm = render::light_view_proj(box + sun_offset, box, kShadowHalf, kShadowNear, kShadowFar);
     {
         const auto sun = render::normalize(sun_offset);  // and the sky's sunDir
         FrameConstants k{};
@@ -1384,22 +1431,63 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         normals_.transition(cl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         depth_.transition(cl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         out.transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        // One of post.hlsl's passes: `to` written from the texture seen through `from`.
+        struct PostConstants {
+            uint32_t w, h, from_w, from_h;
+            float k[4];
+        };
+        static_assert(sizeof(PostConstants) == 32);
+        auto pass = [&](const gpu::Pipeline& p, D3D12_GPU_DESCRIPTOR_HANDLE from, D3D12_GPU_DESCRIPTOR_HANDLE to, const PostConstants& pk) {
+            cl->SetComputeRootSignature(ao_pass_.root.Get());
+            cl->SetComputeRoot32BitConstants(0, 8, &pk, 0);
+            cl->SetComputeRootDescriptorTable(1, from);
+            cl->SetComputeRootDescriptorTable(2, to);
+            cl->SetPipelineState(p.pso.Get());
+            cl->Dispatch((pk.w + 7) / 8, (pk.h + 7) / 8, 1);
+        };
+        constexpr auto READ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        constexpr auto WRITE = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        if (v.ao > 0) {
+            ao_.tex.transition(cl, WRITE);
+            pass(ao_pass_, depth_srv_.gpu, ao_.uav.gpu, {ao_.w, ao_.h, w_, h_, {float(c.near_m), float(c.far_m), float(c.tan_half()), float(v.ao)}});
+            ao_.tex.transition(cl, READ);
+        }
+        if (v.glow) {
+            glow_a_.tex.transition(cl, WRITE);
+            pass(glow_pass_, hdr_srv_.gpu, glow_a_.uav.gpu, {glow_a_.w, glow_a_.h, w_, h_, {0, 0, 0, 0}});
+            glow_a_.tex.transition(cl, READ);
+            glow_b_.tex.transition(cl, WRITE);
+            pass(glow_pass_, glow_a_.srv.gpu, glow_b_.uav.gpu, {glow_b_.w, glow_b_.h, glow_a_.w, glow_a_.h, {1.f / float(glow_a_.w), 0, 0, 0}});
+            glow_b_.tex.transition(cl, READ);
+            glow_a_.tex.transition(cl, WRITE);
+            pass(glow_pass_, glow_b_.srv.gpu, glow_a_.uav.gpu, {glow_a_.w, glow_a_.h, glow_b_.w, glow_b_.h, {0, 1.f / float(glow_b_.h), 0, 0}});
+            glow_a_.tex.transition(cl, READ);
+        }
+        if (v.smooth) ldr_.tex.transition(cl, WRITE);
         // The output at the window's size; the scene at scale_ of it (filtered up in the composite).
         struct {
             uint32_t w, h;
             float near_m, far_m, outlines, line_width;
             uint32_t scene_w, scene_h;
-        } k{out_w_, out_h_, float(c.near_m), float(c.far_m), v.outlines ? 1.f : 0.f, 1.f, w_, h_};
-        static_assert(sizeof k == 32);
+            float ao_on, glow_on;
+            uint32_t ao_w, ao_h;
+        } k{out_w_, out_h_, float(c.near_m), float(c.far_m), v.outlines ? 1.f : 0.f, 1.f, w_, h_, v.ao > 0 ? 1.f : 0.f, v.glow ? 1.f : 0.f, ao_.w, ao_.h};
+        static_assert(sizeof k == 48);
         cl->SetComputeRootSignature(composite_.root.Get());
-        cl->SetComputeRoot32BitConstants(0, 8, &k, 0);
+        cl->SetComputeRoot32BitConstants(0, 12, &k, 0);
         cl->SetComputeRootDescriptorTable(1, hdr_srv_.gpu);
         cl->SetComputeRootDescriptorTable(2, what_srv_.gpu);
-        cl->SetComputeRootDescriptorTable(3, out_uav);
+        cl->SetComputeRootDescriptorTable(3, v.smooth ? ldr_.uav.gpu : out_uav);
         cl->SetComputeRootDescriptorTable(4, normals_srv_.gpu);
         cl->SetComputeRootDescriptorTable(5, depth_srv_.gpu);
+        cl->SetComputeRootDescriptorTable(6, ao_.srv.gpu);
+        cl->SetComputeRootDescriptorTable(7, glow_a_.srv.gpu);
         cl->SetPipelineState(composite_.pso.Get());
         cl->Dispatch((out_w_ + 7) / 8, (out_h_ + 7) / 8, 1);
+        if (v.smooth) {
+            ldr_.tex.transition(cl, READ);
+            pass(fxaa_pass_, ldr_.srv.gpu, out_uav, {out_w_, out_h_, out_w_, out_h_, {0, 0, 0, 0}});
+        }
         timer.end(cl, slot);
     }
     return {};

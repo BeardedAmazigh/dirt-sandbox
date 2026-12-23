@@ -394,6 +394,12 @@ add_test(NAME gpu_requirements COMMAND dirt_gpu_requirements_tests)
 add_executable(dirt_quality_tests tests/quality_tests.cpp)
 target_include_directories(dirt_quality_tests PRIVATE src)
 add_test(NAME quality COMMAND dirt_quality_tests)
+# The loading screen's progress (app/loading.hpp).
+find_package(Threads REQUIRED)
+add_executable(dirt_loading_tests tests/loading_tests.cpp)
+target_include_directories(dirt_loading_tests PRIVATE src)
+target_link_libraries(dirt_loading_tests PRIVATE Threads::Threads)
+add_test(NAME loading COMMAND dirt_loading_tests)
 
 # The benchmark's scenarios (src/app/bench.hpp, the browser's bench.ts) played headless at a tenth of their length.
 add_executable(dirt_bench_tests tests/bench_tests.cpp)
@@ -414,7 +420,7 @@ set(_dirt_labels
   "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
   "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"
   "walker:parity" "dozer:parity" "dozer_ride_trench:invariants" "dozer_ride_work:invariants" "dozer_ride_pit:invariants" "loader:parity|invariants" "grader:parity" "backhoe:parity" "crane:parity"
-  "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit" "gpu_requirements:unit" "quality:unit"
+  "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit" "gpu_requirements:unit" "quality:unit" "loading:unit"
   "gpu:gpu|unit" "gpu_slump:gpu|invariants" "gpu_water:gpu|parity|invariants" "gpu_grains:gpu|parity|invariants"
   "gpu_world:gpu|invariants" "water_bench:bench|gpu" "slump_bench:bench|gpu" "app_smoke:app" "app_smoke_machines:app"
   "app_smoke_drive:app" "app_smoke_garage:app" "app_smoke_ui_scale:app" "app_smoke_low:app|gpu" "app_smoke_lake:app|gpu" "app_smoke_map:app" "app_smoke_mission:app" "app_smoke_net:app|net" "app_smoke_diag:app" "app_bench:app|bench")

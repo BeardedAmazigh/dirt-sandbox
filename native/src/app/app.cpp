@@ -1,5 +1,6 @@
 #include "app/app.hpp"
 #include "app/hud.hpp"
+#include "app/image_file.hpp"
 #include "app/screens.hpp"
 
 #include "profile.hpp"
@@ -11,9 +12,12 @@
 #include <imgui_impl_sdl3.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <thread>
@@ -139,9 +143,7 @@ std::expected<void, std::string> App::init(const Options& o) {
         if (!trace_) return std::unexpected("cannot write the trace file " + o.trace);
         trace_ << "frame,wall_ms,cpu_ms,world_ms,steps,gpu_ms,gpu_busy_percent,grains\n";
     }
-    if (!o.diag) {
-        if (auto r = init_world(); !r) return r;
-    } else {
+    if (o.diag) {
         auto diag = gpu::compute_pipeline(d.raw(), gpu::shaders::diagnostic_cs(), L"diagnostic view");
         auto grains = gpu::compute_pipeline(d.raw(), gpu::shaders::diagnostic_grains_cs(), L"diagnostic grains");
         if (!diag) return std::unexpected(err(diag.error()));
@@ -192,6 +194,161 @@ std::expected<void, std::string> App::init(const Options& o) {
     ii.SrvDescriptorFreeFn = imgui_free;
     if (!ImGui_ImplDX12_Init(&ii)) return std::unexpected("ImGui Direct3D 12 backend");
     imgui_ = true;
+    return o.diag ? std::expected<void, std::string>{} : load_game();
+}
+
+// ---- The start: the game is made on a thread of its own while this one draws the loading screen.
+
+std::optional<ImTextureID> App::picture(const Image& im, gpu::Resource& tex, const wchar_t* name) {
+    auto t = dev_->texture2d(im.w, im.h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, name);
+    if (!t) return {};
+    const D3D12_RESOURCE_DESC desc = t->res->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    UINT64 total = 0;
+    dev_->raw()->GetCopyableFootprints(&desc, 0, 1, 0, &fp, nullptr, nullptr, &total);
+    auto up = dev_->buffer(total, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, L"picture upload");
+    if (!up) return {};
+    void* p = nullptr;
+    if (FAILED(up->res->Map(0, nullptr, &p))) return {};
+    for (uint32_t y = 0; y < im.h; ++y)
+        std::memcpy(static_cast<uint8_t*>(p) + size_t(y) * fp.Footprint.RowPitch, &im.rgba[size_t(y) * im.w * 4], size_t(im.w) * 4);
+    up->res->Unmap(0, nullptr);
+    auto cl = ring_->begin(*dev_);
+    if (!cl) return {};
+    D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+    dst.pResource = t->get();
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    src.pResource = up->get();
+    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    src.PlacedFootprint = fp;
+    (*cl)->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    t->transition(*cl, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    if (!ring_->end(*dev_) || !dev_->wait_idle()) return {};
+    auto slot = srv_->alloc();
+    if (!slot) return {};
+    tex = std::move(*t);
+    dev_->raw()->CreateShaderResourceView(tex.get(), nullptr, slot->cpu);
+    return ImTextureID(slot->gpu.ptr);
+}
+
+std::expected<void, std::string> App::load_game() {
+    // The artwork, in splash/ beside the program (without it, the game's name is written instead).
+    {
+        const char* base = SDL_GetBasePath();
+        const std::string dir = std::string(base ? base : "") + "splash/";
+        auto path = [&](const char* f) { return std::filesystem::path(reinterpret_cast<const char8_t*>((dir + f).c_str())); };
+        if (auto im = load_image(path("splash.jpg")))
+            if (auto id = picture(*im, splash_bg_, L"splash artwork")) {
+                art_.background = *id;
+                art_.aspect = float(im->w) / float(im->h);
+            }
+        if (auto im = load_image(path("icons.png")))
+            if (auto id = picture(*im, splash_icons_, L"splash icons")) art_.icons = *id;
+        if (opt_.smoke_frames && (!art_.background || !art_.icons)) failures_.push_back("splash/: the loading screen's artwork did not load");
+    }
+    // Audio is started here, on the main thread; the loader opens the device.
+    if (!opt_.smoke_frames) (void)SDL_InitSubSystem(SDL_INIT_AUDIO);
+    auto ring = gpu::FrameRing::create(dev_->raw());
+    if (!ring) return std::unexpected(err(ring.error()));
+    load_ring_.emplace(std::move(*ring));
+    load_w_ = swap_->width();
+    load_h_ = swap_->height();
+
+    std::expected<void, std::string> result;
+    std::atomic<bool> finished{false};
+    const uint64_t t0 = SDL_GetPerformanceCounter();
+    const double freq = double(SDL_GetPerformanceFrequency());
+    std::thread loader([&] {
+        SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);  // the loading screen's frames first
+        try {
+            result = init_world();
+        } catch (const std::exception& e) {
+            result = std::unexpected(std::string("loading: ") + e.what());
+        }
+        finished = true;
+    });
+    gpu::Result<> drawn;
+    uint64_t last = t0;
+    while (!finished) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            ImGui_ImplSDL3_ProcessEvent(&e);
+            if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+                quit_ = true;
+                load_.cancel();
+                SDL_HideWindow(window_);  // gone at once; the loader stops at its next stage
+            } else if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && drawn) {
+                const uint32_t w = uint32_t(std::max(e.window.data1, 1)), h = uint32_t(std::max(e.window.data2, 1));
+                drawn = swap_->resize(*dev_, w, h);
+                if (drawn) drawn = create_scene_texture(w, h);
+            }
+        }
+        if (quit_ || !drawn || (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED)) {
+            SDL_Delay(10);
+            last = SDL_GetPerformanceCounter();
+            continue;
+        }
+        const uint64_t now = SDL_GetPerformanceCounter();
+        const double ms = double(now - last) * 1000 / freq;
+        last = now;
+        if (load_stats_.frames++) load_stats_.longest_ms = std::max(load_stats_.longest_ms, ms);
+        drawn = splash_frame(ms / 1000);
+        // The software GPU of the smoke runs draws on the processor the loader needs.
+        if (opt_.smoke_frames) SDL_Delay(30);
+    }
+    loader.join();
+    load_stats_.seconds = double(SDL_GetPerformanceCounter() - t0) / freq;
+    load_ring_.reset();  // every upload waited for the GPU
+    if (quit_) return {};
+    if (!drawn) return std::unexpected("loading screen: " + err(drawn.error()));
+    if (!result) return result;
+    return finish_world();
+}
+
+gpu::Result<> App::splash_frame(double dt) {
+    ZoneScopedN("Loading screen");
+    splash_.update(dt, load_.fraction(), false);
+    auto cl_r = ring_->begin(*dev_);
+    if (!cl_r) return std::unexpected(cl_r.error());
+    ID3D12GraphicsCommandList* cl = *cl_r;
+    ImGui_ImplDX12_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
+    ImGui::NewFrame();
+    draw_splash(fonts_, art_, splash_, load_.label());
+    ImGui::Render();
+    ID3D12DescriptorHeap* heaps[] = {srv_->raw()};
+    cl->SetDescriptorHeaps(1, heaps);
+    auto& back = swap_->back();
+    back.transition(cl, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const auto rtv = swap_->rtv();
+    const float black[4] = {0.047f, 0.047f, 0.047f, 1};
+    cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    cl->ClearRenderTargetView(rtv, black, 0, nullptr);
+    ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), cl);
+    // A smoke run keeps the loading screen's picture too, well on its way.
+    if (opt_.smoke_frames && !opt_.report.empty() && !splash_rb_.res && splash_.shown > 0.55 && splash_.age > 0.7)
+        if (auto r = capture_back(cl, splash_rb_, splash_fp_); !r) return r;
+    back.transition(cl, D3D12_RESOURCE_STATE_PRESENT);
+    if (auto r = ring_->end(*dev_); !r) return r;
+    return swap_->present(true);
+}
+
+gpu::Result<> App::capture_back(ID3D12GraphicsCommandList* cl, gpu::Resource& to, D3D12_PLACED_SUBRESOURCE_FOOTPRINT& fp) {
+    auto& back = swap_->back();
+    D3D12_RESOURCE_DESC desc = back.res->GetDesc();
+    UINT64 total = 0;
+    dev_->raw()->GetCopyableFootprints(&desc, 0, 1, 0, &fp, nullptr, nullptr, &total);
+    auto rb = dev_->buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, L"screen capture");
+    if (!rb) return std::unexpected(rb.error());
+    to = std::move(*rb);
+    back.transition(cl, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+    dst.pResource = to.get();
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint = fp;
+    src.pResource = back.get();
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     return {};
 }
 
@@ -210,9 +367,21 @@ std::expected<void, std::string> App::update_props() {
     return {};
 }
 
+// On the loader's thread: everything here belongs to it until it ends, but the device and the descriptor heap,
+// which both threads may use. No window, no ImGui, no net: those are the main thread's (finish_world).
 std::expected<void, std::string> App::init_world() {
     ZoneScopedN("World init");
     auto& d = *dev_;
+    auto t_stage = std::chrono::steady_clock::now();
+    auto stage = [&](LoadStage s) {
+        const auto now = std::chrono::steady_clock::now();
+        if (s != LoadStage::map) load_stats_.stage_ms[size_t(load_.stage())] += std::chrono::duration<double, std::milli>(now - t_stage).count();
+        t_stage = now;
+        load_.begin(s);
+        return !load_.cancelled();
+    };
+    const auto stopped = std::unexpected(std::string("the window was closed"));
+    if (!stage(LoadStage::map)) return stopped;
     jobs_ = std::make_unique<core::Jobs>();
     sim::World::Options wo{jobs_.get(), 4, {}};
     if (!opt_.cpu_grains)
@@ -222,18 +391,23 @@ std::expected<void, std::string> App::init_world() {
             gpu_grains_ = r->get();
             return std::unique_ptr<sim::GrainBackend>(std::move(*r));
         };
-    auto w = sim::World::create(mapgen::build_map(jobs_.get()), std::move(wo));
+    auto map = mapgen::build_map(jobs_.get());
+    if (!stage(LoadStage::world)) return stopped;
+    auto w = sim::World::create(std::move(map), std::move(wo));
     if (!w) return std::unexpected("world: " + err(w.error()));
     sim_ = std::move(*w);
-    auto wg = gpu::WorldGpu::create(d, *ring_, *sim_);
+    if (!stage(LoadStage::water)) return stopped;
+    auto wg = gpu::WorldGpu::create(d, *load_ring_, *sim_);
     if (!wg) return std::unexpected("world (GPU): " + err(wg.error()));
     wgpu_ = std::move(*wg);
     // The model packs, in models/ beside the program.
     const char* base = SDL_GetBasePath();
     const std::string models = std::string(base ? base : "") + "models";
-    auto rd = Renderer::create(d, *ring_, *srv_, *sim_, jobs_.get(), swap_->width(), swap_->height(), models);
+    auto rd = Renderer::create(d, *load_ring_, *srv_, *sim_, jobs_.get(), load_w_, load_h_, models,
+                               [&](LoadStage s) { (void)stage(s); });
     if (!rd) return std::unexpected("3D view: " + err(rd.error()));
     renderer_ = std::move(*rd);
+    if (!stage(LoadStage::nature)) return stopped;
     // As main.ts: the forest first (its trunks on one fixed body), on the trees the renderer placed.
     if (const auto* veg = renderer_->vegetation(); veg && !renderer_->trees().empty()) {
         try {
@@ -256,13 +430,14 @@ std::expected<void, std::string> App::init_world() {
         }
     }
     // As main.ts: the props (the yard, the farm, the fences, the power line, the bridge) before the machines.
+    if (!stage(LoadStage::props)) return stopped;
     try {
         props_ = std::make_unique<scenery::Props>(sim_->physics(), sim_->terrain());
         crops_ = std::make_unique<scenery::Crops>(sim_->terrain());
     } catch (const std::exception& e) {
         return std::unexpected(std::string("props: ") + e.what());
     }
-    if (auto r = renderer_->set_props(*ring_, *props_, *crops_); !r) return std::unexpected("props (meshes): " + err(r.error()));
+    if (auto r = renderer_->set_props(*load_ring_, *props_, *crops_); !r) return std::unexpected("props (meshes): " + err(r.error()));
     // As main.ts: the grass and flowers round the view, the bushes over the map.
     cover_ = std::make_unique<scenery::GroundCover>(sim_->terrain());
     if (auto r = update_props(); !r) return std::unexpected(r.error());
@@ -274,6 +449,7 @@ std::expected<void, std::string> App::init_world() {
         if (props_) props_->step(sim::World::STEP, tree_hitters_);
     };
     // The driving machines on the fleet's rigs, stepped where the browser steps its machines.
+    if (!stage(LoadStage::engines)) return stopped;
     if (auto* fleet = renderer_->fleet()) {
         try {
             driven_ = std::make_unique<machines::Driven>(*sim_, *fleet);
@@ -286,7 +462,7 @@ std::expected<void, std::string> App::init_world() {
     traces_.attach([this](double x, double z) { return sim_->terrain().height_at(x, z); });
     if (driven_)
         for (const auto& e : driven_->entries()) e.machine->traces = &traces_;
-    if (auto r = renderer_->set_traces(*ring_, traces_); !r) return std::unexpected("prints: " + err(r.error()));
+    if (auto r = renderer_->set_traces(*load_ring_, traces_); !r) return std::unexpected("prints: " + err(r.error()));
     // The stones the machines turn up come out as boulders; the grains report the native soil buckets cut.
     if (driven_ && boulders_) {
         driven_->stones().spawn_boulder = [this](double x, double y, double z, double s, double vx, double vy, double vz) {
@@ -336,6 +512,7 @@ std::expected<void, std::string> App::init_world() {
     follow_ = opt_.drive && driven_;
     if (driven_) gears_.assign(driven_->size(), {});
     // The sound: sounds/ beside the program; a device unless this is a smoke run (which renders it into nothing).
+    if (!stage(LoadStage::sound)) return stopped;
     if (driven_) {
         const char* sb = SDL_GetBasePath();
         sound_ = GameSound::create(std::string(sb ? sb : "") + "sounds", *driven_, !opt_.smoke_frames, sound_error_);
@@ -345,7 +522,7 @@ std::expected<void, std::string> App::init_world() {
     // The player's settings (smoke runs keep the defaults, and save nothing).
     if (!opt_.smoke_frames && !bench_) settings_ = Settings::load();  // a benchmark runs on the defaults, as every run
     if (!opt_.graphics.empty()) settings_.quality = opt_.graphics;
-    apply_settings();
+    if (!stage(LoadStage::pictures)) return stopped;
     // The garage at the start, behind the loading screen while the machines' pictures are taken (not in smoke
     // runs, unless --garage).
     if (driven_ && !bench_ && (!opt_.smoke_frames || opt_.garage)) {
@@ -360,7 +537,7 @@ std::expected<void, std::string> App::init_world() {
         auto t = d.texture2d(kW, kH * uint32_t(cards_.size()), DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE,
                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"machine pictures");
         auto slot = srv_->alloc();
-        if (t && slot && swap_->width() >= kW && swap_->height() >= kH) {
+        if (t && slot && load_w_ >= kW && load_h_ >= kH) {
             thumbs_ = std::move(*t);
             D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
             sv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -390,6 +567,22 @@ std::expected<void, std::string> App::init_world() {
             map_->path = mission_->route();
         }
     }
+    auto gb = d.buffer(uint64_t(kFrames) * kMaxViewGrains * 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                       D3D12_RESOURCE_FLAG_NONE, L"view grains");
+    if (!gb) return std::unexpected(err(gb.error()));
+    view_grains_buf_ = std::move(*gb);
+    void* p = nullptr;
+    D3D12_RANGE none{0, 0};
+    if (auto r = gpu::check(view_grains_buf_.res->Map(0, &none, &p), "Map view grains"); !r) return std::unexpected(err(r.error()));
+    view_grains_map_ = static_cast<float*>(p);
+    return {};
+}
+
+/// Back on the main thread, the game made: what touches the window, the interface, the render targets or the network.
+std::expected<void, std::string> App::finish_world() {
+    if (swap_->width() != load_w_ || swap_->height() != load_h_)  // the window changed size meanwhile
+        if (auto r = renderer_->resize(swap_->width(), swap_->height()); !r) return std::unexpected("3D view: " + err(r.error()));
+    apply_settings();
     if (driven_ && !bench_ && (opt_.host || !opt_.join.empty())) {
         if (garage_.open) drive_selected();  // straight into the game
         start_net(opt_.host, opt_.host ? opt_.host_code : opt_.join);
@@ -401,14 +594,6 @@ std::expected<void, std::string> App::init_world() {
         const auto [ax, az] = look_at_xz();
         cam_.target = {ax, sim_->terrain().height_at(ax, az) + 2.2, az};
     }
-    auto gb = d.buffer(uint64_t(kFrames) * kMaxViewGrains * 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                       D3D12_RESOURCE_FLAG_NONE, L"view grains");
-    if (!gb) return std::unexpected(err(gb.error()));
-    view_grains_buf_ = std::move(*gb);
-    void* p = nullptr;
-    D3D12_RANGE none{0, 0};
-    if (auto r = gpu::check(view_grains_buf_.res->Map(0, &none, &p), "Map view grains"); !r) return std::unexpected(err(r.error()));
-    view_grains_map_ = static_cast<float*>(p);
     return {};
 }
 
@@ -451,6 +636,7 @@ gpu::Result<> App::create_scene_texture(uint32_t w, uint32_t h) {
 }
 
 int App::run() {
+    if (quit_ && !sim_ready()) return 0;  // closed while it was loading
     uint64_t last = SDL_GetPerformanceCounter();
     const double freq = double(SDL_GetPerformanceFrequency());
     while (!quit_) {
@@ -490,7 +676,7 @@ int App::run() {
                 }
                 case SDL_EVENT_MOUSE_MOTION:
                     // Orbit with either button held, as the browser (input.ts).
-                    if ((e.motion.state & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK)) && !ImGui::GetIO().WantCaptureMouse)
+                    if ((e.motion.state & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK)) && !loading() && !ImGui::GetIO().WantCaptureMouse)
                         cam_.orbit(e.motion.xrel * settings_.sensitivity,
                                    e.motion.yrel * settings_.sensitivity * (settings_.invert_y ? -1 : 1), 0);
                     break;
@@ -692,6 +878,7 @@ gpu::Result<> App::frame(double dt) {
             } catch (const std::exception& e) {
                 return std::unexpected(gpu::Error{E_FAIL, std::string("machines: ") + e.what()});
             }
+            smooth_machines(fr->steps);
             renderer_->machines_moved();
         }
         if (forest_) {
@@ -768,6 +955,16 @@ gpu::Result<> App::frame(double dt) {
     }
     ImGui::NewFrame();
     if (!world_ && driven_) draw_screens();
+    if (splash_on_ && !world_) {
+        // The loading screen over the game until the garage's pictures are taken; then it fades away. A smoke run's
+        // pictures are of the game: there it goes at once.
+        const double done = loading() ? double(next_shot_) / double(driven_->size()) : 1;
+        load_.part(done);
+        if (!loading() && load_.stage() != LoadStage::done) load_.begin(LoadStage::done);
+        splash_.update(wall_s_, load_.fraction(), !loading());
+        if (splash_.gone() || ((opt_.smoke_frames || bench_) && !loading())) splash_on_ = false;
+        else draw_splash(fonts_, art_, splash_, load_.label());
+    }
     if (bench_) bench_panel();
     if (show_overlay_) {
         if (world_) overlay();
@@ -815,20 +1012,7 @@ gpu::Result<> App::frame(double dt) {
     }
     // The last frame of a smoke run, HUD and all, for the report's second picture.
     if (opt_.smoke_frames && frames_ + 1 == opt_.smoke_frames && !opt_.report.empty() && !world_) {
-        D3D12_RESOURCE_DESC desc = back.res->GetDesc();
-        UINT64 total = 0;
-        dev_->raw()->GetCopyableFootprints(&desc, 0, 1, 0, &ui_fp_, nullptr, nullptr, &total);
-        auto rb = dev_->buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, L"ui capture");
-        if (!rb) return std::unexpected(rb.error());
-        ui_rb_ = std::move(*rb);
-        back.transition(cl, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
-        dst.pResource = ui_rb_.get();
-        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        dst.PlacedFootprint = ui_fp_;
-        src.pResource = back.get();
-        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        if (auto r = capture_back(cl, ui_rb_, ui_fp_); !r) return r;
     }
     back.transition(cl, D3D12_RESOURCE_STATE_PRESENT);
     scene_.transition(cl, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -882,14 +1066,30 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
         timer_->end(cl, slot);
         if (!r) return r;
     }
-    // The grains as the game side has them now, into this frame's region (x, y, z, 0).
+    // The grains as the game side has them now, into this frame's region (x, y, z, 0); between the last two steps as the
+    // machines are, so a load stays still in its bucket. A place taken by another grain meanwhile shows as a jump: not
+    // smoothed.
     const auto& x = sim_->grains().positions();
     view_count_ = std::min(sim_->grains().count(), kMaxViewGrains);
     float* g = view_grains_map_ + size_t(slot) * kMaxViewGrains * 4;
+    const bool smooth = smoothing() && !pose_now_.empty();
+    if (smooth && grain_step_ != sim_->stats().steps) {
+        grain_step_ = sim_->stats().steps;
+        grains_was_.swap(grains_now_);
+        grains_now_.assign(x.begin(), x.begin() + std::ptrdiff_t(size_t(view_count_) * 3));
+    }
     for (uint32_t i = 0; i < view_count_; ++i) {
-        g[i * 4] = x[size_t(i) * 3];
-        g[i * 4 + 1] = x[size_t(i) * 3 + 1];
-        g[i * 4 + 2] = x[size_t(i) * 3 + 2];
+        const float* now = &x[size_t(i) * 3];
+        float p[3] = {now[0], now[1], now[2]};
+        if (smooth && size_t(i) * 3 + 2 < grains_was_.size()) {
+            const float* was = &grains_was_[size_t(i) * 3];
+            const float d[3] = {now[0] - was[0], now[1] - was[1], now[2] - was[2]};
+            if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 0.09f)
+                for (int k = 0; k < 3; ++k) p[k] = was[k] + d[k] * float(smooth_t_);
+        }
+        g[i * 4] = p[0];
+        g[i * 4 + 1] = p[1];
+        g[i * 4 + 2] = p[2];
         g[i * 4 + 3] = 0;
     }
     // The camera (main.ts): its target eases towards the trench, the eye orbits it, clear of the ground.
@@ -912,6 +1112,11 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     if (follow_ && driven_) {
         const auto p = machine_pos(driven_->active_index());
         aim = {p[0], p[1] + 2.2, p[2]};
+        if (smoothing() && !pose_now_.empty()) {  // on the machine as drawn
+            const size_t k = driven_->entries()[driven_->active_index()].placed;
+            const auto &drawn = renderer_->fleet()->placed[k].root.e, &real = pose_now_[k].e;
+            aim = aim + render::Vec3{drawn[12] - real[12], drawn[13] - real[13], drawn[14] - real[14]};
+        }
     } else if (bench_ && bench_->focus()) {
         const auto& f = *bench_->focus();
         aim = {f[0], f[1] + 2.2, f[2]};
@@ -942,6 +1147,9 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     v.contour_step = settings_.contour_step;
     v.shadows = settings_.shadows;
     v.outlines = preset_->outlines;
+    v.ao = preset_->ao;
+    v.glow = preset_->glow;
+    v.smooth = preset_->smooth;
     v.tree_shadows = preset_->tree_shadows;
     v.machine_shadows = preset_->machine_shadows;
     // A machine's picture for the garage (main.ts shoot): this frame drawn from its front quarter with the other
@@ -973,6 +1181,7 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     }
     auto rec = renderer_->record(cl, slot, *timer_, *wgpu_, surface, v, scene_, scene_uav_.gpu);
     for (const auto& [k, m] : hidden) fleet->placed[k].root = m;
+    unsmooth_machines();
     if (shot) {
         renderer_->machines_moved();
         if (rec) {
@@ -1171,6 +1380,8 @@ void App::smoke_checks() {
     const bool net_run = opt_.host || !opt_.join.empty();
     if (net_run) expect(frames_ >= std::min<uint64_t>(opt_.smoke_frames, 60), std::format("played {} frames together", frames_));
     else expect(frames_ == opt_.smoke_frames, std::format("ran {} of {} frames", frames_, opt_.smoke_frames));
+    // The loading screen went on drawing while the game was made on the other thread.
+    if (!opt_.diag) expect(load_stats_.frames >= 3, std::format("the loading screen drew {} frames in {:.1f} s", load_stats_.frames, load_stats_.seconds));
     // Multiplayer: the two games met, and the guest's took the host's machines and ground.
     if (net_run) {
         expect(net_seen_peer_, "multiplayer: the other player never came");
@@ -1366,23 +1577,27 @@ gpu::Result<> App::capture_check() {
         }
     };
     if (!opt_.report.empty()) write_bmp("", bgr);
-    if (!opt_.report.empty() && ui_rb_.res) {
+    auto write_screen = [&](gpu::Resource& rb, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& f, const char* suffix) -> gpu::Result<> {
+        if (opt_.report.empty() || !rb.res || f.Footprint.Width != w || f.Footprint.Height != h) return {};
         void* q = nullptr;
-        D3D12_RANGE whole{0, SIZE_T(ui_rb_.res->GetDesc().Width)};
-        if (auto r = gpu::check(ui_rb_.res->Map(0, &whole, &q), "Map ui capture"); !r) return r;
+        D3D12_RANGE whole{0, SIZE_T(rb.res->GetDesc().Width)};
+        if (auto r = gpu::check(rb.res->Map(0, &whole, &q), "Map screen capture"); !r) return r;
         const auto* ub = static_cast<const uint8_t*>(q);
-        std::vector<uint8_t> ui(size_t(w) * h * 3);
-        for (uint32_t y = 0; y < h && y < ui_fp_.Footprint.Height; ++y)
-            for (uint32_t x = 0; x < w && x < ui_fp_.Footprint.Width; ++x) {
-                const uint8_t* px = ub + size_t(y) * ui_fp_.Footprint.RowPitch + size_t(x) * 4;
-                uint8_t* o = &ui[(size_t(h - 1 - y) * w + x) * 3];
-                o[0] = px[2];
-                o[1] = px[1];
-                o[2] = px[0];
+        std::vector<uint8_t> px(size_t(w) * h * 3);
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint8_t* from = ub + size_t(y) * f.Footprint.RowPitch + size_t(x) * 4;
+                uint8_t* o = &px[(size_t(h - 1 - y) * w + x) * 3];
+                o[0] = from[2];
+                o[1] = from[1];
+                o[2] = from[0];
             }
-        ui_rb_.res->Unmap(0, nullptr);
-        write_bmp("_ui", ui);
-    }
+        rb.res->Unmap(0, nullptr);
+        write_bmp(suffix, px);
+        return {};
+    };
+    if (auto r = write_screen(ui_rb_, ui_fp_, "_ui"); !r) return r;
+    if (auto r = write_screen(splash_rb_, splash_fp_, "_splash"); !r) return r;
     return {};
 }
 
@@ -1654,6 +1869,56 @@ std::pair<render::Vec3, double> App::bounds_of(size_t i) {
     return {render::Vec3{(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2}, std::sqrt(dx * dx + dy * dy + dz * dz) / 2};
 }
 
+/// The physics runs at 60 steps a second, whatever the screen shows: drawn where the last step left them, the machines
+/// (and the camera on them) moved by jerks at 75, 120 or 144 Hz. So they are drawn between the last two steps, as far
+/// along as the time since says: at most a sixtieth of a second late. Only the picture: the physics is not touched.
+void App::smooth_machines(int steps) {
+    auto* fleet = renderer_->fleet();
+    if (!fleet || !smoothing()) return;
+    const size_t n = fleet->placed.size();
+    if (pose_now_.size() != n) {
+        pose_now_.resize(n);
+        for (size_t k = 0; k < n; ++k) pose_now_[k] = fleet->placed[k].root;
+        pose_was_ = pose_now_;
+    }
+    if (steps > 0) {
+        pose_was_.swap(pose_now_);
+        for (size_t k = 0; k < n; ++k) pose_now_[k] = fleet->placed[k].root;
+        pose_steps_ = steps;
+    }
+    // After two steps in one frame, the pose before is two steps back.
+    const double t = std::clamp(1 - (1 - sim_->step_fraction()) / pose_steps_, 0.0, 1.0);
+    smooth_t_ = t;
+    for (size_t k = 0; k < n; ++k) {
+        const auto &a = pose_was_[k], &b = pose_now_[k];
+        const double dx = b.e[12] - a.e[12], dy = b.e[13] - a.e[13], dz = b.e[14] - a.e[14], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > 4) continue;  // put somewhere else (R)
+        bool same = true;
+        for (size_t i = 0; i < 16 && same; ++i) same = a.e[i] == b.e[i];
+        if (same) continue;
+        three::Vec3 pa, pb, sa, sb;
+        three::Quat qa, qb;
+        a.decompose(pa, qa, sa);
+        b.decompose(pb, qb, sb);
+        const double sign = qa.x * qb.x + qa.y * qb.y + qa.z * qb.z + qa.w * qb.w < 0 ? -1 : 1;
+        three::Quat q{qa.x + (qb.x * sign - qa.x) * t, qa.y + (qb.y * sign - qa.y) * t, qa.z + (qb.z * sign - qa.z) * t, qa.w + (qb.w * sign - qa.w) * t};
+        const double l = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+        q = {q.x / l, q.y / l, q.z / l, q.w / l};
+        fleet->placed[k].root.compose({pa.x + dx * t, pa.y + dy * t, pa.z + dz * t}, q, sb);
+    }
+}
+
+/// After the picture: the rigs back where the physics has them (drawing them moved their world matrices, which the next
+/// step's tools read).
+void App::unsmooth_machines() {
+    auto* fleet = renderer_->fleet();
+    if (!fleet || !smoothing() || pose_now_.size() != fleet->placed.size()) return;
+    for (size_t k = 0; k < pose_now_.size(); ++k) {
+        fleet->placed[k].root = pose_now_[k];
+        fleet->placed[k].rig->update_world(&fleet->placed[k].root);
+    }
+}
+
 double App::radius_of(size_t i) {
     if (i >= radii_.size()) radii_.resize(i + 1, 0);
     if (radii_[i] == 0) radii_[i] = bounds_of(i).second;
@@ -1661,10 +1926,7 @@ double App::radius_of(size_t i) {
 }
 
 void App::draw_screens() {
-    if (loading()) {
-        screens::draw_loading(fonts_, next_shot_, driven_->size());
-        return;
-    }
+    if (loading()) return;  // behind the loading screen
     if (garage_.open) {
         auto r = screens::draw_garage(fonts_, garage_, cards_, settings_);
         if (r.select >= 0) driven_->select(size_t(r.select));
@@ -1928,11 +2190,17 @@ void App::write_report(int exit_code) {
             spans += std::format("{}{{\"name\": \"{}\", \"ms\": {:.4f}}}", spans.empty() ? "" : ", ", sp.name, sp.ms);
     std::string warns;
     for (const auto& w : gpu_warnings_) warns += (warns.empty() ? "\"" : ", \"") + json_escape(w) + "\"";
+    // The start: each stage's time on the loader's thread, and what the loading screen drew meanwhile.
+    std::string stages;
+    for (size_t k = 0; k < kLoadSteps.size(); ++k) stages += std::format("{}{{\"stage\": \"{}\", \"ms\": {:.1f}}}", k ? ", " : "", kLoadSteps[k].label, load_stats_.stage_ms[k]);
+    const std::string loading = std::format("{{\"seconds\": {:.2f}, \"frames\": {}, \"longest_frame_ms\": {:.1f}, \"stages\": [{}]}}", load_stats_.seconds,
+                                            load_stats_.frames, load_stats_.longest_ms, stages);
     std::ofstream f(opt_.report);
     f << std::format(
         R"({{
   "ok": {},
   "failures": [{}],
+  "loading": {},
   "rust": {{"abi": {}, "versions": "{}"}},
   "adapter": {{"name": "{}", "software": {}, "vendor_id": {}, "device_id": {}, "dedicated_vram_mb": {:.0f},
               "feature_level": "{}_{}", "shader_model": "{}.{}", "binding_tier": {}, "wave_lanes": [{}, {}], "tearing": {},
@@ -1948,7 +2216,7 @@ void App::write_report(int exit_code) {
   "note": "WARP and CI runners measure correctness, not performance"
 }}
 )",
-        exit_code == 0, fails, DIRT_FFI_ABI_VERSION, json_escape(versions_), json_escape(info.name), info.software,
+        exit_code == 0, fails, loading, DIRT_FFI_ABI_VERSION, json_escape(versions_), json_escape(info.name), info.software,
         info.vendor_id, info.device_id, info.dedicated_vram / 1048576.0, (info.feature_level >> 12) & 0x1F,
         (info.feature_level >> 8) & 0xF, info.shader_model >> 4, info.shader_model & 0xF, int(info.binding_tier),
         info.wave_lanes_min, info.wave_lanes_max, info.tearing, info.uma, gpu::req::integrated(gpu::caps_of(info, true)),
