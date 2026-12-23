@@ -64,7 +64,9 @@ struct Fleet {
     std::vector<std::string> errors;  // the machines whose models did not load, and why
     uint32_t machines = 0;            // machines on the site (hooks, ropes and the trailer not counted)
 
-    /// Every shown mesh of every placed rig, in traversal order; world matrices updated.
+    /// Every mesh of every placed rig, in traversal order; world matrices updated. A hidden mesh keeps its place in the
+    /// list, shrunk to nothing: the renderer makes its slots from the first list, and a part shown or hidden later (a
+    /// mobile crane's outriggers) must not shift or lose anyone's.
     std::vector<FleetDraw> draws() {
         std::vector<FleetDraw> out;
         for (size_t pi = 0; pi < placed.size(); ++pi) {
@@ -72,8 +74,10 @@ struct Fleet {
             p.rig->update_world(&p.root);
             for (int mi : p.rig->traverse_meshes()) {
                 const Mesh& m = p.rig->meshes[size_t(mi)];
-                if (!p.rig->shown(m.node)) continue;
-                const Mat4& w = p.rig->nodes[size_t(m.node)].world;
+                Mat4 none;
+                none.e.fill(0);
+                none.e[15] = 1;
+                const Mat4& w = p.rig->shown(m.node) ? p.rig->nodes[size_t(m.node)].world : none;
                 if (m.instances.empty()) {
                     out.push_back({&m, w, int(pi)});
                     continue;

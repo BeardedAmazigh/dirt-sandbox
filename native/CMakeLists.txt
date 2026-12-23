@@ -239,6 +239,11 @@ add_test(NAME grains_mirror COMMAND dirt_grains_mirror_tests ${CMAKE_CURRENT_SOU
 
 # The game loop (sim::World): terrain, Rapier, grains and slumping in the browser's order, against the browser.
 # The wheeled machines driven in the native loop, against the browser's own classes (driving_ref.f64).
+# Three players through every machine: the drawing slots and the guest's poses hold (the crane's outriggers froze them).
+add_executable(dirt_session_tests tests/session_tests.cpp)
+target_include_directories(dirt_session_tests PRIVATE src)
+target_link_libraries(dirt_session_tests PRIVATE dirt_sim dirt_models)
+add_test(NAME session COMMAND dirt_session_tests ${CMAKE_CURRENT_SOURCE_DIR}/../public/models ${CMAKE_CURRENT_SOURCE_DIR}/assets/models)
 add_executable(dirt_driving_tests tests/driving_tests.cpp)
 target_link_libraries(dirt_driving_tests PRIVATE dirt_sim dirt_models)
 if(MSVC)
@@ -425,7 +430,7 @@ add_test(NAME bench_scenarios COMMAND dirt_bench_tests ${CMAKE_CURRENT_SOURCE_DI
 #   app         the game itself, run headless for a few hundred frames
 #   bench       timings (meaningful only on real hardware)
 set(_dirt_labels
-  "ffi:parity" "slump:parity|invariants" "water:parity|invariants" "terrain:parity" "mapgen:parity" "highland:invariants" "map_image:unit" "mission:unit" "net:unit" "sync:unit"
+  "ffi:parity" "slump:parity|invariants" "water:parity|invariants" "terrain:parity" "mapgen:parity" "highland:invariants" "map_image:unit" "mission:unit" "net:unit" "sync:unit" "session:invariants"
   "water_init:parity" "ground_colour:parity" "forest:parity" "js_pow:parity" "js_math:parity" "machines:parity"
   "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
   "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"
