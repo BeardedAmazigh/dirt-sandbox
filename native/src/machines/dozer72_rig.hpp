@@ -103,10 +103,10 @@ inline std::optional<DozerRig> load_dozer72_rig(const std::string& path, std::st
     };
     const double trunnion[2] = {spec.trunnion[0], spec.trunnion[1]}, pin[2] = {spec.pin[0], spec.pin[1]};
     const Vec3 middle = M(0, pin);
-    auto aim = [&](const std::string& part, const std::string& rod, int on, const Vec3& on_at, const Vec3& from, int far, const Vec3& far_at, const Vec3& to) {
+    auto aim = [&](const std::string& part, const std::string& rod, int on, const Vec3& on_at, const Vec3& from, int away, const Vec3& far_at, const Vec3& to) {
         DozerRig::Aim a;
         a.from = group(on, less(from, on_at));
-        a.to = group(far, less(to, far_at));
+        a.to = group(away, less(to, far_at));
         a.part = group(0, from);
         mesh(a.part, part, from);
         if (!rod.empty()) {
