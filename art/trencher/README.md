@@ -39,7 +39,7 @@ root node's extras.
 | `track_sprocket_*`, `track_idler_*` | `track_frame_*` | turn with the track |
 | `cab_door` | `cab` | 0 to 100° about y |
 
-Clips: `chain_run`, `tracks_forward` (both loop) and `lower_boom` (it does not aim the cylinders: the game does).
+Clips: `chain_run`, `tracks_forward` (both loop) and `lower_boom` (the cylinders follow).
 
 ## Choices where the reference sheet contradicts itself
 

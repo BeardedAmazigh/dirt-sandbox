@@ -67,3 +67,21 @@ for clip, prefix, count, shift in (("chain_run", "chain_link_", 56, -4), ("track
             off = max(off, max(abs(p - q) for p, q in zip(k[0], rest(i))), max(abs(p - q) for p, q in zip(k[-1], rest(i + shift))))
     print(clip, "loops; worst gap", round(off, 5))
     assert off < 1e-3
+
+# In lower_boom each cylinder and its rod stay in line, pointing at each other's eye, to the end.
+an = next(a for a in j["animations"] if a["name"] == "lower_boom")
+final = {}
+for c in an["channels"]:
+    if c["target"]["path"] == "rotation":
+        final[c["target"]["node"]] = vecs(an["samplers"][c["sampler"]]["output"], 4)[-1]
+for i, q in final.items():
+    j["nodes"][i]["rotation"] = q
+gap = 0
+for n in ("lift", "crumb"):
+    for s in "LR":
+        A, B = world(nodes[f"{n}_cyl_{s}"]), world(nodes[f"{n}_rod_{s}"])
+        d = (B.translation - A.translation).normalized()
+        for m in (A, B):
+            gap = max(gap, (m.to_3x3() @ Vector((0, 0, 1)) - d).length)
+print("lower_boom: channels", len(an["channels"]), "cylinders off their line by", round(gap, 5))
+assert gap < 0.01

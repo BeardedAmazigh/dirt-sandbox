@@ -72,6 +72,21 @@ def animate(g):
         for w in ("track_sprocket_", "track_idler_"):
             turn("tracks_forward", ob[w + s], [(0, (0, 0, 0)), (24, (-a, 0, 0))])
     down = g["DIG_DOWN"]
+    # The cylinders' aim (constraints in the .blend) written into the clip, for viewers that know nothing of them.
+    aim = {f"{n}_{k}_{s}": [] for n in ("lift", "crumb") for k in ("cyl", "rod") for s, _ in g["SIDES"]}
+    for fr in range(0, 73, 6):
+        for n in ("dig_boom", "crumb_boom"):
+            ob[n].rotation_euler.x = down * (0.5 - 0.5 * math.cos(math.pi * fr / 72))
+        bpy.context.view_layer.update()
+        dg = bpy.context.evaluated_depsgraph_get()
+        for n, keys in aim.items():
+            e = ob[n].evaluated_get(dg)
+            m = e.parent.matrix_world.inverted() @ e.matrix_world
+            keys.append((fr, tuple(m.to_euler("XYZ"))))
+    for n in ("dig_boom", "crumb_boom"):
+        ob[n].rotation_euler.x = 0
+    for n, keys in aim.items():
+        turn("lower_boom", ob[n], keys)
     for name in ("dig_boom", "crumb_boom"):
         turn("lower_boom", ob[name], [(fr, (down * (0.5 - 0.5 * math.cos(math.pi * fr / 72)), 0, 0)) for fr in range(0, 73, 6)])
 
