@@ -1110,6 +1110,37 @@ gpu::Result<> App::diag_view(ID3D12GraphicsCommandList* cl, uint32_t slot) {
     return {};
 }
 
+/// The eye, brought in along its line to the target where the hangar (or its canopy) would stand between them.
+static render::Vec3 clear_of_hangar(const render::Vec3& target, const render::Vec3& eye) {
+    using H = mapgen::HangarSite;
+    if (!mapgen::highland()) return eye;
+    double y0 = 0;
+    for (const auto& p : mapgen::pads())
+        if (p.kind == mapgen::Pad::Hangar) y0 = p.y;
+    const double x0 = H::X0 - 0.8, x1 = H::X0 + 17 * H::BAY + 0.8;
+    const double boxes[2][6] = {{x0, y0 - 5, H::BACK - 0.8, x1, y0 + H::RIDGE + 0.8, H::DOORS + 0.6},
+                                {x0, y0 + 7.4, H::DOORS, x1, y0 + 9.2, H::DOORS + 5.7}};
+    const render::Vec3 d = eye - target;
+    const double from[3] = {target.x, target.y, target.z}, dir[3] = {d.x, d.y, d.z};
+    double t = 1;
+    for (const auto& b : boxes) {
+        double in = 0, out = 1;
+        bool inside = true;
+        for (int a = 0; a < 3; ++a) {
+            inside = inside && from[a] > b[a] && from[a] < b[a + 3];
+            if (std::abs(dir[a]) < 1e-9) {
+                if (from[a] < b[a] || from[a] > b[a + 3]) out = -1;
+                continue;
+            }
+            const double p = (b[a] - from[a]) / dir[a], q = (b[a + 3] - from[a]) / dir[a];
+            in = std::max(in, std::min(p, q));
+            out = std::min(out, std::max(p, q));
+        }
+        if (!inside && in <= out) t = std::min(t, in);
+    }
+    return target + d * t;
+}
+
 gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, const std::optional<std::array<int, 4>>& surface,
                               double dt) {
     // The world's GPU half: read-back depths in, the changed ground up, the water's ticks.
@@ -1156,7 +1187,15 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     if (garage_.open && driven_) {
         // welcome.ts: in the garage the camera circles the chosen machine slowly.
         const double k = 1 - std::exp(-dt * 1.5);
-        cam_.yaw += dt * 0.12;
+        if (mapgen::highland() && std::abs(cam_.target.x - mapgen::HangarSite::CX) < mapgen::HangarSite::HX &&
+            cam_.target.z > mapgen::HangarSite::DOORS && cam_.target.z < mapgen::HangarSite::DOORS + 45) {
+            // Before the hangar it swings to and fro on the apron's side, the doors behind the machine.
+            garage_swing_ += dt * 0.12;
+            const double to = std::sin(garage_swing_) * 1.05;
+            cam_.yaw += std::remainder(to - cam_.yaw, 2 * std::numbers::pi) * k;
+        } else {
+            cam_.yaw += dt * 0.12;
+        }
         cam_.dist += (std::clamp(radius_of(driven_->active_index()) * 2.3, 9.0, 45.0) - cam_.dist) * k;
         cam_.pitch += (0.3 - cam_.pitch) * k;
         follow_ = true;
@@ -1187,7 +1226,7 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
         }
     }
     Renderer::View v;
-    listen_eye_ = cam_.eye(ground);
+    listen_eye_ = clear_of_hangar(cam_.target, cam_.eye(ground));
     listen_at_ = cam_.target;
     v.camera = render::Camera::look_at(listen_eye_, cam_.target, double(swap_->width()) / double(std::max(swap_->height(), 1u)));
     view_cam_ = v.camera;
@@ -1469,7 +1508,7 @@ void App::smoke_checks() {
     }
     // --drive: the first machine drove off under its own power, and the camera went with it.
     if (opt_.drive && !net_run) {
-        expect(driven_ && driven_->size() == 18, std::format("{} driving machines", driven_ ? driven_->size() : 0));
+        expect(driven_ && driven_->size() == (mapgen::highland() ? 16u : 18u), std::format("{} driving machines", driven_ ? driven_->size() : 0));
         if (driven_) {
             const double d = machines::Driven::travelled(driven_->active());
             if (const auto* x = driven_->active().trencher)
@@ -1563,7 +1602,7 @@ void App::smoke_checks() {
     expect(rs.boulders >= (mapgen::highland() ? 180u : 190u) && rs.rocks == 85 && (landscape || (rs.rocks_drawn > 0 && capture_.rock_pixels > 50)),
            std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));
     expect(rs.far_triangles == 180000, std::format("far terrain: {} triangles", rs.far_triangles));
-    expect(rs.machines == 18 && rs.machine_instances > 300 && rs.machine_meshes > 200,
+    expect(rs.machines == (mapgen::highland() ? 16u : 18u) && rs.machine_instances > 300 && rs.machine_meshes > 200,
            std::format("{} machines, {} meshes, {} placed", rs.machines, rs.machine_meshes, rs.machine_instances));
     expect(!opt_.look || landscape || (rs.machine_draws > 0 && rs.machine_shadow_draws > 0 && capture_.machine_pixels > 2000),
            std::format("looking at the machines: {} draws, {} into the shadow map, {} machine pixels", rs.machine_draws,

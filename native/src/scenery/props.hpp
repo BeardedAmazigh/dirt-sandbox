@@ -462,6 +462,139 @@ inline void farmhouse(Kit& k) {
     k.solid(W / 2, H / 2, D / 2, 0, H / 2, 0);
 }
 
+// ---------------------------------------------------------------- the hangar (the game's own)
+
+/// A digit in painted strokes, h high and centred on (x, y), read from +z.
+inline void digit(Kit& k, int n, double x, double y, double z, double h, Paint col) {
+    //  strokes: top, upper right, lower right, bottom, lower left, upper left, middle
+    static constexpr uint8_t on[10] = {0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f};
+    const double w = h * 0.52, t = h * 0.15;
+    const double at[7][4] = {{0, h / 2 - t / 2, w, t},          {w / 2 - t / 2, h / 4, t, h / 2},   {w / 2 - t / 2, -h / 4, t, h / 2}, {0, -h / 2 + t / 2, w, t},
+                             {-w / 2 + t / 2, -h / 4, t, h / 2}, {-w / 2 + t / 2, h / 4, t, h / 2}, {0, 0, w, t}};
+    for (int s = 0; s < 7; ++s)
+        if (on[n] >> s & 1) k.box(at[s][2], at[s][3], 0.03, col, x + at[s][0], y + at[s][1], z);
+}
+
+/// The hangar on its pad (mapgen::HangarSite, `y0` the pad's height): corrugated steel on a concrete plinth, a roller door
+/// before each machine's spot with its number over it, a canopy on struts, lamps, posts between the doors, windows under
+/// the eaves, a ridged roof. Drawn in the world's frame; its walls, canopy and posts are solid.
+inline void hangar(Kit& k, double y0) {
+    using H = mapgen::HangarSite;
+    const double x0 = H::X0, x1 = H::X0 + 17 * H::BAY, W = x1 - x0, cx = (x0 + x1) / 2, D = H::DOORS - H::BACK, cz = (H::DOORS + H::BACK) / 2;
+    const double zf = H::DOORS, E = H::EAVES, rise = H::RIDGE - H::EAVES;
+    const Paint wall = 0x9aa1a6, rib = 0x858c92, trim = 0x4a5259, door = 0xc4c9cb, slat = 0xaab0b3, glass = 0x2b3a47, pane = 0x6f8797, white = 0xf1f2ef,
+                yellow = 0xe8b21e, black = 0x26282a, concrete = 0x9d9a93, steel = 0x59626a, lamp = 0xfff1c4;
+    k.push(0, y0, 0);
+    // The plinth, the back and side walls with their ribs.
+    k.box(W + 0.5, 0.9, D + 0.5, concrete, cx, -0.15, cz);
+    k.box(W, E, 0.2, wall, cx, E / 2, H::BACK + 0.1);
+    for (double x = x0 + 0.35; x < x1; x += 0.7) k.box(0.22, E - 0.3, 0.1, rib, x, E / 2 + 0.15, H::BACK - 0.03);
+    for (double s : {-1.0, 1.0}) {
+        const double x = s < 0 ? x0 : x1;
+        k.box(0.2, E, D, wall, x - s * 0.1, E / 2, cz);
+        for (double z = H::BACK + 0.35; z < zf; z += 0.7) k.box(0.1, E - 0.3, 0.22, rib, x + s * 0.03, E / 2 + 0.15, z);
+        k.add(gable_wall(D, 0.02, rise, 0.2, wall), prop_local(x - s * 0.1, E, cz, 0, PI / 2, 0));
+        // A side door and its lamp.
+        k.box(0.12, 2.2, 1.1, 0x4c6a80, x + s * 0.1, 1.4, cz + 5);
+        k.box(0.14, 0.5, 0.6, glass, x + s * 0.11, 1.9, cz + 5);
+        k.box(0.3, 0.16, 0.4, lamp, x + s * 0.2, 2.9, cz + 5);
+        // Louvres in the gable.
+        for (int i = 0; i < 6; ++i) k.box(0.1, 0.1, 2.4, steel, x + s * 0.08, E + 0.35 + i * 0.2, cz);
+    }
+    // The front: over the doors, then the doors with the wall standing between them.
+    constexpr double DW = 5.5, DH = 5.4;
+    k.box(W, E - 7.0, 0.2, wall, cx, (E + 7.0) / 2, zf - 0.1);
+    for (double x = x0 + 0.35; x < x1; x += 0.7) k.box(0.22, 1.2, 0.08, rib, x, 7.75, zf + 0.02);
+    for (int i = 0; i < H::SPOTS; ++i) {
+        const double b = H::width(i), x = H::x(i), dw = b - (H::BAY - DW), dh = i == H::WIDE ? 6.3 : DH, top = 7.0;
+        // Beside and over the door.
+        for (double s : {-1.0, 1.0}) {
+            k.box((b - dw) / 2, top, 0.2, wall, x + s * (dw / 2 + (b - dw) / 4), top / 2, zf - 0.1);
+            for (double o : {0.2, 0.55}) k.box(0.14, top - 0.4, 0.08, rib, x + s * (dw / 2 + o), top / 2 + 0.2, zf + 0.02);
+            k.box(0.16, dh + 0.1, 0.24, trim, x + s * (dw / 2), dh / 2, zf + 0.02);
+        }
+        if (top - dh > 0.05) k.box(dw, top - dh, 0.2, wall, x, (top + dh) / 2, zf - 0.1);
+        k.box(dw + 0.32, 0.22, 0.34, trim, x, dh + 0.08, zf + 0.05);
+        // The door: slats, a strip of windows, a rubber foot.
+        k.box(dw, dh, 0.12, door, x, dh / 2, zf - 0.12);
+        for (double y = 0.45; y < dh - 0.1; y += 0.36) k.box(dw - 0.1, 0.05, 0.05, slat, x, y, zf - 0.04);
+        const int panes = i == H::WIDE ? 10 : 4;
+        for (int p = 0; p < panes; ++p) {
+            const double px = x + (p + 0.5 - panes / 2.0) * (dw - 0.5) / panes;
+            k.box((dw - 0.5) / panes - 0.16, 0.7, 0.07, trim, px, 2.25, zf - 0.04);
+            k.box((dw - 0.5) / panes - 0.3, 0.56, 0.08, glass, px, 2.25, zf - 0.03);
+        }
+        k.box(dw, 0.16, 0.16, black, x, 0.38, zf - 0.08);
+        // Its number on a dark plate.
+        const double ny = i == H::WIDE ? 6.82 : 6.25;
+        const double nh = i == H::WIDE ? 0.5 : 0.75;
+        k.box(nh * 1.9, nh * 1.35, 0.06, trim, x, ny, zf + 0.06);
+        digit(k, (i + 1) / 10, x - nh * 0.38, ny, zf + 0.1, nh, white);
+        digit(k, (i + 1) % 10, x + nh * 0.38, ny, zf + 0.1, nh, white);
+        // Windows under the eaves.
+        const int lights = i == H::WIDE ? 6 : 3;
+        for (int p = 0; p < lights; ++p) {
+            const double px = x + (p + 0.5 - lights / 2.0) * (b - 0.6) / lights;
+            k.box((b - 0.6) / lights - 0.2, 1.3, 0.08, trim, px, 9.35, zf + 0.02);
+            k.box((b - 0.6) / lights - 0.36, 1.12, 0.1, pane, px, 9.35, zf + 0.03);
+            k.box(0.05, 1.12, 0.12, trim, px, 9.35, zf + 0.04);
+        }
+    }
+    // The canopy, over the doors on struts from the wall, lamps under it, and posts before the walls between the doors.
+    constexpr double CD = 5, CY = 8.15;
+    k.box(W + 0.6, 0.16, CD, 0x7b8389, cx, CY + 0.32, zf + CD / 2, 0.05, 0, 0);
+    k.box(W + 0.6, 0.42, 0.14, trim, cx, CY + 0.14, zf + CD);
+    k.box(W + 0.6, 0.12, 0.16, yellow, cx, CY - 0.02, zf + CD + 0.01);
+    k.solid(W / 2 + 0.3, 0.2, CD / 2, cx, CY + 0.25, zf + CD / 2);
+    double edge = x0;
+    for (int i = 0; i <= H::SPOTS; ++i) {
+        const double x = i == 0 ? x0 + 0.3 : i == H::SPOTS ? x1 - 0.3 : edge;
+        if (i < H::SPOTS) edge += H::width(i);
+        const double run = CD - 0.5, drop = 1.9, len = js::hypot({run, drop});
+        k.box(0.16, 0.24, CD - 0.1, steel, x, CY + 0.12, zf + CD / 2, 0.05, 0, 0);
+        k.box(0.14, 0.18, len, steel, x, CY - drop / 2, zf + 0.1 + run / 2, -js::atan2(drop, run), 0, 0);
+        k.box(0.3, 0.7, 0.2, trim, x, CY - drop, zf + 0.1);
+        k.box(0.34, 0.14, 0.5, trim, x, 5.75, zf + 0.35);
+        k.box(0.26, 0.06, 0.4, lamp, x, 5.66, zf + 0.37);
+        for (double dx : {-0.38, 0.38}) {
+            const double px = i == 0 ? x0 + 0.38 + dx * 0.6 : i == H::SPOTS ? x1 - 0.38 + dx * 0.6 : x + dx;
+            k.cyl(0.11, 0.11, 1.15, 8, yellow, px, 0.58, zf + 0.95);
+            k.cyl(0.115, 0.115, 0.16, 8, black, px, 0.85, zf + 0.95);
+            k.solid(0.11, 0.58, 0.11, px, 0.58, zf + 0.95);
+        }
+    }
+    // The roof: two slopes with standing seams, a ridge cap, ventilators; the gutter along the front.
+    k.push(cx, 0, cz, PI / 2);
+    roof_panels(k, {{-D / 2 - 0.5, E - 0.1}, {0, E + rise}, {D / 2 + 0.5, E - 0.1}}, W + 0.9, 0x6b747b, 0.18);
+    k.pop();
+    const double half = D / 2 + 0.5, slope = js::atan2(rise + 0.1, half), sl = js::hypot({half, rise + 0.1});
+    for (double x = x0; x <= x1 + 0.01; x += 1.75)
+        for (double s : {-1.0, 1.0}) k.box(0.08, 0.1, sl, 0x5b646b, x, E + rise / 2 + 0.17, cz + s * half / 2, s * slope, 0, 0);
+    k.box(W + 1.0, 0.14, 0.9, trim, cx, E + rise + 0.2, cz);
+    for (int i = 0; i < 6; ++i) {
+        const double x = x0 + (i + 0.5) * W / 6;
+        k.cyl(0.5, 0.5, 0.7, 12, 0xb6bcc0, x, E + rise + 0.55, cz);
+        k.cyl(0.25, 0.68, 0.32, 12, 0x8f979c, x, E + rise + 1.05, cz);
+    }
+    k.box(W + 0.9, 0.2, 0.2, steel, cx, E - 0.18, zf + 0.42);
+    for (double x : {x0 + 0.1, x1 - 0.1}) k.cyl(0.08, 0.08, E - 0.3, 8, steel, x, E / 2, zf + 0.2);
+    // Floodlights at the apron's corners.
+    for (double s : {-1.0, 1.0}) {
+        const double x = H::CX + s * (H::HX - 1.2), z = H::CZ + H::HZ - 1.2;
+        k.box(1.0, 0.9, 1.0, concrete, x, 0.2, z);
+        k.cyl(0.11, 0.17, 11, 8, steel, x, 5.8, z);
+        k.box(1.9, 0.14, 0.14, steel, x, 11.2, z);
+        for (double o : {-0.62, 0.0, 0.62}) {
+            k.box(0.5, 0.42, 0.26, trim, x + o, 11.45, z - 0.12, 0.45, 0, 0);
+            k.box(0.42, 0.34, 0.05, lamp, x + o, 11.39, z - 0.26, 0.45, 0, 0);
+        }
+        k.solid(0.5, 0.5, 0.5, x, 0.4, z);
+        k.solid(0.17, 5.5, 0.17, x, 5.8, z);
+    }
+    k.solid(W / 2, E / 2 + 0.6, D / 2, cx, E / 2 + 0.6, cz);
+    k.pop();
+}
+
 /// Jersey barrier: 3 m long, profile in the (z, y) plane.
 inline const std::array<std::array<double, 2>, 8>& barrier_points() {
     static const std::array<std::array<double, 2>, 8> prof{{{-0.3, 0}, {0.3, 0}, {0.3, 0.08}, {0.18, 0.33}, {0.08, 0.81}, {-0.08, 0.81}, {-0.18, 0.33}, {-0.3, 0.08}}};
@@ -640,6 +773,8 @@ public:
 
         power_line(terrain);
         bridge(terrain, k);
+        for (const auto& p : mapgen::pads())
+            if (p.kind == mapgen::Pad::Hangar) kit::hangar(k, p.y);  // the game's map only
         fixed_parts = std::move(k.parts);
     }
 

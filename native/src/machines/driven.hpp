@@ -8,7 +8,8 @@
 // register of machines being pushed by a tool (machineContact.ts), and one Stones (stones.ts). As in main.ts: the
 // TC-16's hook takes hold of no machine, the recovery crane's hooks not of the truck cranes' hook blocks nor
 // theirs of its hooks, and the transporter carries what stands on its deck. Last, the native game's own
-// chain trencher, heavy excavator and heavy bulldozer.
+// chain trencher, heavy excavator and heavy bulldozer. On the game's map the browser's two dozers are left out, and
+// every machine starts before its door of the hangar (fleet.hpp spot).
 #pragma once
 
 #include "machines/backhoe.hpp"
@@ -94,30 +95,81 @@ public:
             e.start = Vec3{t[0], t[1], t[2]};
             list_.push_back(std::move(e));
         };
-        // The browser's spawn spots (main.ts), as the Fleet uses.
+        // The browser's spawn spots (main.ts), or the hangar's on the game's map, as the Fleet uses.
         if (fleet.excavator) {
             ExcavatorSpec game;
             game.travel_scale = 1.3;  // the game's excavator travels and turns 30 % faster than the browser's
-            add("excavator", std::make_unique<Excavator>(world, *fleet.excavator, 4, 6, PI * 0.85, game));
+            const Spot at = spot("excavator", {4, 6, PI * 0.85});
+            add("excavator", std::make_unique<Excavator>(world, *fleet.excavator, at.x, at.z, at.yaw, game));
         }
-        if (fleet.loader) add("loader", std::make_unique<WheelLoader>(world, *fleet.loader, -7, 13, -PI * 0.25));
-        if (fleet.backhoe) add("backhoe", std::make_unique<BackhoeLoader>(world, *fleet.backhoe, 9, 17, PI * 0.4));
-        if (fleet.dozer) add("dozer BZ-24", std::make_unique<Dozer>(world, stones_, *fleet.dozer, 30, -1.5, PI * 0.25));
-        if (fleet.crawler) add("dozer CZ-7", std::make_unique<Dozer>(world, stones_, *fleet.crawler, 33, -6, PI * 0.25));
-        if (fleet.grader) add("grader", std::make_unique<MotorGrader>(world, *fleet.grader, -16, 2, -PI * 0.5));
-        if (fleet.truck) add("truck", std::make_unique<DumpTruck>(world, world.grains(), *fleet.truck, 12, -4, PI * 0.62));
-        if (fleet.hauler) add("hauler", std::make_unique<DumpTruck>(world, world.grains(), *fleet.hauler, 19, -11, PI * 0.62));
-        if (fleet.crane) add("crane TC-16", std::make_unique<TruckCrane>(world, *fleet.crane, 24, 8, PI * 0.5));
-        if (fleet.crane2) add("crane MC-60", std::make_unique<TruckCrane>(world, *fleet.crane2, -8, 24, PI * 0.5));
-        if (fleet.recovery) add("recovery", std::make_unique<RecoveryCrane>(world, *fleet.recovery, -28, 20, -PI * 0.5));
-        if (fleet.transporter) add("transporter", std::make_unique<Transporter>(world, *fleet.transporter, -24.6, 57, 0.19));
-        if (fleet.car) add("car", std::make_unique<Car>(world, *fleet.car, site_car(), -3, -1, -PI * 0.3));
-        if (fleet.wagon) add("wagon", std::make_unique<Car>(world, *fleet.wagon, crew_wagon(), -16, -12, -PI * 0.75));
-        if (fleet.walker) add("walker", std::make_unique<Excavator>(world, *fleet.walker, -4, -14, PI * 0.15, walker_spec()));
-        if (fleet.trencher) add("trencher", std::make_unique<Trencher>(world, stones_, *fleet.trencher, TRENCHER_SPOT[0], TRENCHER_SPOT[1], TRENCHER_SPOT[2]));
-        if (fleet.excavator90)
-            add("excavator90", std::make_unique<Excavator>(world, *fleet.excavator90, EXCAVATOR90_SPOT[0], EXCAVATOR90_SPOT[1], EXCAVATOR90_SPOT[2], excavator90_spec()));
-        if (fleet.dozer72) add("dozer BZ-72", std::make_unique<Dozer>(world, stones_, *fleet.dozer72, DOZER72_SPOT[0], DOZER72_SPOT[1], DOZER72_SPOT[2]));
+        if (fleet.loader) {
+            const Spot at = spot("loader", {-7, 13, -PI * 0.25});
+            add("loader", std::make_unique<WheelLoader>(world, *fleet.loader, at.x, at.z, at.yaw));
+        }
+        if (fleet.backhoe) {
+            const Spot at = spot("backhoe", {9, 17, PI * 0.4});
+            add("backhoe", std::make_unique<BackhoeLoader>(world, *fleet.backhoe, at.x, at.z, at.yaw));
+        }
+        if (fleet.dozer) {
+            const Spot at = spot("dozer BZ-24", {30, -1.5, PI * 0.25});
+            add("dozer BZ-24", std::make_unique<Dozer>(world, stones_, *fleet.dozer, at.x, at.z, at.yaw));
+        }
+        if (fleet.crawler) {
+            const Spot at = spot("dozer CZ-7", {33, -6, PI * 0.25});
+            add("dozer CZ-7", std::make_unique<Dozer>(world, stones_, *fleet.crawler, at.x, at.z, at.yaw));
+        }
+        if (fleet.grader) {
+            const Spot at = spot("grader", {-16, 2, -PI * 0.5});
+            add("grader", std::make_unique<MotorGrader>(world, *fleet.grader, at.x, at.z, at.yaw));
+        }
+        if (fleet.truck) {
+            const Spot at = spot("truck", {12, -4, PI * 0.62});
+            add("truck", std::make_unique<DumpTruck>(world, world.grains(), *fleet.truck, at.x, at.z, at.yaw));
+        }
+        if (fleet.hauler) {
+            const Spot at = spot("hauler", {19, -11, PI * 0.62});
+            add("hauler", std::make_unique<DumpTruck>(world, world.grains(), *fleet.hauler, at.x, at.z, at.yaw));
+        }
+        if (fleet.crane) {
+            const Spot at = spot("crane TC-16", {24, 8, PI * 0.5});
+            add("crane TC-16", std::make_unique<TruckCrane>(world, *fleet.crane, at.x, at.z, at.yaw));
+        }
+        if (fleet.crane2) {
+            const Spot at = spot("crane MC-60", {-8, 24, PI * 0.5});
+            add("crane MC-60", std::make_unique<TruckCrane>(world, *fleet.crane2, at.x, at.z, at.yaw));
+        }
+        if (fleet.recovery) {
+            const Spot at = spot("recovery", {-28, 20, -PI * 0.5});
+            add("recovery", std::make_unique<RecoveryCrane>(world, *fleet.recovery, at.x, at.z, at.yaw));
+        }
+        if (fleet.transporter) {
+            const Spot at = spot("transporter", {-24.6, 57, 0.19});
+            add("transporter", std::make_unique<Transporter>(world, *fleet.transporter, at.x, at.z, at.yaw));
+        }
+        if (fleet.car) {
+            const Spot at = spot("car", {-3, -1, -PI * 0.3});
+            add("car", std::make_unique<Car>(world, *fleet.car, site_car(), at.x, at.z, at.yaw));
+        }
+        if (fleet.wagon) {
+            const Spot at = spot("wagon", {-16, -12, -PI * 0.75});
+            add("wagon", std::make_unique<Car>(world, *fleet.wagon, crew_wagon(), at.x, at.z, at.yaw));
+        }
+        if (fleet.walker) {
+            const Spot at = spot("walker", {-4, -14, PI * 0.15});
+            add("walker", std::make_unique<Excavator>(world, *fleet.walker, at.x, at.z, at.yaw, walker_spec()));
+        }
+        if (fleet.trencher) {
+            const Spot at = spot("trencher", {TRENCHER_SPOT[0], TRENCHER_SPOT[1], TRENCHER_SPOT[2]});
+            add("trencher", std::make_unique<Trencher>(world, stones_, *fleet.trencher, at.x, at.z, at.yaw));
+        }
+        if (fleet.excavator90) {
+            const Spot at = spot("excavator90", {EXCAVATOR90_SPOT[0], EXCAVATOR90_SPOT[1], EXCAVATOR90_SPOT[2]});
+            add("excavator90", std::make_unique<Excavator>(world, *fleet.excavator90, at.x, at.z, at.yaw, excavator90_spec()));
+        }
+        if (fleet.dozer72) {
+            const Spot at = spot("dozer BZ-72", {DOZER72_SPOT[0], DOZER72_SPOT[1], DOZER72_SPOT[2]});
+            add("dozer BZ-72", std::make_unique<Dozer>(world, stones_, *fleet.dozer72, at.x, at.z, at.yaw));
+        }
         // Who takes hold of what (main.ts).
         TruckCrane* tc16 = nullptr;
         std::vector<TruckCrane*> cranes;

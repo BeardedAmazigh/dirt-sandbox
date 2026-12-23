@@ -1,7 +1,7 @@
-// The heavy bulldozer (BZ-72) at work in the game's loop, at its spawn spot: its cylinders stay in their barrels and its chain
+// The heavy bulldozer (BZ-72) at work in the game's loop, on open ground: its cylinders stay in their barrels and its chain
 // on the wheels; it must start on clear, level ground; push a far bigger heap than the BZ-24 from the same ground; rip
 // the ground, which then cuts easier; keep every bit of the earth; stand steady; drive off, turn and stop.
-// Usage: dirt_dozer72_tests <its model's dir> <the other models' dir> [--verbose] [--nudge N] [--highland] [--spots]
+// Usage: dirt_dozer72_tests <its model's dir> <the other models' dir> [--verbose] [--nudge N] [--highland] [--spots] [--at X Z DEGREES]
 #include "core/jobs.hpp"
 #include "machines/fleet.hpp"
 #include "machines/driven.hpp"
@@ -24,11 +24,14 @@ int main(int argc, char** argv) {
     const std::string models = argc > 1 ? argv[1] : "assets/models", others = argc > 2 ? argv[2] : "../public/models";
     bool verbose = false, spots = false;
     int nudge = 0;
+    double where[3] = {-12, -44, 135};  // where on the game's map: --at X Z DEGREES
     for (int k = 3; k < argc; ++k) {
         if (!std::strcmp(argv[k], "--verbose")) verbose = true;
         if (!std::strcmp(argv[k], "--spots")) spots = true;
         if (!std::strcmp(argv[k], "--highland")) mapgen::use_highland(true);  // the game's map
         if (!std::strcmp(argv[k], "--nudge") && k + 1 < argc) nudge = std::atoi(argv[k + 1]);
+        if (!std::strcmp(argv[k], "--at") && k + 3 < argc)
+            for (int c = 0; c < 3; ++c) where[c] = std::atof(argv[k + 1 + c]);
     }
     int bad = 0;
     auto expect = [&](bool ok, const char* what, double v) {
@@ -83,7 +86,10 @@ int main(int argc, char** argv) {
         rig->pose({});
     }
 
-    const double x0 = machines::DOZER72_SPOT[0] + 0.07 * nudge, z0 = machines::DOZER72_SPOT[1] - 0.05 * nudge, yaw = machines::DOZER72_SPOT[2] + 0.11 * nudge;
+    // On the game's map a clear stretch of the meadow (its own spot is on the hangar's apron, dead level and hard).
+    const machines::Spot own_spot{machines::DOZER72_SPOT[0], machines::DOZER72_SPOT[1], machines::DOZER72_SPOT[2]};
+    const auto [sx, sz, syaw] = mapgen::highland() ? machines::Spot{where[0], where[1], where[2] * DEG} : own_spot;
+    const double x0 = sx + 0.07 * nudge, z0 = sz - 0.05 * nudge, yaw = syaw + 0.11 * nudge;
     auto fleet = machines::build_fleet(T, others, models);
     if (!fleet->dozer72) { std::printf("FATAL fleet\n"); return 2; }
     // As app.cpp: the forest, the boulders (the stones dug up come out as some), the bedded rocks, the props.
@@ -202,12 +208,13 @@ int main(int argc, char** argv) {
     float v[6];
     (void)W.physics().read_velocities(std::span(&m.body, 1), v);
     expect(std::hypot(v[0], v[2]) < 0.01 && std::hypot(v[3], v[5]) / DEG < 0.2, "it stands still, no trembling (deg/s)", std::hypot(v[3], v[5]) / DEG);
-    // Both push: the blade lowered into the ground, 8 s ahead.
+    // Both push: the blade lowered to the ground, then on into it as they set off (standing, a wide blade hardly sinks), 8 s ahead.
     const double from[2] = {m.root.e[12], m.root.e[14]};
     for (int k = 0; k < 16; ++k) {
         run(0.1, {.boom = edge_over(m) > -0.3 ? -1.0 : 0.0}, {.boom = edge_over(bz) > -0.3 ? -1.0 : 0.0}, "lower");
     }
-    run(8, {.throttle = 1}, {.throttle = 1}, "push");
+    run(1.5, {.throttle = 1, .boom = -0.6}, {.throttle = 1, .boom = -0.6}, "push");
+    run(6.5, {.throttle = 1}, {.throttle = 1}, "push");
     const double went = std::hypot(m.root.e[12] - from[0], m.root.e[14] - from[1]);
     expect(went > 6, "how far it pushed in 8 s (m)", went);
     expect(top_load > 1.5 * top_bz && top_load > 4, "the heap it pushed (m3)", top_load);

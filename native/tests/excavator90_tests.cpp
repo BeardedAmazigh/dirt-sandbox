@@ -80,7 +80,8 @@ int main(int argc, char** argv) {
         expect(low > 0.12 && low < 0.2 && high > 1.05 && high < 1.25, "chain: its lowest and highest links' height (m)", low);
     }
 
-    const double x0 = machines::EXCAVATOR90_SPOT[0] + 0.07 * nudge, z0 = machines::EXCAVATOR90_SPOT[1] - 0.05 * nudge, yaw = machines::EXCAVATOR90_SPOT[2] + 0.11 * nudge;
+    const auto [sx, sz, syaw] = machines::spot("excavator90", {machines::EXCAVATOR90_SPOT[0], machines::EXCAVATOR90_SPOT[1], machines::EXCAVATOR90_SPOT[2]});
+    const double x0 = sx + 0.07 * nudge, z0 = sz - 0.05 * nudge, yaw = syaw + 0.11 * nudge;
     auto fleet = machines::build_fleet(T, others, models);
     if (!fleet->excavator90) { std::printf("FATAL fleet\n"); return 2; }
     // As app.cpp: the forest, the boulders (the stones dug up come out as some), the bedded rocks, the props.
@@ -108,7 +109,8 @@ int main(int argc, char** argv) {
             (void)W.physics().read_poses(std::span(&b.body, 1), p);
             from(p[0], p[2], b.size);
         }
-        for (const auto& p : fleet->placed)
+        if (!mapgen::highland())  // there the machines stand in a line before the hangar, a bay each
+            for (const auto& p : fleet->placed)
             if (p.rig != &fleet->excavator90->rig && !p.name.ends_with("ropes")) from(p.root.e[12], p.root.e[14], p.name.find("transporter") == 0 ? 9 : 5);
         const float middle[3] = {float(x), float(T.height_at(x, z) + 1), float(z)};
         if (const auto met = W.physics().ball_bodies(middle, float(r), {}); !met || !met->empty()) s.room = std::min(s.room, r);

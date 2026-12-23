@@ -126,6 +126,7 @@ private:
     std::unique_ptr<mission::Mission> mission_;  // the first mission (M3): on the highland map, in play
     MissionUi mission_ui_;
     render::Camera view_cam_;  // the 3D view's camera, last frame (the mission's markers)
+    double garage_swing_ = 0;  // the garage camera's swing before the hangar
     std::unique_ptr<MapView> map_;        // the minimap and the full map (docs/NATIVE_MISSION.md, M2)
     std::unique_ptr<scenery::Forest> forest_;      // the trees as bodies (Phase 6.6b), on the vegetation pack
     std::vector<scenery::TreeHitter> tree_hitters_;  // what fells them: the machines' tools, then the rest

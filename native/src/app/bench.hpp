@@ -230,7 +230,7 @@ private:
     /// bench.ts setup(): the machine to drive, where to look, and each scenario's own preparation.
     void setup(const Scenario& s) {
         const std::string_view n = s.name;
-        if (n == "dozer") activate("dozer BZ-24");
+        if (n == "dozer") activate("dozer BZ-24") || activate("dozer BZ-72");  // the game's map has the BZ-72 alone
         else if (n == "haul") place_loader_on_deck();
         else activate("excavator");
         if (n == "water") cut_trench();
