@@ -8,6 +8,7 @@
 #include "machines/traces.hpp"
 #include "scenery/trees.hpp"
 
+#include "terrain/mapgen.hpp"
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -53,7 +54,7 @@ struct FrameConstants {
     uint32_t chunks, n_grains;
     float contour_on, contour_step;
     float light_view_proj[16];
-    float shadow_on, shadow_texel, pad2[2];
+    float shadow_on, shadow_texel, asphalt_on, pad2;
 };
 static_assert(sizeof(FrameConstants) == 336 && sizeof(FrameConstants) <= kConstBytes);
 
@@ -1097,6 +1098,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         std::memcpy(k.light_view_proj, lm.m.data(), sizeof k.light_view_proj);
         k.shadow_on = v.shadows ? 1.f : 0.f;
         k.shadow_texel = 1.f / float(shadow_size_);
+        k.asphalt_on = mapgen::highland() ? 1.f : 0.f;
         std::memcpy(region, &k, sizeof k);
         std::memcpy(k.view_proj, lm.m.data(), sizeof k.view_proj);  // the shadow pass draws from the sun
         std::memcpy(region + kLightAt, &k, sizeof k);

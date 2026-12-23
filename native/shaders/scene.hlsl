@@ -32,7 +32,7 @@ cbuffer Frame : register(b0) {
     float3 sun_colour;     float grain_r;
     uint chunks;           uint n_grains;       float contour_on;   float contour_step;
     row_major float4x4 light_view_proj;  // the sun's shadow camera (scenery.ts: 45 m either side, 1 .. 220 m)
-    float shadow_on;       float shadow_texel;  float2 pad2;
+    float shadow_on;       float shadow_texel;  float asphalt_on;    float pad2;  // asphalt_on: the game's map (its hangar's apron)
 };
 cbuffer Draw : register(b1) {
     uint first;  // this draw's first entry in the chunk list
@@ -277,20 +277,102 @@ float contour_line(float h, float stepm, float px) {
     float d = abs(frac(f + 0.5) - 0.5) / max(w, 1e-5);
     return (1.0 - smoothstep(px * 0.5, px * 0.5 + 1.0, d)) * (1.0 - smoothstep(0.15, 0.4, w));
 }
-// Worley cells: x = distance to the nearest centre, y = to the second, z = the cell's id; o = to the nearest centre.
-float3 cells(float2 p, out float2 o) {
-    float2 i = floor(p), f = frac(p);
-    float d1 = 9.0, d2 = 9.0, id = 0.0;
-    o = float2(0, 0);
-    for (int y = -1; y <= 1; y++)
-        for (int x = -1; x <= 1; x++) {
-            float2 g = float2(x, y);
-            float2 r = g + 0.15 + float2(h21(i + g), h21(i + g + 17.3)) * 0.7 - f;
-            float d = dot(r, r);
-            if (d < d1) { d2 = d1; d1 = d; id = h21(i + g + 5.1); o = r; }
-            else if (d < d2) d2 = d;
-        }
-    return float3(sqrt(d1), sqrt(d2), id);
+// lumps of soil: rounded crumbs on a jittered grid. x: height (0 in the gaps, up to 1), y: id; g: slope of the dome
+float3 lumps(float2 p, float fill, out float2 g) {
+    float2 i = floor(p), f = p - i;
+    float best = 0.0, id = 0.0; g = float2(0, 0);
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+        float2 c = float2(float(x), float(y));
+        float2 k = i + c;
+        float a = h21(k), b = h21(k + 17.3), e = h21(k + 5.1);
+        if (e > fill) continue;
+        float2 r = f - c - 0.2 - float2(a, b) * 0.6;
+        float ang = a * 6.28, cs = cos(ang), sn = sin(ang);
+        r = float2(cs * r.x - sn * r.y, sn * r.x + cs * r.y) * float2(1.0, 1.0 + b * 0.6);
+        float R = 0.3 + 0.42 * h21(k + 9.7);
+        // a rounded, slightly angular outline
+        float d = (length(r) * 0.45 + max(abs(r.x), abs(dot(abs(r), float2(0.5, 0.866)))) * 0.62) / R;
+        d *= 0.86 + 0.28 * vn(p * 3.1);
+        if (d >= 1.0) continue;
+        float h = (1.0 - d * d) * (0.5 + 0.5 * R / 0.72);
+        if (h > best) { best = h; id = e / fill; float2 q = r * float2(1.0, 1.0 + b * 0.6); g = float2(cs * q.x + sn * q.y, -sn * q.x + cs * q.y) / (R * R); }
+    }
+    return float3(best, id, 0.0);
+}
+// The earth's look (the game's own: smooth clay with crumbs in it, dark topsoil in torn patches, clods where it is loose). q: metres over the surface; sun2: the sun's direction in q's axes (over its height); foot: metres a pixel covers.
+// Returns the albedo; bump: the slope of the relief in q; open: how lit by the sun (its own small shadows).
+float3 earth(float2 q, float2 sun2, float foot, float loose, float edge, float wall, out float2 bump, out float open) {
+    float3 CLAY = float3(0.4, 0.158, 0.082), CLAY2 = float3(0.3, 0.108, 0.056), HUMUS = float3(0.105, 0.048, 0.027), CLOD = float3(0.46, 0.2, 0.108);
+    float broad = vn(q * 0.35 + 3.1), mid = vn(q * 1.1 + 7.0), fine = vn(q * 3.7 + 1.3), grit = vn(q * 14.0);
+    float3 col = lerp(CLAY2, CLAY, smoothstep(0.2, 0.8, broad * 0.6 + mid * 0.4)) * (0.9 + 0.2 * fine);
+    col *= 0.94 + 0.12 * grit;
+    // dark topsoil in torn patches and crumbs of it scattered over the clay
+    float region = vn(q * 0.16 + 21.0) * 0.7 + vn(q * 0.5 + 4.0) * 0.3;
+    float torn = (mid - 0.5) * 0.5 + (fine - 0.5) * 0.42 + (grit - 0.5) * 0.16;
+    float dark = max(region + torn * 0.8 - 0.67 - wall * 0.08 - loose * 0.2, edge + torn - 0.35);
+    float humus = smoothstep(-0.015, 0.025, dark);
+    col = lerp(col, HUMUS * (0.8 + 0.5 * mid), humus);
+    open = 1.0; bump = float2(0, 0);
+    bump += float2(vn(q * 1.1 + float2(7.05, 7.0)) - mid, vn(q * 1.1 + float2(7.0, 7.05)) - mid) * 2.2;  // soft undulations
+    // two sizes of lumps: crumbs everywhere (dense in topsoil and loose soil), clods where it is loose
+    for (int k = 0; k < 2; k++) {
+        float s = k == 0 ? lerp(4.6, 3.4, loose) : 9.5;
+        float keep = 1.0 - smoothstep(0.25, 0.7, foot * s);
+        if (keep <= 0.0) continue;
+        float fill = k == 0 ? max(lerp(0.07, 0.95, loose), humus * 0.5) : lerp(max(0.1, loose * 0.8), 0.92, humus);
+        float2 g, g2; float2 p = q * s + (k == 0 ? 0.0 : 31.7);
+        float3 l = lumps(p, fill, g);
+        float on = smoothstep(0.0, 0.18, l.x) * keep;
+        float3 tone = lerp(col, humus > 0.5 ? HUMUS * 1.35 : lerp(CLAY, CLOD, loose), 0.6) * (0.8 + 0.4 * l.y);
+        if (l.y > 0.93) tone = lerp(tone, humus > 0.5 ? CLAY2 * 0.6 : HUMUS * 1.8, 0.75);
+        col = lerp(col, tone, on);
+        bump += g * on * (k == 0 ? 0.42 : 0.34);
+        // the shadow of the lump towards the sun, and the gap round each
+        float3 o = lumps(p + sun2 * 0.3, fill, g2);
+        open *= 1.0 - 0.6 * keep * smoothstep(0.05, 0.3, o.x - l.x - 0.22);
+        col *= 1.0 - 0.3 * keep * fill * (1.0 - smoothstep(0.0, 0.22, l.x));
+    }
+    return col;
+}
+
+// The hangar's apron (mapgen::HangarSite: the same numbers): asphalt with its bay lines, a hatched strip, a crossing and a
+// lane line, worn and cracked, with puddles. `wet`: how much a puddle covers here; the relief's slope in bump.
+static const float AP_X0 = -3.5, AP_BAY = 7.0, AP_DOORS = 15.0, AP_WIDE = 13.0;
+float band(float d, float half_w, float soft) { return 1.0 - smoothstep(half_w - soft, half_w + soft, abs(d)); }
+float3 asphalt(float2 p, float foot, out float wet, out float2 bump) {
+    float soft = max(0.012, foot * 0.7), near = 1.0 - smoothstep(0.012, 0.05, foot);
+    float broad = vn(p * 0.22 + 5.0), mid = vn(p * 0.9 + 2.0), stones = vn(p * 42.0);
+    float3 col = float3(0.046, 0.049, 0.053) * (0.78 + 0.34 * broad + 0.18 * mid) * (1.0 + (stones - 0.5) * 0.7 * near);
+    // Patches laid later, seams between the machine's lanes, cracks.
+    float2 cell = floor(p / float2(9.0, 6.5));
+    if (h21(cell + 3.3) > 0.8) {
+        float2 f = frac(p / float2(9.0, 6.5));
+        float inside = step(0.2, f.x) * step(f.x, 0.62) * step(0.25, f.y) * step(f.y, 0.7);
+        col *= 1.0 - 0.28 * inside;
+    }
+    col *= 1.0 - 0.35 * band(frac(p.y / 4.0) * 4.0 - 2.0 + (vn(p * 1.5) - 0.5) * 0.05, 0.02, soft) * (1.0 - smoothstep(0.03, 0.08, foot));
+    float crack = abs(vn(p * 0.55 + 40.0) + (vn(p * 2.7) - 0.5) * 0.16 - 0.5);
+    col *= 1.0 - 0.6 * (1.0 - smoothstep(0.002, 0.006 + foot * 0.05, crack)) * smoothstep(0.45, 0.6, mid) * near;
+    // The paint: white along each bay, yellow hatching before the doors, a crossing, a dashed lane.
+    float bx = (p.x - AP_X0) / AP_BAY, line_at = round(bx), dx = (bx - line_at) * AP_BAY, z = p.y - AP_DOORS;
+    float white = band(dx, 0.075, soft) * step(-0.5, line_at) * step(line_at, 17.5) * step(0.5, abs(line_at - AP_WIDE)) * band(z - 13.5, 10.5, soft);
+    float inside = band(p.x - (AP_X0 + 8.5 * AP_BAY), 59.5, soft);
+    white = max(white, band(z - 24.0, 0.075, soft) * inside);
+    float cross_x = band(p.x - 56.0, 1.7, soft), cross_z = band(z - 32.0, 5.6, soft);
+    white = max(white, cross_x * cross_z * band(frac(z / 1.1) - 0.5, 0.27, soft / 1.1));
+    white = max(white, band(z - 32.0, 0.075, soft) * step(0.45, frac(p.x / 5.0)) * inside * step(3.2, abs(p.x - 56.0)));
+    float strip = band(z - 1.95, 0.75, soft) * inside;
+    float hatch = band(frac((p.x + p.y) / 1.3) - 0.5, 0.2, soft / 0.92);
+    float yellow = max(strip * hatch, max(band(z - 1.2, 0.06, soft), band(z - 2.7, 0.06, soft)) * inside);
+    float worn = 0.9 - 0.75 * smoothstep(0.5, 0.75, vn(p * 1.7 + 9.0) * 0.6 + vn(p * 9.0) * 0.4) - 0.2 * near * smoothstep(0.55, 0.8, stones);
+    col = lerp(col, float3(0.6, 0.6, 0.57), white * worn);
+    col = lerp(col, float3(0.62, 0.36, 0.03), yellow * worn);
+    // Oil under the machines, earth brought in on the tyres.
+    col *= 1.0 - 0.35 * smoothstep(0.7, 0.84, vn(p * 0.8 + 60.0)) * band(z - 11.0, 7.0, 2.0);
+    col = lerp(col, float3(0.12, 0.085, 0.06), 0.25 * smoothstep(0.62, 0.9, vn(p * float2(0.25, 0.12) + 70.0) * 0.7 + mid * 0.3));
+    wet = smoothstep(0.68, 0.78, broad * 0.75 + mid * 0.25) * 0.85;
+    bump = float2(vn(p * 42.0 + float2(0.35, 0)) - stones, vn(p * 42.0 + float2(0, 0.35)) - stones) * 0.35 * near * (1.0 - wet);
+    return col;
 }
 // The water's wet value (0..1) at a point, bilinear over the fine cells (the browser's uWet texture).
 float wet_at(float2 xz) {
@@ -327,6 +409,9 @@ float3 lit_standard(float3 albedo, float3 n, float roughness, float3 world, floa
 Targets ground_ps(GroundOut i) {
     float3 colour = i.colour;
     float vRocky = i.rocky_loose_bare.x, vLoose = i.rocky_loose_bare.y, vBare = i.rocky_loose_bare.z;
+    // The game's map marks its asphalt where the browser's marks bare rock (which the game's has none of).
+    const bool paved = asphalt_on > 0.5 && kind != 3;
+    if (paved) vRocky = 0;
     float3 wp = i.world;
     float dn = vn(wp.xz * 2.7) * 0.6 + vn(wp.xz * 9.0) * 0.4;
     float3 n = normalize(i.normal);
@@ -337,37 +422,34 @@ Targets ground_ps(GroundOut i) {
     float brk = (vn(wp.xz * 1.7) - 0.5) * 0.5 + (vn(wp.xz * 6.5) - 0.5) * 0.25;
     float gDirt = smoothstep(0.47, 0.53, rawDirt + brk * min(1.0, rawDirt * 4.0) * min(1.0, (1.0 - rawDirt) * 4.0)) * (1.0 - smoothstep(0.5, 0.9, vRocky));
     float3 gBump = 0;
+    float gOpen = 1;  // how lit the earth's own small relief lets the sun reach it
+    float foot = max(length(ddx(wp)), length(ddy(wp)));  // metres a pixel covers
+    float aWet = 0;
     colour = lerp(colour, GRASS_A * (0.85 + dn * 0.3), rawDirt * (1.0 - gDirt) * 0.85);
-    colour = lerp(colour, DIRT_A * (0.85 + dn * 0.3), (1.0 - rawDirt) * gDirt);
+    if (gDirt < 1.0) colour = meadow(natural(colour * (0.9 + dn * 0.2)), wp.xz);  // turf: soft mottling
     if (gDirt > 0.0) {
         float wall = step(0.55, steep);
-        float2 q = lerp(wp.xz, face, wall);
-        q += float2(vn(q * 0.9 + 4.0), vn(q * 0.9 - 7.0)) * 0.7;
         float2 tW = normalize(float2(-n.z, n.x) + 1e-4);
-        float lo = vLoose;
-        float2 o1, o2;
-        float3 c1 = cells(q * lerp(3.0, 2.4, lo), o1);
-        float3 c2 = cells(q * 7.5 + 3.7, o2);
-        float gap1 = (1.0 - smoothstep(0.0, lerp(0.07, 0.12, lo), c1.y - c1.x)) * (0.4 + 0.6 * vn(q * 3.1));
-        float gap2 = (1.0 - smoothstep(0.0, 0.08, c2.y - c2.x)) * vn(q * 5.3 + 2.0);
-        float t1 = c1.z;
-        float3 tone = t1 < 0.25 ? float3(0.66, 0.62, 0.6) : t1 > 0.78 ? float3(1.22, 1.12, 1.0) : float3(1, 1, 1);
-        tone = lerp(float3(1, 1, 1), tone, lerp(0.6, 1.0, lo));
-        float crumb = c2.z < 0.22 ? 0.78 : c2.z > 0.85 ? 1.15 : 1.0;
-        float blot = smoothstep(0.55, 0.66, vn(q * 1.3 + 11.0) * 0.7 + vn(q * 4.0) * 0.3);
-        float3 ec = colour * tone * crumb;
-        ec = lerp(ec, ec * float3(0.5, 0.45, 0.42), blot * 0.75);
-        ec *= 1.0 - gap1 * lerp(0.3, 0.42, lo) - gap2 * 0.18;
-        float e = rawDirt + brk;
-        float rim = smoothstep(0.52, 0.58, e) * (1.0 - smoothstep(0.6, 0.72, e)) * (1.0 - wall);
-        ec = lerp(ec, float3(0.07, 0.045, 0.03), rim * 0.5);
+        float2 q = lerp(wp.xz, face, wall), sun2 = lerp(sun_dir.xz, float2(dot(sun_dir.xz, tW), sun_dir.y), wall);
+        float2 b2;
+        // The turf's edge: a rim of topsoil just inside it.
+        float3 ec = earth(q, normalize(sun2), min(foot, 1.0), vLoose, 0.75 * (1.0 - smoothstep(0.5, 0.95, rawDirt)), wall, b2, gOpen);
+        // The map's own tint of the ground here (its sand, its gravel) shows through a little.
+        float lum = dot(i.colour, float3(0.2126, 0.7152, 0.0722));
+        ec *= lerp(1.0, clamp(lum / 0.13, 0.7, 1.35), 0.6);
         colour = lerp(colour, ec, gDirt);
-        float2 b2 = -(o1 * lerp(0.4, 0.7, lo) + o2 * 0.3) * gDirt;
+        gOpen = lerp(1.0, gOpen, gDirt);
+        b2 *= 0.55 * gDirt;
         gBump = wall > 0.5 ? float3(tW.x * b2.x, b2.y, tW.y * b2.x) : float3(b2.x, 0.0, b2.y);
-    } else {
-        colour *= 0.9 + dn * 0.2;  // turf: soft mottling
     }
-    colour = meadow(natural(colour), wp.xz);
+    if (paved && i.rocky_loose_bare.x > 0.001) {
+        float2 b2;
+        float3 ac = asphalt(wp.xz, foot, aWet, b2);
+        float on = smoothstep(0.42, 0.55, i.rocky_loose_bare.x + (dn - 0.5) * 0.2) * (1.0 - gDirt);
+        colour = lerp(colour, ac, on);
+        aWet *= on;
+        gBump = lerp(gBump, float3(b2.x, 0, b2.y), on);
+    }
     // Rock, in world space: beds, joints, gullies, cracks, warm and dark patches, lichen; a broken edge.
     float edgeN = (vn(float2(face.x * 0.18, face.y * 0.25) + wp.xz * 0.05) - 0.5) * 0.7 + (vn(wp.xz * 1.3 + face.y) - 0.5) * 0.25;
     float rk = smoothstep(0.42, 0.58, vRocky + edgeN * (0.6 + steep * 0.4));
@@ -384,7 +466,7 @@ Targets ground_ps(GroundOut i) {
     rc = lerp(rc, float3(0.16, 0.19, 0.1), lichen * 0.4);
     colour = lerp(colour, rc * (0.93 + dn * 0.1), rk);
     // Ground the free water ran over: darker and glossier, drying from the edges in.
-    float gWet = smoothstep(0.05, 0.6, wet_at(wp.xz) + (dn - 0.5) * 0.25);
+    float gWet = max(smoothstep(0.05, 0.6, wet_at(wp.xz) + (dn - 0.5) * 0.25), aWet * 0.9);
     colour *= 1.0 - gWet * 0.38;
     if (contour_on > 0.5) {
         // Topographic contours: thin lines every step, an index line every five, ink-brown (pale on bare earth).
@@ -397,8 +479,10 @@ Targets ground_ps(GroundOut i) {
         colour = lerp(colour, inkC, ink * (1.0 - bareK * 0.4));
     }
     float roughness = lerp(0.95, 0.42, gWet * 0.8);
-    float shadow = sun_shadow(wp, normalize(i.normal));
-    if (gDirt > 0.0) n = normalize(n + gBump);
+    float shadow = sun_shadow(wp, normalize(i.normal)) * gOpen;
+    n = normalize(n + gBump);
+    // Earth in the shade turns purplish.
+    colour *= lerp(float3(1, 1, 1), lerp(float3(0.95, 0.82, 1.25), float3(1, 1, 1), saturate(shadow * saturate(dot(n, sun_dir)) * 2.0)), gDirt);
     float3 seen = lit_standard(colour, n, roughness, wp, shadow);
     if (gWet > 0.01) seen += sky_mirrored(n, wp, 0.04, roughness) * gWet * 0.8;
     Targets o;
