@@ -29,7 +29,7 @@ cbuffer Constants : register(b0) {
 Texture2D<float4> scene : register(t0);
 Texture2D<uint> what : register(t1);
 RWTexture2D<float4> output : register(u0);
-Texture2D<float4> normals : register(t2);  // normal * 0.5 + 0.5, flag (0.5 ground, 1 outlined)
+Texture2D<float4> normals : register(t2);  // normal * 0.5 + 0.5, flag (0.3 grass and flowers, 0.5 ground, 1 outlined)
 Texture2D<float> depth : register(t3);     // reversed: 1 at the near plane, 0 at the far
 
 Texture2D<float2> ao : register(t4);       // how open to the sky, the view distance there

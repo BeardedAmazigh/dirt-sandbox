@@ -17,19 +17,19 @@ struct LoadStep {
     double share;  // of the whole; they add up to 1
 };
 inline constexpr std::array<LoadStep, size_t(LoadStage::done)> kLoadSteps{{
-    {"Shaping the valley", 0.20},
+    {"Shaping the valley", 0.27},
     {"Laying down the soil", 0.10},
-    {"Filling the river and the lake", 0.05},
-    {"Painting the ground", 0.12},
-    {"Planting the forest", 0.08},
-    {"Parking the machines", 0.10},
-    {"Raising the mountains", 0.06},
-    {"Preparing the graphics", 0.06},
-    {"Scattering the boulders", 0.05},
-    {"Building the yard and the farm", 0.04},
-    {"Starting the engines", 0.03},
-    {"Tuning the sound", 0.05},
-    {"Opening the garage", 0.06},
+    {"Filling the river and the lake", 0.07},
+    {"Painting the ground", 0.10},
+    {"Planting the forest", 0.02},
+    {"Parking the machines", 0.27},
+    {"Raising the mountains", 0.07},
+    {"Preparing the graphics", 0.01},
+    {"Scattering the boulders", 0.02},
+    {"Building the yard and the farm", 0.01},
+    {"Starting the engines", 0.01},
+    {"Tuning the sound", 0.03},
+    {"Opening the garage", 0.02},
 }};
 
 class LoadProgress {

@@ -328,14 +328,18 @@ pivots, pushes and reverses in its own pit, the CZ-7 rolled to 40°. The tests a
 - **Dug stones are debris to a dozer**: it drives over them. Other machines still meet them.
 - Turning is 25% slower and gathers gradually.
 
-| Case | Dug (m³) | Worst roll | Creep when stopped (m/s) |
+- **Held on a slope**: the friction also cancels the pull of the slope in the step to come. Without it a parked dozer
+  crept downhill, and one CI run stopped at 0.055 m/s, over the limit.
+
+Digging is chaotic, so two processors give two different runs, and one run proves little. `--nudge N` starts the dozer
+N x 3 cm further on. The pit plan, six starts each:
+
+| Dozer | Worst roll (six runs) | Creep when stopped (m/s) | Worst sideways slide (m/s) |
 |---|---|---|---|
-| BZ-24 pit | 46.8 | 12.2° | 0.028 |
-| CZ-7 pit | 20.7 | 10.9° | 0.011 |
-| BZ-24 trench | 26.0 | 2.3° | 0.000 |
-| CZ-7 trench | 25.6 | 8.0° | 0.000 |
-| BZ-24 work | 2.6 | 4.2° | 0.004 |
-| CZ-7 work | 6.2 | 7.4° | 0.007 |
+| BZ-24 | 8.5-12.3° | 0.008-0.016 (was 0.017-0.049) | 0.03-0.08 |
+| CZ-7 | 9.8-13.5° | 0.006-0.007 (was 0.011-0.014) | 0.04-0.12 |
+
+The test's roll limit in the pit is 16° (it was 14°, which one start in twelve went over before this fix).
 
 **Drawn between two steps** (`App::smooth_machines`): the physics runs at 60 steps a second, so on a faster screen the
 machines and the camera moved by jerks. They, and the grains, are now drawn between the last two steps. How it all
@@ -381,7 +385,7 @@ Until here the native view matched the browser's picture. The browser stays as i
 
 | What | GRAPHICS |
 |---|---|
-| Ambient obscurance: contact shading where things meet the ground, in tracks, under machines | HIGH 14 samples, MEDIUM 8 |
+| Ambient obscurance: contact shading where things meet the ground, in tracks, under machines (not on grass, which it turned black) | HIGH 14 samples, MEDIUM 8 |
 | A glow round the sun and its glints on metal and water | HIGH, MEDIUM |
 | Edges smoothed (FXAA): there was no anti-aliasing before | all |
 | Brown earth and meadow greens in place of orange and bright green, with broad sweeps and dry patches | all |

@@ -194,7 +194,7 @@ jobs:
             -Dir "$(cygpath -w "$RUNNER_TEMP")\\dsn_install"
           tag=native-preview
           notes="Native engine preview from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}: the game's world and 3D view, the excavator, loaders, dozers, grader, dump trucks and cars driving (docs/NATIVE_PHASE6.md). ci_smoke_frame.bmp, ci_machines_frame.bmp and ci_driving_frame.bmp are the CI smoke runs' last frames (software GPU). Install: DirtSandboxNative-Setup.exe (for your Windows account, no administrator rights; Start menu and desktop shortcuts; uninstall from Installed apps). Or without installing: download dirt-native-windows.zip, unzip, run dirt_native.exe."
-          nets=$(ls ci_net_*.bmp 2>/dev/null || true)
+          nets=$(ls ci_net_*.bmp ci_splash.bmp 2>/dev/null || true)
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp $nets --clobber
             gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"

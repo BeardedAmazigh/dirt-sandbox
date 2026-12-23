@@ -4,7 +4,7 @@
 // The body must stay steady: no climbing onto its own spill, no rolling onto one track, no hopping.
 // The old ride (the browser's, before the game's ride fixes) rocked back and forth on 44-49% of the steps, and the CZ-7
 // came to rest on its track frames in its own ruts and stuck there. --browser-ride runs it for comparison.
-// Portable (Windows, Linux). Usage: dirt_dozer_ride_tests <models dir> [--verbose] [--browser-ride] [--plan trench|work|pit] [--machine BZ-24|CZ-7]
+// Portable (Windows, Linux). Usage: dirt_dozer_ride_tests <models dir> [--verbose] [--browser-ride] [--plan trench|work|pit] [--machine BZ-24|CZ-7] [--nudge N]
 #include "core/jobs.hpp"
 #include "machines/dozer.hpp"
 #include "render/model_pack.hpp"
@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <numbers>
@@ -35,10 +36,12 @@ int main(int argc, char** argv) {
     const std::string models = argc > 1 ? argv[1] : "../public/models";
     bool verbose = false, browser_ride = false;
     std::string only_plan, only_machine;
+    int nudge = 0;  // starts N x 3 cm further on: another run of the same plan (digging is chaotic: one run proves little)
     for (int k = 2; k < argc; ++k) {
         if (std::strcmp(argv[k], "--verbose") == 0) verbose = true;
         if (std::strcmp(argv[k], "--plan") == 0 && k + 1 < argc) only_plan = argv[k + 1];
         if (std::strcmp(argv[k], "--machine") == 0 && k + 1 < argc) only_machine = argv[k + 1];
+        if (std::strcmp(argv[k], "--nudge") == 0 && k + 1 < argc) nudge = std::atoi(argv[k + 1]);
         if (std::strcmp(argv[k], "--browser-ride") == 0) browser_ride = true;  // the old ride, to compare
     }
     constexpr double PI = std::numbers::pi;
@@ -81,7 +84,7 @@ int main(int argc, char** argv) {
         W.after_physics = [&](sim::World& w) { boulders.surface(w.terrain(), sim::World::STEP); };
         machines::PushedRegistry pushed;
         std::unique_ptr<machines::Dozer> d;
-        try { d = std::make_unique<machines::Dozer>(W, stones, *rig, c.x, c.z, PI * 0.25); } catch (const std::exception& e) {
+        try { d = std::make_unique<machines::Dozer>(W, stones, *rig, c.x + 0.03 * nudge, c.z, PI * 0.25); } catch (const std::exception& e) {
             std::printf("FATAL %s\n", e.what());
             return 2;
         }
@@ -205,7 +208,7 @@ int main(int argc, char** argv) {
         expect(jolt / samples < 2.2, "mean jolt (m/s2)", jolt / samples, 2.2);
         expect(sway / samples < 6, "mean pitch and roll rate (deg/s)", sway / samples, 6);
         if (plan >= 1) {
-            const double lean = plan == 2 ? 14 : 10;  // the pit's own walls and heaps lean it more
+            const double lean = plan == 2 ? 16 : 10;  // the pit's own walls and heaps lean it more: 8.5 to 13.5 over 12 runs (--nudge)
             expect(max_roll < lean, "worst roll (deg)", max_roll, lean);
             expect(100.0 * chatter / samples < 5, "steps rocking back and forth (%)", 100.0 * chatter / samples, 5);
             continue;

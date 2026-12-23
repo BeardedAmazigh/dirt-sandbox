@@ -1442,6 +1442,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             cl->SetComputeRoot32BitConstants(0, 8, &pk, 0);
             cl->SetComputeRootDescriptorTable(1, from);
             cl->SetComputeRootDescriptorTable(2, to);
+            cl->SetComputeRootDescriptorTable(3, normals_srv_.gpu);
             cl->SetPipelineState(p.pso.Get());
             cl->Dispatch((pk.w + 7) / 8, (pk.h + 7) / 8, 1);
         };

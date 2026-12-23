@@ -796,9 +796,9 @@ Targets machines_ps(MachineOut i, bool front : SV_IsFrontFace) {
     Targets o;
     o.colour = float4(fogged(seen, i.world), tint.a);
     // 32: the ground cover (drawn as vegetation); 8: in neither of the outline pass's layers (the grass and
-    // flowers), so flagged as the ground they grow from.
+    // flowers), so not outlined; apart from the ground's 0.5, for the ambient obscurance to leave them out.
     o.what = (flags & 32) ? 4 : 6;
-    o.normal = outline_normal(n, (flags & 8) ? 0.5 : 1);
+    o.normal = outline_normal(n, (flags & 8) ? 0.3 : 1);
     return o;
 }
 

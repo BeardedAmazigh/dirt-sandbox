@@ -5,7 +5,7 @@
 //   fxaa_cs: the finished picture's edges smoothed (the scene has no multisampling): Lottes' FXAA, the short form.
 #include "common.hlsli"
 
-#define RS "RootConstants(num32BitConstants=8, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), " \
+#define RS "RootConstants(num32BitConstants=8, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), DescriptorTable(SRV(t1)), " \
            "StaticSampler(s0, filter=FILTER_MIN_MAG_LINEAR_MIP_POINT, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 
 cbuffer Constants : register(b0) {
@@ -14,6 +14,7 @@ cbuffer Constants : register(b0) {
     float4 k;       // ao: near, far, tan(half the vertical view), samples. glow: blur direction (x, y; 0 0 gathers)
 };
 Texture2D<float4> src : register(t0);
+Texture2D<float4> normals : register(t1);  // ao: alpha 0.3 marks grass and flowers (scene.hlsl)
 RWTexture2D<float4> dst : register(u0);
 SamplerState lin : register(s0);
 
@@ -22,6 +23,11 @@ float view_z(int2 p) {
     float d = src[clamp(p, int2(0, 0), int2(from) - 1)].x;
     float a = k.x / (k.y - k.x), b = k.x * k.y / (k.y - k.x);
     return b / (d + a);
+}
+// Grass and flowers are thin: seen as solid they would be black clumps in dark puddles. They neither shade nor are shaded.
+bool thin(int2 p) {
+    float a = normals[clamp(p, int2(0, 0), int2(from) - 1)].a;
+    return a > 0.2 && a < 0.4;
 }
 float3 view_pos(int2 p) {
     float z = view_z(p);
@@ -35,7 +41,7 @@ void ao_cs(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= size)) return;
     const int2 p = int2(id.xy) * 2;
     const float3 c = view_pos(p);
-    if (c.z > 260) {
+    if (c.z > 260 || thin(p)) {
         dst[id.xy] = float4(1, c.z, 0, 0);
         return;
     }
@@ -54,12 +60,15 @@ void ao_cs(uint3 id : SV_DispatchThreadID) {
     float sum = 0;
     for (int i = 0; i < count; ++i) {
         float t = (i + 0.5) / count, a = turn + t * 5 * 6.2831853;
-        float3 v = view_pos(p + int2(round(float2(cos(a), sin(a)) * reach * t))) - c;
+        int2 q = p + int2(round(float2(cos(a), sin(a)) * reach * t));
+        if (thin(q)) continue;
+        float3 v = view_pos(q) - c;
         float vv = dot(v, v), vn = dot(v, n);
         float f = max(r2 - vv, 0);
         sum += f * f * f * max((vn - 0.02 - 0.0008 * c.z) / (0.02 + vv), 0);
     }
     float open = max(0, 1 - sum * 5 * 1.0 / (r2 * r2 * radius) / count);
+    open = lerp(0.3, 1, open);  // some light always gets in
     open = lerp(open, 1, smoothstep(120, 260, c.z));
     dst[id.xy] = float4(open, c.z, 0, 0);
 }

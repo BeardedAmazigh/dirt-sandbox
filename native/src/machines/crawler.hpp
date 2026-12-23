@@ -449,11 +449,11 @@ inline void Crawler::plant(const Vec3& up, const Vec3& fwd, const Vec3& right, c
     const double held = three::clamp(load / weight, 0, 1.2);
     if (up.y < 0.55 || held < 0.15) { lean_.reset(); steady(up); return; }
     Vec3 v{vel_[0], vel_[1], vel_[2]}, w{vel_[3], vel_[4], vel_[5]};
-    // Sideways: friction (0.9 of the load) stops it.
-    const double grip = 0.9 * held * 9.81 * dt;
-    v.add_scaled(right, -three::clamp(v.dot(right), -grip, grip));
-    // Parked: the tracks are locked, it stops and stays (half a g at most).
-    if (parked) v.add_scaled(fwd, -three::clamp(v.dot(fwd), -0.55 * grip, 0.55 * grip));
+    // Sideways: friction (0.9 of the load) stops it, and holds it against the pull of the slope in the step to come.
+    const double grip = 0.9 * held * 9.81 * dt, fall = 9.81 * dt;
+    v.add_scaled(right, -three::clamp(v.dot(right) - fall * right.y, -grip, grip));
+    // Parked: the tracks are locked, it stops and stays.
+    if (parked) v.add_scaled(fwd, -three::clamp(v.dot(fwd) - fall * fwd.y, -0.8 * grip, 0.8 * grip));
     // Turning: at the belts' rate, gathered and lost gradually.
     const double yaw = w.dot(up), belts = 0.8 * (belt[1] - belt[0]) / (2 * D_.half_span);
     const double top = three::jmax(std::fabs(belts), 0.8 * travel_.turn_speed / D_.half_span * 0.5) + 0.05;
