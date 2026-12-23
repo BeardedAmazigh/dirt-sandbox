@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
         check(vol > 400 && vol < 6000, "the cheapest canal is 400 to 6000 m3 of digging");
         // Every vertex of the map can be dug deep, wherever it is (the browser's leaves bare rock on ridges and steep
         // slopes), and a former rock wall gives way to a cut.
-        terrain::Terrain t(terrain::PlainStore(mapgen::build_map()));
+        terrain::Terrain t{terrain::PlainStore{mapgen::build_map()}};
         using T = terrain::Terrain;
         size_t shallow = 0, was_rock = 0, on_pad = 0, uneven = 0;
         int wall = -1;
