@@ -476,7 +476,8 @@ Targets ground_ps(GroundOut i) {
         float ink = max(minor * 0.55, major * 0.85) * fade;
         float bareK = saturate(max(gDirt, vBare)) * (1.0 - vRocky);
         float3 inkC = lerp(float3(0.16, 0.1, 0.06), float3(0.86, 0.75, 0.56), bareK);
-        colour = lerp(colour, inkC, ink * (1.0 - bareK * 0.4));
+        // On the game's map they stop at the turf's edge: bare earth keeps its own look (the browser's map draws them pale).
+        colour = lerp(colour, inkC, ink * (1.0 - bareK * (asphalt_on > 0.5 ? 1.0 : 0.4)));
     }
     float roughness = lerp(0.95, 0.42, gWet * 0.8);
     float shadow = sun_shadow(wp, normalize(i.normal)) * gOpen;
