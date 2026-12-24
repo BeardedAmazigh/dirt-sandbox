@@ -1655,7 +1655,10 @@ void App::smoke_checks() {
     expect(rs.shadow_chunks > 0, "no chunk was drawn into the shadow map");
     expect(rs.models_error.empty(), "models: " + rs.models_error);
     expect(rs.trees > 1000 && capture_.tree_pixels > 100, std::format("{} trees on the map, {} tree pixels", rs.trees, capture_.tree_pixels));
-    expect(rs.grass > 1000 && rs.flowers > 0 && rs.bushes > 100, std::format("ground cover: {} tufts, {} flowers, {} bushes", rs.grass, rs.flowers, rs.bushes));
+    // On the hangar's asphalt (--look 56 26) nothing grows but round its edges.
+    const bool on_apron = mapgen::highland() && opt_.look && std::abs(opt_.look->first - mapgen::HangarSite::CX) < mapgen::HangarSite::HX &&
+                          std::abs(opt_.look->second - mapgen::HangarSite::CZ) < mapgen::HangarSite::HZ;
+    expect(rs.grass > (on_apron ? 100u : 1000u) && rs.flowers > 0 && rs.bushes > 100, std::format("ground cover: {} tufts, {} flowers, {} bushes", rs.grass, rs.flowers, rs.bushes));
     expect(rs.trees_far > 1000, std::format("{} trees beyond the map", rs.trees_far));
     const bool landscape = opt_.look && opt_.look_dist > 0;  // a far view of somewhere: no machines or rocks asked for
     if (landscape)
