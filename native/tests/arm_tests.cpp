@@ -120,7 +120,8 @@ int main(int argc, char** argv) {
             expect(slow < (30 - boom0) / (big ? 14 : 18) * 2.0 + 1, who + ": boom up to 30 deg (s)", slow);
             expect(falls < 0.3, who + ": most it sank while told up (deg in 0.1 s)", falls);
             // It stands at the edge of the hole it dug, which may give way a little under it.
-            expect(tilt() < 22, who + ": leaning after (deg)", tilt());
+            // Having dug under its own tracks it hangs over a pit, and may roll into it some way: it must end up on its tracks.
+            expect(tilt() < (way == 1 ? 35 : 22), who + ": leaning after (deg)", tilt());
         }
     }
     std::printf("arms: %s\n", bad ? "FAILED" : "all passed");

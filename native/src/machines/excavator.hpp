@@ -68,7 +68,7 @@ struct ExcavatorSpec {
     double reverse_scale = 0;  // the same, backing up: 0: as forwards
     /// The game's own: the bucket always comes up out of the ground. The browser slows the boom by how full the bucket is,
     /// counting all the earth over it: deep down that is several bucketfuls, the speed turns negative and the arm sinks when
-    /// told up; and whatever stalls the arm holds it down too.
+    /// told up; and whatever stalls the arm holds it down too. And a leaning machine is not thrown over by its arm (arm_forces).
     bool comes_up = false;
     ExcavatorBuild build{};
     struct Reach { double min, max, speed, accel; };  // deg, deg/s, deg/s²
@@ -851,7 +851,21 @@ inline void Excavator::arm_forces(double dt) {
     auto lever = [&](const Vec3& p) { return js::hypot({p.x - com.x, p.z - com.z}); };
     const double moment = spec.arm_mass * lever(boom_mid) + bucket_mass * lever(bucket_at);
     const double limit = 0.7 * total_mass * tip_base_;
-    const double k = moment > limit ? limit / moment : 1;
+    double k = moment > limit ? limit / moment : 1;
+    if (spec.comes_up) {
+        // Leaning, the machine bears less on its low side: what the arm may weigh there goes down with it (nothing from about
+        // 45 degrees), or a machine at the edge of its own pit is thrown over as the full bucket comes up. As before up to 5 degrees.
+        const Vec3 up = Vec3{0, 1, 0}.apply_quaternion(Quat{pose_[3], pose_[4], pose_[5], pose_[6]});
+        const double lean = js::hypot({up.x, up.z});
+        if (lean > 0.087) {
+            const double dx = up.x / lean, dz = up.z / lean;
+            const double down = spec.arm_mass * ((boom_mid.x - com.x) * dx + (boom_mid.z - com.z) * dz) +
+                                bucket_mass * ((bucket_at.x - com.x) * dx + (bucket_at.z - com.z) * dz);
+            const double left = limit * three::clamp(1 - (lean - 0.087) / 0.6, 0, 1) * 0.8;
+            const double ease = three::clamp((lean - 0.087) / 0.05, 0, 1);
+            if (down * k > left) k *= 1 + (left / (down * k) - 1) * ease;
+        }
+    }
     const DirtBody b2[2] = {body, body};
     const float imp[12] = {0, float(-spec.arm_mass * g * dt * k), 0, float(boom_mid.x), float(boom_mid.y), float(boom_mid.z),
                            0, float(-bucket_mass * g * dt * k), 0, float(bucket_at.x), float(bucket_at.y), float(bucket_at.z)};
