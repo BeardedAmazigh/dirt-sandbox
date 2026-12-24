@@ -5,12 +5,14 @@
 // messages arrive whole and in order, so a guest that has applied every message so far holds exactly what the
 // host sent. A guest joining late is sent the whole of that last-sent state first.
 //
-// On a guest the machines are not simulated: each node eases towards the last values received (a time constant
-// of about one send interval), so motion stays smooth between the host's 20 sends a second.
+// On a guest the machines are not simulated: they are shown a little behind the host's clock (scene_sync.hpp Playback), on
+// the straight way between the two places the messages tell for that moment, so they move as evenly as they did there.
 #pragma once
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
+#include <utility>
 #include <vector>
 
 #include "machines/rig.hpp"
@@ -90,11 +92,9 @@ public:
 private:
     template <class Placed>
     std::vector<uint8_t> encode(const std::vector<Placed>& placed, bool all) {
-        const bool fresh = state_.roots.size() != placed.size();
-        if (fresh) {
-            state_.roots.assign(placed.size(), {});
-            state_.nodes.assign(placed.size(), {});
-        }
+        const bool fresh = state_.roots.empty();
+        state_.roots.resize(placed.size());  // (machines added since go whole: their nodes are not known yet)
+        state_.nodes.resize(placed.size());
         Writer w;
         w.u8(fresh || all ? 1 : 0);
         const size_t count_at = w.size();
@@ -220,12 +220,68 @@ public:
         }
         shown_once_ = shown_once_ || !have_.empty();
     }
+    /// A `poses` body of the host's time `at` (s), to be shown in its turn.
+    void push(double at, std::vector<uint8_t> body) { queue_.push_back({at, std::move(body)}); }
+    /// Every placement where it was at time `now`.
+    template <class Placed>
+    void play(std::vector<Placed>& placed, double now) {
+        while (!queue_.empty() && (queue_.front().first <= now + EVERY || queue_.size() > 90)) {
+            const double at = queue_.front().first;
+            from_ = target_;
+            from_at_ = std::max(at - EVERY, std::min(to_at_, at));
+            to_at_ = at;
+            (void)read(std::span<const uint8_t>(queue_.front().second));
+            queue_.pop_front();
+        }
+        const double f = to_at_ > from_at_ ? std::clamp((now - from_at_) / (to_at_ - from_at_), 0.0, 1.0) : 1;
+        for (size_t i = 0; i < placed.size() && i < target_.roots.size(); ++i) {
+            if (!have_[i]) continue;
+            auto& p = placed[i];
+            const RootPose& b = target_.roots[i];
+            const bool had = i < from_.roots.size() && i < had_.size() && had_[i];
+            const RootPose& a = had ? from_.roots[i] : b;
+            const double dx = b.m[9] - a.m[9], dy = b.m[10] - a.m[10], dz = b.m[11] - a.m[11];
+            const double k = dx * dx + dy * dy + dz * dz > 25 ? 1 : f;  // (put somewhere else)
+            auto mix = [k](float x, float y) { return x + (double(y) - x) * k; };
+            for (int c = 0; c < 4; ++c)
+                for (int j = 0; j < 3; ++j) p.root.e[size_t(c * 4 + j)] = mix(a.m[c * 3 + j], b.m[c * 3 + j]);
+            auto& nodes = p.rig->nodes;
+            const auto& bn = target_.nodes[i];
+            const auto& an = had && from_.nodes[i].size() == bn.size() ? from_.nodes[i] : bn;
+            for (size_t n = 0; n < nodes.size() && n < bn.size(); ++n) {
+                auto& node = nodes[n];
+                const NodePose &x = an[n], &y = bn[n];
+                node.position.x = mix(x.p[0], y.p[0]);
+                node.position.y = mix(x.p[1], y.p[1]);
+                node.position.z = mix(x.p[2], y.p[2]);
+                node.scale.x = mix(x.s[0], y.s[0]);
+                node.scale.y = mix(x.s[1], y.s[1]);
+                node.scale.z = mix(x.s[2], y.s[2]);
+                double dot = 0;
+                for (int c = 0; c < 4; ++c) dot += double(x.q[c]) * y.q[c];
+                const double sign = dot < 0 ? -1 : 1;  // the short way
+                auto turn = [&](int c) { return (x.q[c] + (y.q[c] * sign - x.q[c]) * k) / 32767.0; };
+                node.quaternion.x = turn(0);
+                node.quaternion.y = turn(1);
+                node.quaternion.z = turn(2);
+                node.quaternion.w = turn(3);
+                node.quaternion.normalize();
+                node.visible = y.shown != 0;
+            }
+        }
+        had_ = have_;
+        shown_once_ = true;
+    }
     uint64_t received() const { return received_; }
     const PoseState& target() const { return target_; }
 
 private:
     PoseState target_;
-    std::vector<uint8_t> have_;
+    std::vector<uint8_t> have_, had_;
+    static constexpr double EVERY = 1.0 / 15;  // between two of the host's messages (s)
+    std::deque<std::pair<double, std::vector<uint8_t>>> queue_;
+    PoseState from_;
+    double from_at_ = 0, to_at_ = 0;
     uint64_t received_ = 0;
     bool shown_once_ = false;
 };

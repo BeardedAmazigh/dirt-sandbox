@@ -363,6 +363,50 @@ gpu::Result<> App::capture_back(ID3D12GraphicsCommandList* cl, gpu::Resource& to
     return {};
 }
 
+// What a machine is joined up with, at the start and when a further one comes out (multiplayer).
+void App::wire_traces(const machines::Driven::Entry& e) { e.machine->traces = &traces_; }
+void App::wire_breaker(const machines::Driven::Entry& e) {
+    if (auto* x = e.excavator; x && x->spec.hammer && breaking_)
+        x->on_blow = [this, x](const three::Vec3& p, const three::Vec3& way) {
+            const double before = breaking_->broken;
+            const bool hit = breaking_->strike(sim_->terrain(), p, way);
+            x->moved += breaking_->broken - before;
+            return hit;
+        };
+}
+/// What fells trees and breaks props: a machine's tools,
+void App::wire_tools(const machines::Driven::Entry& e) {
+    sim::World& W = *sim_;
+    for (sim::Bucket* bk : e.machine->tools())
+        tree_hitters_.push_back({e.machine->body,
+                                 [&W, bk](double x, double z, double r, double y0, double y1) { return W.grains().bucket_touches(*bk, x, z, r, y0, y1); },
+                                 [bk] { return machines::world_pos(bk->world); }, [m = e.machine.get()] { return m->swing_speed(); }});
+}
+/// or the machine itself, if it has none.
+void App::wire_body(const machines::Driven::Entry& e) {
+    if (!e.machine->tools().empty()) return;
+    tree_hitters_.push_back({e.machine->body, [](double, double, double, double, double) { return false; },
+                             [m = e.machine.get(), &W = *sim_] {
+                                 float p[7];
+                                 (void)W.physics().read_poses(std::span(&m->body, 1), p);
+                                 return three::Vec3{p[0], p[1], p[2]};
+                             },
+                             [m = e.machine.get()] { return m->swing_speed(); }});
+}
+/// A further machine has come out: the picture, the sound (by itself), the prints, the trees and rocks know it from now on.
+bool App::machine_added(size_t i) {
+    const auto& e = driven_->entries()[i];
+    size_t like = 0;
+    while (driven_->entries()[like].name != e.name) ++like;
+    if (!renderer_->machines_added(e.placed, driven_->entries()[like].placed)) return false;
+    wire_traces(e);
+    wire_breaker(e);
+    wire_tools(e);
+    wire_body(e);
+    gears_.resize(driven_->size());
+    return true;
+}
+
 std::expected<void, std::string> App::update_props() {
     // The props' bodies where they are: the renderer places the movers, the loose things and the broken pieces.
     auto poses = [this](auto& list, std::vector<float>& out) -> dirt::Result<> {
@@ -471,6 +515,11 @@ std::expected<void, std::string> App::init_world() {
     // After each physics step, as main.ts: the boulders surface, then the forest (trees smashed, struck, dug
     // out; logs bent and broken), then the props (what the machines broke).
     sim_->after_physics = [this](sim::World& world) {
+        if (guest()) {  // the host's game moves and breaks everything (net/scene_sync.hpp); the logs still lie here
+            static const std::vector<scenery::TreeHitter> nobody;
+            if (forest_) forest_->step(sim::World::STEP, nobody);
+            return;
+        }
         if (boulders_) boulders_->surface(world.terrain(), sim::World::STEP);
         if (breaking_) breaking_->hold(sim::World::STEP);
         if (forest_) forest_->step(sim::World::STEP, tree_hitters_);
@@ -490,7 +539,7 @@ std::expected<void, std::string> App::init_world() {
     // The prints (traces.ts): one set on this ground, touched by every machine's tyres and tracks, drawn from now on.
     traces_.attach([this](double x, double z) { return sim_->terrain().height_at(x, z); });
     if (driven_)
-        for (const auto& e : driven_->entries()) e.machine->traces = &traces_;
+        for (const auto& e : driven_->entries()) wire_traces(e);
     if (auto r = renderer_->set_traces(*load_ring_, traces_); !r) return std::unexpected("prints: " + err(r.error()));
     // The rock breaker's blows.
     bedded_gone_ = 0;
@@ -498,14 +547,7 @@ std::expected<void, std::string> App::init_world() {
     if (driven_ && boulders_) {
         breaking_ = std::make_unique<scenery::Breaking>(sim_->physics(), *boulders_, rocks_.get());
         breaking_->on_break = [this](const three::Vec3& at, double volume) { throw_chips(at, volume); };
-        for (const auto& e : driven_->entries())
-            if (auto* x = e.excavator; x && x->spec.hammer)
-                x->on_blow = [this, x](const three::Vec3& p, const three::Vec3& way) {
-                    const double before = breaking_->broken;
-                    const bool hit = breaking_->strike(sim_->terrain(), p, way);
-                    x->moved += breaking_->broken - before;
-                    return hit;
-                };
+        for (const auto& e : driven_->entries()) wire_breaker(e);
         if (opt_.drive && opt_.machine == "breaker") driven_->put("breaker", -187, -235, 0, sim_->terrain());  // before a wall of rock
     }
     // The stones the machines turn up come out as boulders; the grains report the native soil buckets cut.
@@ -519,23 +561,10 @@ std::expected<void, std::string> App::init_world() {
     }
     // What fells trees and breaks props (main.ts treeHitters): every machine's tools, then the machines that have none.
     if (driven_) {
-        sim::World& W = *sim_;
-        for (const auto& e : driven_->entries())
-            for (sim::Bucket* bk : e.machine->tools())
-                tree_hitters_.push_back({e.machine->body,
-                                         [&W, bk](double x, double z, double r, double y0, double y1) { return W.grains().bucket_touches(*bk, x, z, r, y0, y1); },
-                                         [bk] { return machines::world_pos(bk->world); }, [m = e.machine.get()] { return m->swing_speed(); }});
-        for (const auto& e : driven_->entries())
-            if (e.machine->tools().empty())
-                tree_hitters_.push_back({e.machine->body, [](double, double, double, double, double) { return false; },
-                                         [m = e.machine.get(), &W] {
-                                             float p[7];
-                                             (void)W.physics().read_poses(std::span(&m->body, 1), p);
-                                             return three::Vec3{p[0], p[1], p[2]};
-                                         },
-                                         [m = e.machine.get()] { return m->swing_speed(); }});
+        for (const auto& e : driven_->entries()) wire_tools(e);
+        for (const auto& e : driven_->entries()) wire_body(e);
     }
-    if (forest_) sim_->before_physics = [this](sim::World&) { forest_->before_step(tree_hitters_); };
+    if (forest_) sim_->before_physics = [this](sim::World&) { if (!guest()) forest_->before_step(tree_hitters_); };
     // --bench: the browser's scenarios drive the machines (their controls follow the fixed steps, bench.ts).
     if (!opt_.bench.empty()) {
         if (!driven_) return std::unexpected("--bench needs the machines (models/ beside dirt_native.exe)");
@@ -873,6 +902,30 @@ int App::run() {
             continue;
         }
         ++frames_;
+        if (opt_.smoke_frames && guest() && frames_ == 20) {  // the host's machine is taken: another one of its type comes out
+            for (const auto& p : net_->players())
+                if (p.id == 0 && p.machine >= 0) (void)take_machine(size_t(p.machine));
+        }
+        if (opt_.smoke_frames && opt_.drive && opt_.machine == "breaker" && boulders_ && breaking_) {  // two boulders beside it, chiselled
+            static std::vector<uint32_t> beside;
+            if (frames_ == 10)
+                for (const double x : {-191.5, -182.5})
+                    if (const auto* it = boulders_->spawn(x, sim_->terrain().height_at(x, -233) + 1.2, -233, 1, 0, 0, 0, 2.5)) beside.push_back(it->id);
+            if (frames_ == 60)
+                for (const uint32_t id : beside)
+                    for (const double dx : {-0.45, 0.4, 0.0}) {
+                        size_t k = 0;
+                        while (k < boulders_->items.size() && boulders_->items[k].id != id) ++k;
+                        if (k == boulders_->items.size()) break;
+                        const auto p = boulders_->read_poses();
+                        const double px = p[k * 7], py = p[k * 7 + 1], pz = p[k * 7 + 2];
+                        int blows = 0;
+                        for (double y = py + 1.6; y > py && blows < 6; y -= blows ? 0 : 0.04) {
+                            if (breaking_->strike(sim_->terrain(), {px + dx, y, pz}, {0, -1, 0})) ++blows;
+                            else if (blows) break;
+                        }
+                    }
+        }
         if (!garage_.open && !loading()) played_s_ += dt;
         const double ms = double(SDL_GetPerformanceCounter() - now) * 1000.0 / freq;
         cpu_frame_ms_ += (ms - cpu_frame_ms_) * 0.05;
@@ -1068,10 +1121,10 @@ gpu::Result<> App::frame(double dt) {
                 return std::unexpected(gpu::Error{E_FAIL, std::string("props: ") + e.what()});
             }
         }
-        if (props_ && fr->steps > 0)
+        if (props_ && (fr->steps > 0 || guest()))
             if (auto r = update_props(); !r) return std::unexpected(gpu::Error{E_FAIL, r.error()});
         traces_.update(std::min(0.1, dt));  // per frame, as main.ts (its frame time, at most 0.1 s)
-        if (boulders_ && fr->steps > 0) {
+        if (boulders_ && (fr->steps > 0 || guest())) {
             try {
                 if (rocks_) {
                     const size_t gone = size_t(std::count(rocks_->gone.begin(), rocks_->gone.end(), uint8_t(1)));
@@ -1617,6 +1670,9 @@ void App::smoke_checks() {
         if (!opt_.join.empty()) {
             expect(net_stats_.poses > 20, std::format("multiplayer: {} machine poses received", net_stats_.poses));
             expect(net_stats_.blocks > 0, std::format("multiplayer: {} ground blocks received", net_stats_.blocks));
+            expect(net_stats_.scene, "multiplayer: the host never told how the loose things stand");
+            expect(driven_->size() == driven_->originals() + 1 && net_stats_.mine == int(driven_->originals()),
+                   std::format("multiplayer: this player took the host's type and drives machine {} of {}", net_stats_.mine, driven_->size()));
             expect(net_stats_.mine >= 0 && net_stats_.mine_moved > 2, std::format("multiplayer: this player's machine ({}) moved {:.1f} m on the host", net_stats_.mine, net_stats_.mine_moved));
         }
     }
@@ -1645,11 +1701,12 @@ void App::smoke_checks() {
                 expect(d > 0.5 && x->moved > 1 && x->depth > 0.8, std::format("the trencher went {:.1f} m, {:.2f} m deep, {:.1f} m3 dug", d, x->depth, x->moved));
             else if (driven_->active().name == "excavator90")
                 expect(driven_->active().excavator->load() > 2, std::format("the heavy excavator lifted {:.2f} m3", driven_->active().excavator->load()));
-            else if (driven_->active().name == "breaker")
+            else if (driven_->active().name == "breaker") {
                 expect(driven_->active().excavator->blows > 20 && breaking_ && breaking_->broken > 0.3 && breaking_->pieces > 2,
                        std::format("the rock breaker struck {} blows, broke {:.2f} m3 into {} pieces", driven_->active().excavator->blows, breaking_ ? breaking_->broken : 0.0,
                                    breaking_ ? breaking_->pieces : 0));
-            else if (driven_->active().name == "dozer BZ-72") {
+                expect(renderer_->stats().cut_rocks >= 4, std::format("{} cut rocks in the picture", renderer_->stats().cut_rocks));
+            } else if (driven_->active().name == "dozer BZ-72") {
                 const auto& z = *driven_->active().dozer;
                 expect(d > 4 && z.moved > 2 && z.ripped > 1, std::format("the heavy bulldozer went {:.1f} m, cut {:.1f} m3, ripped {:.1f} m3", d, z.moved, z.ripped));
             } else expect(d > (driven_->active().excavator ? 3 : 5), std::format("the {} drove {:.1f} m", driven_->active().name, d));  // tracks: 1.5 m/s at most
@@ -1920,8 +1977,16 @@ save::Result App::load_game_file(const std::string& file) {
     const auto open = save::open(*bytes);
     if (!open) return std::unexpected(open.error());
     if (!save::fits(*open, *sim_)) return std::unexpected("it was saved on another version of the map");
-    Options o = opt_;
+    Options o = again();
     o.load = file;
+    reload_ = std::move(o);
+    quit_ = true;
+    return {};
+}
+
+/// The options for a new world in this window.
+Options App::again() {
+    Options o = opt_;
     o.host = o.drive = o.garage = false;
     o.join.clear();
     o.host_code.clear();
@@ -1938,9 +2003,7 @@ save::Result App::load_game_file(const std::string& file) {
             o.window_at = std::pair{x, y};
         }
     }
-    reload_ = std::move(o);
-    quit_ = true;
-    return {};
+    return o;
 }
 
 void App::read_slots() {
@@ -1970,11 +2033,6 @@ void App::read_slots() {
 }
 
 void App::drive_selected() {
-    if (net_ && !net_->free_for_me(garage_.selected)) {
-        tell(std::format("{} drives the {}: choose another machine", net_->driver(garage_.selected)->name,
-                         hud::info_of(driven_->at(garage_.selected)).name));
-        return;
-    }
     garage_.started = true;
     garage_.open = false;
     take_machine(garage_.selected);
@@ -1995,9 +2053,27 @@ void App::start_net(bool host, const std::string& code) {
     const std::string name = !opt_.name.empty() ? opt_.name : settings_.player_name;
     const std::string relay = !opt_.relay.empty() ? opt_.relay : std::string(NetSession::kRelay);
     NetSession::World w{*sim_, *driven_, *renderer_->fleet(), mission_.get(), &gears_, mapgen::highland()};
+    w.scene = {&sim_->physics(), boulders_.get(), rocks_.get(), props_.get(), forest_.get()};
+    w.build = [](const std::string& what) {
+        struct Level { double height_at(double, double) const { return 0; } };  // (its machine sets it down on the ground)
+        const char* base = SDL_GetBasePath();
+        const std::string models = std::string(base ? base : "") + "models";
+        return machines::build_fleet(Level{}, models, models, what);
+    };
+    w.added = [this](size_t i) { return machine_added(i); };
     net_ = std::make_unique<NetSession>(host ? NetSession::Role::host : NetSession::Role::guest, relay, code, name, w);
     tell(net_->status());
     if (opt_.smoke_frames) help_ = false;  // the smoke run's picture shows the room panel, which the key help covers
+}
+
+/// Joins from the menu. The host sends what differs from the map as it was made: a game already played here is made new first.
+void App::join_game(const std::string& code) {
+    if (!garage_.started && opt_.load.empty()) return start_net(false, code);
+    Options o = again();
+    o.load.clear();
+    o.join = code;
+    reload_ = std::move(o);
+    quit_ = true;
 }
 
 void App::stop_net(const std::string& why) {
@@ -2013,6 +2089,7 @@ void App::net_frame() {
     net_stats_.bytes_out = net_->bytes_out();
     net_stats_.poses = net_->poses_received();
     net_stats_.blocks = net_->blocks_received();
+    net_stats_.scene = net_->scene_begun();
     if (net_->guest())
         if (const auto* me = [&]() -> const NetSession::Player* {
                 for (const auto& p : net_->players()) if (p.id == net_->me()) return &p;
@@ -2037,13 +2114,13 @@ void App::net_frame() {
 
 bool App::take_machine(size_t i) {
     if (!driven_ || i >= driven_->size()) return false;
-    if (net_ && !net_->free_for_me(i)) {
-        tell(std::format("{} drives the {}", net_->driver(i)->name, hud::info_of(driven_->at(i)).name));
-        return false;
+    if (net_) {
+        if (!net_->request(i)) tell(std::format("Another {} is coming out for you", hud::info_of(driven_->at(i)).name));
+        driving_ = driven_->active_index();
+        return true;
     }
     driven_->select(i);
     driving_ = i;
-    if (net_) net_->request(i);
     return true;
 }
 
@@ -2363,7 +2440,7 @@ void App::draw_screens() {
             if (auto r = load_game_file(slot_file(menu_.slot)); !r) menu_.trouble = "This game cannot be loaded: " + r.error();
         }
         else if (act == screens::Action::host) start_net(true, "");
-        else if (act == screens::Action::join) start_net(false, menu_.code);
+        else if (act == screens::Action::join) join_game(menu_.code);
         else if (act == screens::Action::leave) stop_net(net_ && net_->host() ? "You ended the game" : "You left the game");
     }
 }
@@ -2381,7 +2458,10 @@ void App::draw_hud() {
     fr.help = help_;
     fr.stats = settings_.stats;
     fr.active = driven_->active_index();
-    for (size_t i = 0; i < driven_->size(); ++i) {
+    if (fr.active >= driven_->originals())  // a further one: its type's picture
+        for (size_t i = driven_->originals(); i-- > 0;)
+            if (driven_->at(i).name == driven_->active().name) fr.active = i;
+    for (size_t i = 0; i < driven_->originals(); ++i) {
         const auto in = hud::info_of(driven_->at(i));
         hud::Frame::Pick pk{in.name, in.model, in.special};
         if (i < cards_.size() && next_shot_ > i) {

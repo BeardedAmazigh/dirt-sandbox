@@ -81,6 +81,9 @@ public:
     /// The machines drawn (null without models). Their rigs and placements may change between frames:
     /// call machines_moved() after, and the next record() draws them where they are.
     machines::Fleet* fleet() { return fleet_.get(); }
+    /// Placements `from` on were added to the fleet: machines of a type already drawn, whose placement was `like`; they share
+    /// its meshes. False: there is no room for more.
+    bool machines_added(size_t from, size_t like);
     void machines_moved() { machines_moved_ = gpu::FrameRing::kFrames; }
     /// The rock pack's rocks, for the boulders' and rocks' bodies (empty without the pack).
     std::vector<scenery::RockShape> rock_shapes() const;
@@ -141,7 +144,7 @@ public:
         uint32_t trees = 0, trees_far = 0;     // on the map; beyond it
         std::array<uint32_t, 4> trees_drawn{};  // this frame, by tier
         uint32_t trees_shadow = 0, trees_hidden = 0, tree_draws = 0;  // casting shadows; left out for the view; draw calls
-        uint32_t boulders = 0, rocks = 0;      // loose and fixed
+        uint32_t boulders = 0, rocks = 0, cut_rocks = 0;      // loose and fixed
         uint32_t rocks_drawn = 0, rocks_shadow = 0;  // this frame (both kinds)
         uint32_t far_triangles = 0;            // the land beyond the map
         uint32_t machines = 0, machine_meshes = 0, machine_instances = 0;  // on the site; meshes; placed meshes
@@ -272,7 +275,7 @@ private:
     std::vector<DynMesh> dyn_;
     gpu::Resource dyn_vb_;
     float* dyn_map_ = nullptr;
-    uint32_t dyn_verts_ = 0;
+    uint32_t dyn_verts_ = 0, dyn_room_ = 0;  // used, and the size of a region
     void write_dyn(uint32_t slot, DynMesh& d);
     std::unique_ptr<machines::Fleet> fleet_;
     std::vector<MachineDraw> machine_draws_;
@@ -280,7 +283,8 @@ private:
     float* machine_map_ = nullptr;
     uint32_t machines_moved_ = 0;         // regions still to rewrite
     static constexpr size_t kMachineFloats = 32;
-    uint64_t machine_region(uint32_t slot) const { return uint64_t(slot) * stats_.machine_instances * kMachineFloats * 4; }
+    uint64_t machine_region(uint32_t slot) const { return uint64_t(slot) * machine_room_ * kMachineFloats * 4; }
+    uint32_t machine_room_ = 0;           // instances a region holds: more than there are, for the multiplayer's further machines
     // Props and crops: their meshes in a vertex buffer of their own, drawn as the machines are (machines_vs), their
     // placements in two instance sets (the props move every step something does; the crops when one is flattened).
     struct InstanceSet {

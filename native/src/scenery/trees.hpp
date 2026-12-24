@@ -268,7 +268,10 @@ public:
     }
 
     /// Tree `ti` goes over towards (dx, dz), as if pushed.
-    void topple(int ti, double dx, double dz) { fell(ti, dx, dz); }
+    void topple(int ti, double dx, double dz, bool uproot = false) { fell(ti, dx, dz, std::nullopt, uproot); }
+    /// The trees felled so far, in their order, and which way each went (the multiplayer tells the guests).
+    struct Felled { int tree; double dx, dz; bool uproot; };
+    std::vector<Felled> felled;
 
     /// A saved game's: tree `ti` is no longer standing (its pieces follow, restore_piece).
     bool restore_fallen(int ti) {
@@ -494,6 +497,7 @@ private:
         if (st.fallen || st.collider == DIRT_NONE) return;
         const Tree& t = trees[size_t(ti)];
         ++knocked;
+        felled.push_back({ti, dx, dz, uproot});
         drop_trunk(st);
         double l = js::hypot({dx, dz});
         if (l < 1e-3) {

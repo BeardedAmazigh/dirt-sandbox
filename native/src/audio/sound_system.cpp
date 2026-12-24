@@ -509,33 +509,35 @@ SoundSystem::SoundSystem(std::shared_ptr<const Bank> bank, std::vector<Voice> ma
     m.meadow.start(m.sound("meadow"), m.rnd());
     m.pour_pan.ref = 5;
     m.pour.start(m.sound("pour"), m.rnd());
-    m.voices.resize(machines.size());
-    for (size_t i = 0; i < machines.size(); ++i) {
-        auto& mv = m.voices[i];
-        mv.v = machines[i];
-        mv.pan.ref = 12;
-        mv.lug.init(Biquad::LOWSHELF, 160, 1, 0);
-        mv.tone.init(Biquad::LOWPASS, 350, 0.5);  // a BiquadFilterNode starts at 350 Hz
-        mv.idle.start(m.sound(mv.v.idle), m.rnd());
-        mv.work.start(m.sound("work"), m.rnd());
-        mv.hyd.start(m.sound("hyd"), m.rnd());
-        mv.relief.start(m.sound("hyd"), m.rnd());
-        mv.dig.start(m.sound("dig"), m.rnd());
-        if (mv.v.wheels || mv.v.truck) {
-            mv.has_roll = true;
-            mv.roll_lp.init(Biquad::LOWPASS, 900);
-            mv.roll.start(m.sound("pour"), m.rnd());
-        }
-        if (mv.v.truck) {
-            mv.has_truck = true;
-            mv.bed.start(m.sound("bedhyd"), m.rnd());
-            mv.beep.start(m.sound("beep"), 0);
-        }
-    }
+    for (const Voice& v : machines) add(v);
     m.apply_volumes();
     m.master.v = m.master.target;
     m.machines.v = m.machines.target;
     m.ambience.v = m.ambience.target;
+}
+
+void SoundSystem::add(const Voice& v) {
+    auto& m = *m_;
+    auto& mv = m.voices.emplace_back();
+    mv.v = v;
+    mv.pan.ref = 12;
+    mv.lug.init(Biquad::LOWSHELF, 160, 1, 0);
+    mv.tone.init(Biquad::LOWPASS, 350, 0.5);  // a BiquadFilterNode starts at 350 Hz
+    mv.idle.start(m.sound(mv.v.idle), m.rnd());
+    mv.work.start(m.sound("work"), m.rnd());
+    mv.hyd.start(m.sound("hyd"), m.rnd());
+    mv.relief.start(m.sound("hyd"), m.rnd());
+    mv.dig.start(m.sound("dig"), m.rnd());
+    if (mv.v.wheels || mv.v.truck) {
+        mv.has_roll = true;
+        mv.roll_lp.init(Biquad::LOWPASS, 900);
+        mv.roll.start(m.sound("pour"), m.rnd());
+    }
+    if (mv.v.truck) {
+        mv.has_truck = true;
+        mv.bed.start(m.sound("bedhyd"), m.rnd());
+        mv.beep.start(m.sound("beep"), 0);
+    }
 }
 
 SoundSystem::~SoundSystem() = default;

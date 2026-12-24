@@ -48,6 +48,11 @@ void GameSound::update(sim::World& world, const Listen& l) {
         return std::abs(x) < T::HALF - T::CELL && std::abs(z) < T::HALF - T::CELL ? terrain.height_at(x, z) : -1e9;
     };
     // What each machine is doing (AudibleMachine): where it is, how it moves, and what it is up to.
+    while (states_.size() < driven_->size()) {  // one more came out (multiplayer)
+        sys_->add(audio::voice_of(driven_->at(states_.size()).name));
+        states_.emplace_back();
+        prev_pos_.push_back({NAN, NAN, NAN});
+    }
     const size_t active = driven_->active_index();
     for (size_t i = 0; i < driven_->size() && i < states_.size(); ++i) {
         auto& e = driven_->at(i);

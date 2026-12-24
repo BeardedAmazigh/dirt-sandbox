@@ -69,6 +69,16 @@ struct Fleet {
     std::vector<Placed> placed;
     std::vector<std::string> errors;  // the machines whose models did not load, and why
     uint32_t machines = 0;            // machines on the site (hooks, ropes and the trailer not counted)
+    /// Further machines of the same types (several players in one, docs/NATIVE_MULTIPLAYER.md): each a fleet of one.
+    std::vector<std::unique_ptr<Fleet>> more;
+    /// Takes `f` in: its placements follow the ones here. Returns where they begin.
+    size_t adopt(std::unique_ptr<Fleet> f) {
+        const size_t at = placed.size();
+        placed.insert(placed.end(), f->placed.begin(), f->placed.end());
+        machines += f->machines;
+        more.push_back(std::move(f));
+        return at;
+    }
 
     /// Every mesh of every placed rig, in traversal order; world matrices updated. A hidden mesh keeps its place in the
     /// list, shrunk to nothing: the renderer makes its slots from the first list, and a part shown or hidden later (a
@@ -151,9 +161,10 @@ inline Mat4 at(const Vec3& p) {
 }  // namespace fleet_detail
 
 /// The fleet of main.ts at its spawn spots on `t` (anything with height_at(x, z)), models from `models`; the native game's
-/// own machines, whose models the browser does not have, from `own` (in the app they are all in one directory).
+/// own machines, whose models the browser does not have, from `own` (in the app they are all in one directory). `only`: that
+/// machine alone.
 template <class Terrain>
-std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, const std::string& own) {
+std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, const std::string& own, const std::string& only = "") {
     using namespace fleet_detail;
     constexpr double PI = std::numbers::pi;
     auto owned = std::make_unique<Fleet>();
@@ -161,10 +172,12 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, 
     auto place = [&](const std::string& name, Rig& rig, const Mat4& root) { f.placed.push_back({name, &rig, root}); };
     auto failed = [&](const std::string& name, const std::string& err) { f.errors.push_back(name + ": " + err); };
     auto h = [&](double x, double z) { return double(t.height_at(x, z)); };
+    auto want = [&](std::string_view name) { return only.empty() || only == name; };
     std::string err;
 
     // Excavator: RIDE_HEIGHT + 0.3 above the ground.
-    if ((f.excavator = load_excavator_rig(models + "/excavator.glb", &err))) {
+    if (!want("excavator")) {
+    } else if ((f.excavator = load_excavator_rig(models + "/excavator.glb", &err))) {
         const auto [x, z, yaw] = spot("excavator", {4, 6, PI * 0.85});
         place("excavator", f.excavator->rig, body(x, h(x, z) + 0.6 + 0.3, z, yaw));
     } else failed("excavator", err);
@@ -173,22 +186,29 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, 
         const auto [x, z, yaw] = spot(name, {bx, bz, byaw});
         place(name, rig, body(x, h(x, z) + radius + clear, z, yaw));
     };
-    if ((f.loader = load_loader_rig(models + "/loader.glb", &err))) wheeled("loader", f.loader->rig, f.loader->wheels[0].radius, -7, 13, -PI * 0.25);
+    if (!want("loader")) {
+    } else if ((f.loader = load_loader_rig(models + "/loader.glb", &err))) wheeled("loader", f.loader->rig, f.loader->wheels[0].radius, -7, 13, -PI * 0.25);
     else failed("loader", err);
-    if ((f.grader = load_grader_rig(models + "/grader.glb", &err))) wheeled("grader", f.grader->rig, f.grader->wheels[0].radius, -16, 2, -PI * 0.5);
+    if (!want("grader")) {
+    } else if ((f.grader = load_grader_rig(models + "/grader.glb", &err))) wheeled("grader", f.grader->rig, f.grader->wheels[0].radius, -16, 2, -PI * 0.5);
     else failed("grader", err);
-    if ((f.truck = load_truck_rig(models + "/truck.glb", truck_dt25(), &err))) wheeled("truck", f.truck->rig, f.truck->wheels[0].radius, 12, -4, PI * 0.62);
+    if (!want("truck")) {
+    } else if ((f.truck = load_truck_rig(models + "/truck.glb", truck_dt25(), &err))) wheeled("truck", f.truck->rig, f.truck->wheels[0].radius, 12, -4, PI * 0.62);
     else failed("truck", err);
-    if ((f.hauler = load_truck_rig(models + "/truck2.glb", truck_ht30(), &err)))
+    if (!want("hauler")) {
+    } else if ((f.hauler = load_truck_rig(models + "/truck2.glb", truck_ht30(), &err)))
         wheeled("hauler", f.hauler->rig, f.hauler->wheels[0].radius, 19, -11, PI * 0.62);
     else failed("hauler", err);
-    if ((f.car = load_car_rig(models + "/car.glb", car_sc4(), &err))) wheeled("car", f.car->rig, f.car->wheels[0].radius, -3, -1, -PI * 0.3);
+    if (!want("car")) {
+    } else if ((f.car = load_car_rig(models + "/car.glb", car_sc4(), &err))) wheeled("car", f.car->rig, f.car->wheels[0].radius, -3, -1, -PI * 0.3);
     else failed("car", err);
-    if ((f.wagon = load_car_rig(models + "/wagon.glb", car_cw(), &err))) wheeled("wagon", f.wagon->rig, f.wagon->wheels[0].radius, -16, -12, -PI * 0.75);
+    if (!want("wagon")) {
+    } else if ((f.wagon = load_car_rig(models + "/wagon.glb", car_cw(), &err))) wheeled("wagon", f.wagon->rig, f.wagon->wheels[0].radius, -16, -12, -PI * 0.75);
     else failed("wagon", err);
 
     // Cranes: the hook block under the boom's head, the rope HOIST.min + 0.6 long, its top on the rope.
     auto crane = [&](const char* name, std::optional<CraneRig>& c, const std::string& file, const CraneGeometry& g, double bx, double bz, double byaw) {
+        if (!want(name)) return;
         if (!(c = load_crane_rig(models + file, g, &err))) return failed(name, err);
         if (mapgen::highland() && &c == &f.crane2) c->bigger_wheels(1.5, 1.2, 0.12);  // the game's MC-60 drives on rough ground
         const auto [x, z, yaw] = spot(name, {bx, bz, byaw});
@@ -204,14 +224,15 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, 
     crane("crane TC-16", f.crane, "/crane.glb", crane_tc16(), 24, 8, PI * 0.5);
     crane("crane MC-60", f.crane2, "/crane2.glb", crane_mc25(), -8, 24, PI * 0.5);
 
-    if ((f.backhoe = load_backhoe_rig(models + "/backhoe.glb", &err))) {
+    if (!want("backhoe")) {
+    } else if ((f.backhoe = load_backhoe_rig(models + "/backhoe.glb", &err))) {
         const auto [x, z, yaw] = spot("backhoe", {9, 17, PI * 0.4});
         place("backhoe", f.backhoe->rig, body(x, h(x, z) + BackhoeRig::OY + 0.15, z, yaw));
     } else failed("backhoe", err);
 
     // Crawlers: `ride` and 0.25 above the ground.
     auto dozer = [&](const char* name, std::optional<DozerRig>& d, const std::string& file, const DozerSpec& s, double x, double z, double yaw) {
-        if (!in_game(name)) return;
+        if (!in_game(name) || !want(name)) return;
         if (!(d = load_dozer_rig(models + file, s, &err))) return failed(name, err);
         place(name, d->rig, body(x, h(x, z) + s.ride + 0.25, z, yaw));
     };
@@ -219,7 +240,8 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, 
     dozer("dozer CZ-7", f.crawler, "/crawler.glb", dozer_cz7(), 33, -6, PI * 0.25);
 
     // Recovery crane: a crawler; its two hook blocks 1.2 m under their sheaves.
-    if ((f.recovery = load_recovery_rig(models + "/recovery.glb", &err))) {
+    if (!want("recovery")) {
+    } else if ((f.recovery = load_recovery_rig(models + "/recovery.glb", &err))) {
         const auto [x, z, yaw] = spot("recovery", {-28, 20, -PI * 0.5});
         const double y = h(x, z) + RecoveryRig::RIDE + 0.25;
         place("recovery", f.recovery->rig, body(x, y, z, yaw));
@@ -234,7 +256,8 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, 
     } else failed("recovery", err);
 
     // Transporter: on the highest ground along its length, the trailer (a body of its own) where the tractor is.
-    if ((f.transporter = load_transporter_rig(models + "/transporter.glb", &err))) {
+    if (!want("transporter")) {
+    } else if ((f.transporter = load_transporter_rig(models + "/transporter.glb", &err))) {
         const auto [x, z, yaw] = spot("transporter", {-24.6, 57, 0.19});
         const double fx = std::sin(yaw), fz = std::cos(yaw);
         double top = -1e9;
@@ -245,24 +268,29 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, 
     } else failed("transporter", err);
 
     // Walker: on its legs, STAND (2.75 m, times its scale) and 0.15 above the ground.
-    if ((f.walker = load_walker_rig(models + "/walker.glb", &err))) {
+    if (!want("walker")) {
+    } else if ((f.walker = load_walker_rig(models + "/walker.glb", &err))) {
         const auto [x, z, yaw] = spot("walker", {-4, -14, PI * 0.15});
         place("walker", f.walker->rig(), body(x, h(x, z) + 2.75 * WalkerRig::SCALE + 0.15, z, yaw));
     } else failed("walker", err);
 
-    if ((f.trencher = load_trencher_rig(own + "/trencher.glb", &err))) {
+    if (!want("trencher")) {
+    } else if ((f.trencher = load_trencher_rig(own + "/trencher.glb", &err))) {
         const auto [x, z, yaw] = spot("trencher", {TRENCHER_SPOT[0], TRENCHER_SPOT[1], TRENCHER_SPOT[2]});
         place("trencher", f.trencher->rig, body(x, h(x, z) + TrencherRig::RIDE + 0.25, z, yaw));
     } else failed("trencher", err);
-    if ((f.excavator90 = load_excavator90_rig(own + "/excavator90.glb", &err))) {  // as the excavator, RIDE_HEIGHT + 0.3 up
+    if (!want("excavator90")) {
+    } else if ((f.excavator90 = load_excavator90_rig(own + "/excavator90.glb", &err))) {  // as the excavator, RIDE_HEIGHT + 0.3 up
         const auto [x, z, yaw] = spot("excavator90", {EXCAVATOR90_SPOT[0], EXCAVATOR90_SPOT[1], EXCAVATOR90_SPOT[2]});
         place("excavator90", f.excavator90->rig, body(x, h(x, z) + 0.6 + 0.3, z, yaw));
     } else failed("excavator90", err);
-    if ((f.breaker = load_breaker_rig(own + "/breaker.glb", &err))) {
+    if (!want("breaker")) {
+    } else if ((f.breaker = load_breaker_rig(own + "/breaker.glb", &err))) {
         const auto [x, z, yaw] = spot("breaker", {BREAKER_SPOT[0], BREAKER_SPOT[1], BREAKER_SPOT[2]});
         place("breaker", f.breaker->rig, body(x, h(x, z) + 0.6 + 0.3, z, yaw));
     } else failed("breaker", err);
-    if ((f.dozer72 = load_dozer72_rig(own + "/dozer72.glb", &err))) {
+    if (!want("dozer BZ-72")) {
+    } else if ((f.dozer72 = load_dozer72_rig(own + "/dozer72.glb", &err))) {
         const auto [x, z, yaw] = spot("dozer BZ-72", {DOZER72_SPOT[0], DOZER72_SPOT[1], DOZER72_SPOT[2]});
         place("dozer BZ-72", f.dozer72->rig, body(x, h(x, z) + f.dozer72->spec.ride + 0.25, z, yaw));
     } else failed("dozer BZ-72", err);

@@ -150,6 +150,13 @@ private:
     std::vector<DirtBody> prop_bodies_;            // scratch: the props' bodies, read each step
     std::vector<float> mover_poses_, loose_poses_, debris_poses_;
     std::expected<void, std::string> update_props();
+    void wire_traces(const machines::Driven::Entry& e);
+    void wire_breaker(const machines::Driven::Entry& e);
+    void wire_tools(const machines::Driven::Entry& e);
+    void wire_body(const machines::Driven::Entry& e);
+    bool machine_added(size_t i);
+    void join_game(const std::string& code);
+    Options again();
     std::unique_ptr<machines::Driven> driven_;  // the machines that drive (Phase 6.5b), on the renderer's fleet
     std::unique_ptr<bench::Bench> bench_;       // --bench: the browser's benchmark scenarios (Phase 7.2)
     void bench_frame(double wall_ms, double cpu_ms);
@@ -172,6 +179,7 @@ private:
         int mine = -1;
         std::array<double, 3> mine_start{};
         double mine_moved = 0;
+        bool scene = false;
     } net_stats_;                    // what the smoke run checks
     bool guest() const { return net_ && net_->guest(); }
     void start_net(bool host, const std::string& code);
@@ -179,7 +187,7 @@ private:
     void net_frame();
     void draw_net();
     void tell(std::string s);
-    bool take_machine(size_t i);     // drive machine i, if no other player does
+    bool take_machine(size_t i);     // drive machine i, or another of its type if another player does
     void next_machine();             // V / Tab: the next one free
     void reset_mine();               // R: this player's machine
     void hangar_mine();              // Shift+R: the same, back at the hangar as new

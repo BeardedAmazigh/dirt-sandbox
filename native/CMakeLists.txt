@@ -252,6 +252,12 @@ add_executable(dirt_save_tests tests/save_tests.cpp)
 target_include_directories(dirt_save_tests PRIVATE src)
 target_link_libraries(dirt_save_tests PRIVATE dirt_sim dirt_models)
 add_test(NAME save COMMAND dirt_save_tests ${CMAKE_CURRENT_SOURCE_DIR}/../public/models ${CMAKE_CURRENT_SOURCE_DIR}/assets/models)
+add_executable(dirt_scene_tests tests/scene_tests.cpp)
+target_include_directories(dirt_scene_tests PRIVATE src)
+target_link_libraries(dirt_scene_tests PRIVATE dirt_sim dirt_models)
+foreach(_part scene copies)
+  add_test(NAME multi_${_part} COMMAND dirt_scene_tests ${_part} ${CMAKE_CURRENT_SOURCE_DIR}/../public/models ${CMAKE_CURRENT_SOURCE_DIR}/assets/models)
+endforeach()
 add_executable(dirt_driving_tests tests/driving_tests.cpp)
 target_link_libraries(dirt_driving_tests PRIVATE dirt_sim dirt_models)
 if(MSVC)
@@ -463,7 +469,7 @@ add_test(NAME bench_scenarios COMMAND dirt_bench_tests ${CMAKE_CURRENT_SOURCE_DI
 #   app         the game itself, run headless for a few hundred frames
 #   bench       timings (meaningful only on real hardware)
 set(_dirt_labels
-  "ffi:parity" "slump:parity|invariants" "water:parity|invariants" "terrain:parity" "mapgen:parity" "highland:invariants" "lake_level:invariants" "map_image:unit" "mission:unit" "net:unit" "sync:unit" "session:invariants" "save:invariants"
+  "ffi:parity" "slump:parity|invariants" "water:parity|invariants" "terrain:parity" "mapgen:parity" "highland:invariants" "lake_level:invariants" "map_image:unit" "mission:unit" "net:unit" "sync:unit" "session:invariants" "multi_scene:invariants" "multi_copies:invariants" "save:invariants"
   "water_init:parity" "ground_colour:parity" "forest:parity" "js_pow:parity" "js_math:parity" "machines:parity"
   "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
   "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"

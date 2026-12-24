@@ -76,6 +76,8 @@ public:
     /// `machines` voices in the order the frames give their states.
     SoundSystem(std::shared_ptr<const Bank> bank, std::vector<Voice> machines, uint32_t seed = 1);
     ~SoundSystem();
+    /// One more machine, after the others.
+    void add(const Voice& v);
 
     void set_volumes(double master, double machines, double ambience);
     void set_muted(bool on);

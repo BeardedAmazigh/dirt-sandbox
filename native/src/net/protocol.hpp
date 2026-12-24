@@ -14,23 +14,24 @@
 namespace net {
 
 /// Bumped whenever a message changes: a guest on another version is told to update.
-constexpr uint8_t kVersion = 7;  // 2: the chain trencher joined the machines; 3: the heavy excavator; 4: the heavy bulldozer, the score board; 5: the hangar, the two older bulldozers gone; 6: the rock breaker, hard rock; 7: rock across the canal
+constexpr uint8_t kVersion = 8;  // 2: the chain trencher joined the machines; 3: the heavy excavator; 4: the heavy bulldozer, the score board; 5: the hangar, the two older bulldozers gone; 6: the rock breaker, hard rock; 7: rock across the canal; 8: the loose things, rocks and trees shared, several machines of a type
 constexpr uint8_t kAll = 255;
 constexpr uint8_t kNobody = 255;
 
 enum Kind : uint8_t {
     relay = 0,      // the relay's own: JSON (welcome, join, leave, full, closed, error)
     hello = 1,      // guest -> host: version, name
-    game = 2,       // host -> guest: version, map (highland), who drives what, players' names
+    game = 2,       // host -> guest: version, map (highland), who drives what, players' names, the further machines out
     select = 3,     // guest -> host: the machine it wants (kNobody: none)
     controls = 4,   // guest -> host: its machine's controls, gear and cruise
-    poses = 5,      // host -> all: the machines' poses (machine_sync.hpp)
+    poses = 5,      // host -> all: the machines' poses (machine_sync.hpp), after the host's time (ms)
     blocks = 6,     // host -> all: changed ground blocks (terrain_sync.hpp)
     telemetry = 7,  // host -> all: each machine's speed, load and earth moved (the HUD)
     mission = 8,    // host -> all: the mission's state and messages
     reset = 9,      // guest -> host: reset its machine (R)
     refused = 10,   // host -> guest: why it cannot play (another version)
     score = 11,     // host -> all: the earth each player has moved
+    scene = 12,     // host -> all: the loose things, boulders, rocks and trees (scene_sync.hpp)
 };
 
 class Writer {

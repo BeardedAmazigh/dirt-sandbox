@@ -65,8 +65,37 @@ public:
 
     /// The chassis for each of the Fleet's driven rigs that loaded. The world must outlive this.
     Driven(sim::World& world, Fleet& fleet) : fleet_(fleet), phys_(world.physics()), stones_(world.terrain()) {
-        constexpr double PI = std::numbers::pi;
         stones_.rate = 0.6;  // the game's digging turns up 40% fewer rocks than the browser's (the player's choice)
+        put_in(world, fleet, 0);
+        originals_ = list_.size();
+        relations(0);
+        sync();
+    }
+
+    /// One more machine of a type that is out already (several players in one, docs/NATIVE_MULTIPLAYER.md): `one` is
+    /// build_fleet's of it alone. It stands before its door of the hangar, or before whatever stands there. Returns its place
+    /// in the list; the list as it was if it could not be made.
+    std::optional<size_t> add_copy(sim::World& world, std::unique_ptr<Fleet> one) {
+        if (!one || one->placed.empty()) return std::nullopt;
+        Fleet& f = *one;
+        const size_t i = list_.size(), at = fleet_.adopt(std::move(one));
+        put_in(world, f, at);
+        if (list_.size() == i) return std::nullopt;
+        relations(i);
+        (void)to_hangar(i, world.terrain());
+        const auto t = list_[i].machine->translation();
+        list_[i].start = Vec3{t[0], t[1], t[2]};
+        sync();
+        return i;
+    }
+    /// How many machines the game has without those: the first of the list.
+    size_t originals() const { return originals_; }
+
+private:
+    /// A machine for each rig of `fleet`, whose placements begin at `offset` in the whole fleet's.
+    void put_in(sim::World& world, Fleet& fleet, size_t offset) {
+        constexpr double PI = std::numbers::pi;
+        const size_t first = list_.size();
         auto index_of = [&](const std::string& name) -> std::optional<size_t> {
             for (size_t i = 0; i < fleet.placed.size(); ++i)
                 if (fleet.placed[i].name == name) return i;
@@ -76,7 +105,7 @@ public:
             const auto i = index_of(name);
             if (!i) return;
             Entry e{name, std::move(m)};
-            e.placed = *i;
+            e.placed = offset + *i;
             e.chassis = dynamic_cast<Chassis*>(e.machine.get());
             e.excavator = dynamic_cast<Excavator*>(e.machine.get());
             e.dozer = dynamic_cast<Dozer*>(e.machine.get());
@@ -88,7 +117,7 @@ public:
             e.transporter = dynamic_cast<Transporter*>(e.machine.get());
             e.trencher = dynamic_cast<Trencher*>(e.machine.get());
             auto part = [&](const std::string& n, const Mat4* w) {
-                if (const auto k = index_of(n)) e.parts.push_back({*k, w});
+                if (const auto k = index_of(n)) e.parts.push_back({offset + *k, w});
             };
             if (e.crane) part(name + " hook", &e.crane->hook_world);
             if (e.recovery)
@@ -190,45 +219,45 @@ public:
         }
         // The game's buckets and beds carry pieces of rock.
         if (mapgen::highland())
-            for (auto& e : list_) {
+            for (size_t i = first; i < list_.size(); ++i) {
+                auto& e = list_[i];
                 if (e.excavator) e.excavator->hollow();
                 if (e.loader) e.loader->hollow();
                 if (e.backhoe) e.backhoe->hollow();
                 if (auto* t = dynamic_cast<DumpTruck*>(e.machine.get())) t->open_bed();
             }
-        // Who takes hold of what (main.ts).
-        TruckCrane* tc16 = nullptr;
-        std::vector<TruckCrane*> cranes;
-        RecoveryCrane* rec = nullptr;
+    }
+    /// Who takes hold of what (main.ts), the machines from the `from`th on being new.
+    void relations(size_t from) {
+        for (size_t i = from; i < list_.size(); ++i) {
+            bodies_.push_back(list_[i].machine->body);
+            if (list_[i].transporter) transporters_.push_back(list_[i].transporter);
+        }
         for (auto& e : list_) {
-            bodies_.push_back(e.machine->body);
-            if (e.crane) { cranes.push_back(e.crane); if (e.name == "crane TC-16") tc16 = e.crane; }
-            if (e.recovery) rec = e.recovery;
-            if (e.transporter) transporter_ = e.transporter;
+            if (e.crane && e.name == "crane TC-16") e.crane->no_lift.insert(bodies_.begin(), bodies_.end());
+            if (!e.recovery) continue;
+            for (auto& o : list_) {
+                if (!o.crane) continue;
+                e.recovery->no_lift.insert(o.crane->hook);
+                for (DirtBody h : e.recovery->hook_bodies()) o.crane->no_lift.insert(h);
+            }
         }
-        if (tc16) tc16->no_lift.insert(bodies_.begin(), bodies_.end());
-        if (rec) {
-            for (auto* c : cranes) rec->no_lift.insert(c->hook);
-            for (DirtBody h : rec->hook_bodies())
-                for (auto* c : cranes) c->no_lift.insert(h);
-        }
-        sync();
     }
 
+public:
     /// One fixed step: the active machine takes `controls`, the rest an idle input (main.ts).
     void step(double dt, const Input& controls) {
         const Input idle{};
         // What rides on the transporter's deck: woken with it while it is driven (it moves under them).
-        if (transporter_) {
-            transporter_->update_carried(bodies_);
-            bool driven = active().transporter == transporter_;
+        for (Transporter* t : transporters_) {
+            t->update_carried(bodies_);
+            bool driven = active().transporter == t;
             for (size_t i = 0; i < list_.size(); ++i)
-                if (remote_on_.size() > i && remote_on_[i] && list_[i].transporter == transporter_) driven = true;
-            if (driven && !transporter_->carried.empty()) (void)phys_.wake_up(transporter_->carried, true);
+                if (remote(i) && list_[i].transporter == t) driven = true;
+            if (driven && !t->carried.empty()) (void)phys_.wake_up(t->carried, true);
         }
         for (size_t i = 0; i < list_.size(); ++i) {
-            const bool remote = i < remote_on_.size() && remote_on_[i];
-            list_[i].machine->step(dt, remote ? remote_[i] : i == active_ ? controls : idle);
+            list_[i].machine->step(dt, remote(i) ? remote_[i] : i == active_ ? controls : idle);
             hold_ground(phys_, *list_[i].machine, dt);
         }
     }
@@ -245,7 +274,7 @@ public:
     /// the idle input (and of this player's, should it be the active one).
     void drive_remote(size_t i, const Input& in) {
         if (i >= list_.size()) return;
-        if (remote_.size() != list_.size()) { remote_.assign(list_.size(), {}); remote_on_.assign(list_.size(), 0); }
+        if (remote_.size() != list_.size()) { remote_.resize(list_.size()); remote_on_.resize(list_.size(), 0); }
         remote_[i] = in;
         remote_on_[i] = 1;
     }
@@ -276,8 +305,8 @@ public:
         else if (e.backhoe) e.backhoe->reset_contacts();
         else if (e.grader) e.grader->reset_contacts();
     }
-    /// The hard reset: machine i made new before its own door of the hangar, or where another machine stands there (or the
-    /// ground is dug up) in the nearest free bay, then in a second line farther out. Its joints and tools are as a new game
+    /// The hard reset: machine i made new before its own door of the hangar, or where another machine stands there (another
+    /// player's of the same type, say) right in front of that one; failing that (the ground is dug up) in the nearest free bay. Its joints and tools are as a new game
     /// has them; what it has done, and a truck's load, stay. False: no room was found, nothing is changed.
     bool to_hangar(size_t i, const sim::World::Terrain& terrain) {
         if (i >= list_.size()) return false;
@@ -479,13 +508,14 @@ private:
                 }
             return std::nullopt;
         }
-        for (const double out : {0.0, 21.0}) {  // before the doors, then a second line on the apron
-            std::vector<double> xs;
-            for (int k = 0; k < H::SPOTS; ++k) xs.push_back(H::x(k));
-            std::sort(xs.begin(), xs.end(), [&](double a, double b) { return std::fabs(a - e.home.x) < std::fabs(b - e.home.x); });
+        for (double out = 0; out <= 36; out += out == 0 ? behind + ahead : 1.5)  // before its door, or before what stands there, arm and all
+            if (const auto up = free(e.home.x, e.home.z + out)) return std::array<double, 3>{e.home.x, *up, e.home.z + out};
+        std::vector<double> xs;
+        for (int k = 0; k < H::SPOTS; ++k) xs.push_back(H::x(k));
+        std::sort(xs.begin(), xs.end(), [&](double a, double b) { return std::fabs(a - e.home.x) < std::fabs(b - e.home.x); });
+        for (const double out : {0.0, 21.0})  // the other doors, then a second line on the apron
             for (double x : xs)
                 if (const auto up = free(x, e.home.z + out)) return std::array<double, 3>{x, *up, e.home.z + out};
-        }
         return std::nullopt;
     }
 
@@ -493,7 +523,8 @@ private:
     dirt::Physics& phys_;
     PushedRegistry pushed_;
     std::vector<DirtBody> bodies_;
-    Transporter* transporter_ = nullptr;
+    std::vector<Transporter*> transporters_;
+    size_t originals_ = 0;
     Stones stones_;
 
 public:

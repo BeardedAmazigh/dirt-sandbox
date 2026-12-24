@@ -25,10 +25,17 @@ EX-22; the chisel is a part of its own that beats, and its hoses follow the arm.
 | U O | tilt the hammer |
 | T, G | start, stop the hammer |
 
-What its blows do is `scenery::Breaking`: bare rock comes away in bowls, at most 0.075 m³ a blow, as pieces from 0.13 to
-0.62 m; loose boulders split; the rocks bedded in the ground come apart. The pieces are bodies like the boulders: machines push
-them, the buckets (hollow to rocks now) scoop them up, trucks carry and tip them. At most 480 boulders and pieces stand on the
-map; then the oldest pieces are used again.
+What its blows do is `scenery::Breaking`. Rock breaks where the chisel touches it, and only there:
+
+- **Boulders and pieces** are solids (`scenery/polyhedron.hpp`: a rock is a set of convex cells). Two to five blows on one spot,
+  by the rock's size, cut a cone-shaped chunk out round the chisel's point; the rest stays where it is and keeps the notch.
+  A small rock splits across its length; one under 0.012 m³ is knocked aside.
+- **Rocks bedded in the ground** break the same way. What is left stays fixed until it is all broken away.
+- **Bare rock in the ground** comes away in small bowls (0.42 m) round the point and lies there as pieces.
+- **Nothing is lost:** the parts' volumes add up to the rock's, and their weights too.
+
+The pieces are bodies like the boulders: machines push them, the buckets (hollow to rocks) scoop them up, trucks carry and tip
+them. At most 880 boulders and pieces stand on the map, 700 of them cut; then the oldest pieces are used again.
 
 ## The waterfall
 
@@ -44,11 +51,10 @@ in the browser game.
 
 ## Limits
 
-- Multiplayer: the ground broken is the same for everybody, but the loose pieces are on the host's screen only, as the boulders'
-  movements always were. Both players need the same download (`kVersion` 7).
-- Saved games of earlier versions do not load: the map is another.
+- Multiplayer: every player sees the same rocks and pieces (docs/NATIVE_MULTIPLAYER.md). All need the same download.
+- Saved games of earlier versions do not load: they do not know the rocks' cut shapes (file version 4).
 
 ## Checks
 
-`rock_breaker`, `rock_scoop`, `rock_haul`, `rock_hangar`, `lake_level`, `highland`, `arms_ex22`, `arms_ex90`, `save` (ctest);
+`rock_breaker`, `rock_chisel`, `rock_slew`, `rock_scoop`, `rock_haul`, `rock_hangar`, `lake_level`, `highland`, `arms_ex22`, `arms_ex90`, `save` (ctest);
 `app_smoke_breaker`, `app_smoke_fall`, `app_smoke_cliffs` (the game itself, on the software GPU).

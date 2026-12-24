@@ -261,9 +261,10 @@ inline Bytes capture(Parts& P, const Info& info) {
         write_bodies(b, phys, bodies);
     }
     // The machines, by name.
-    b.u8(uint8_t(P.driven ? P.driven->size() : 0));
+    b.u8(uint8_t(P.driven ? P.driven->originals() : 0));  // (without a multiplayer game's further ones)
     if (P.driven)
-        for (const auto& e : P.driven->entries()) {
+        for (size_t i = 0; i < P.driven->originals(); ++i) {
+            const auto& e = P.driven->entries()[i];
             b.str(e.name);
             machines::StateIo io;
             e.machine->state(io);
@@ -422,7 +423,7 @@ inline Result apply(const Opened& o, Parts& P) {
             read_bodies(r, phys, bodies, laid);
         }
         const size_t n = r.u8();
-        need(n == (P.driven ? P.driven->size() : 0), "it has other machines than this version of the game");
+        need(n == (P.driven ? P.driven->originals() : 0), "it has other machines than this version of the game");
         for (size_t i = 0; i < n; ++i) {
             auto& e = P.driven->at(i);
             need(r.str() == e.name, "it has other machines than this version of the game");

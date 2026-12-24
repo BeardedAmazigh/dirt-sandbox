@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <chrono>
 #include <random>
 
 namespace app {
@@ -53,6 +54,14 @@ std::string room_url(const std::string& relay, const std::string& code, const st
 }
 std::span<const uint8_t> span_of(const std::vector<uint8_t>& v) { return {v.data(), v.size()}; }
 
+/// A `poses` message: the host's time before the body.
+std::vector<uint8_t> stamped(uint32_t ms, const std::vector<uint8_t>& body) {
+    Writer w;
+    w.u32(ms);
+    w.out.insert(w.out.end(), body.begin(), body.end());
+    return std::move(w.out);
+}
+
 }  // namespace
 
 std::string NetSession::new_code() {
@@ -79,7 +88,10 @@ NetSession::NetSession(Role role, std::string relay, std::string code, std::stri
     link_.start(room_url(relay_, code_, name_, host()));
 }
 
-NetSession::~NetSession() { link_.stop(); }
+NetSession::~NetSession() {
+    link_.stop();
+    if (reading_.valid()) reading_.wait();
+}
 
 NetSession::Player* NetSession::player(uint8_t id) {
     for (auto& p : players_)
@@ -123,6 +135,7 @@ void NetSession::receive(double dt) {
         else if (host()) on_host_message(m);
         else on_guest_message(m);
     }
+    update_copies();
     if (phase_ != Phase::ended && link_.state() == net::Link::State::closed) {
         const std::string why = link_.error();
         phase_ = Phase::ended;
@@ -163,6 +176,7 @@ void NetSession::on_relay(const net::Message& m) {
             notice(p->name + " left the game");
             if (host()) earth_.left(p->name, p->moved);
             if (host() && p->machine >= 0) w_.driven.release(size_t(p->machine));
+            std::erase_if(asked_, [&](const auto& a) { return a.first == id; });
             std::erase_if(players_, [&](const Player& q) { return q.id == id; });
             if (host()) broadcast_game();
         }
@@ -211,7 +225,9 @@ void NetSession::on_host_message(const net::Message& m) {
         case net::select: {
             const int want = r.i16();
             if (!r.ok()) return;
-            assign(m.peer, want);
+            if (want >= 0) {
+                if (const int i = resolve(m.peer, want); i >= 0) assign(m.peer, i);
+            } else assign(m.peer, want);
             broadcast_game();
             break;
         }
@@ -254,6 +270,85 @@ void NetSession::assign(uint8_t id, int machine) {
     if (machine >= 0 && id != 0) w_.driven.drive_remote(size_t(machine), {});
 }
 
+/// The machine a player who wants `want` gets: that one, or where someone else drives it another of its type. -1: a further
+/// one is coming (or there are too many).
+int NetSession::resolve(uint8_t id, int want) {
+    if (want < 0 || size_t(want) >= w_.driven.size()) return -1;
+    auto taken = [&](int i) {
+        for (const auto& q : players_)
+            if (q.id != id && q.machine == i) return true;
+        return false;
+    };
+    std::erase_if(asked_, [&](const auto& a) { return a.first == id; });
+    if (!taken(want)) return want;
+    const std::string name = w_.driven.at(size_t(want)).name;
+    if (const Player* p = player(id); p && p->machine >= 0 && size_t(p->machine) < w_.driven.size() && !taken(p->machine) &&
+                                      w_.driven.at(size_t(p->machine)).name == name)
+        return p->machine;  // already in one
+    for (size_t i = 0; i < w_.driven.size(); ++i)
+        if (w_.driven.at(i).name == name && !taken(int(i))) return int(i);
+    if (w_.driven.size() - w_.driven.originals() + asked_.size() >= kCopies || !w_.build) {
+        if (id == me_) notice("There are too many machines out: take one that is free");
+        return -1;
+    }
+    asked_.push_back({id, name});
+    return -1;
+}
+
+/// Further machines: the host makes those its players asked for, one after another; a guest those the host has. The model is
+/// read on another thread, so the game does not stop meanwhile.
+void NetSession::update_copies() {
+    if (phase_ == Phase::ended) return;
+    const size_t extra = w_.driven.size() - w_.driven.originals();
+    if (!reading_.valid()) {
+        std::string name;
+        if (host() && !asked_.empty()) name = asked_.front().second;
+        if (guest() && copies_.size() > extra) name = copies_[extra];
+        if (!name.empty() && w_.build) reading_ = std::async(std::launch::async, w_.build, name);
+        return;
+    }
+    if (reading_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    std::optional<size_t> i;
+    std::string name;
+    try {
+        auto one = reading_.get();
+        if (one && !one->placed.empty()) name = one->placed[0].name;
+        i = w_.driven.add_copy(w_.sim, std::move(one));
+        if (i && w_.added && !w_.added(*i)) i.reset();
+    } catch (const std::exception& e) {
+        i.reset();
+        notice(std::string("Another machine could not be made: ") + e.what());
+    }
+    if (guest()) {
+        if (!i) {  // it would not know the host's machines from each other any more
+            phase_ = Phase::ended;
+            status_ = "A machine of the host's could not be made here";
+            notice(status_);
+            link_.stop();
+        }
+        take_mine();
+        return;
+    }
+    const auto ask = asked_;
+    std::erase_if(asked_, [&](const auto& a) { return !i || a.second == name; });
+    if (!i) return;
+    broadcast_game();  // the guests make theirs before anyone drives it
+    for (const auto& [id, what] : ask) {
+        if (what != name) continue;
+        const int got = resolve(id, int(*i));
+        if (got < 0) continue;  // two asked: the next one is coming
+        assign(id, got);
+        if (id == me_) w_.driven.select(size_t(got));
+    }
+    broadcast_game();
+}
+
+/// A guest: at the controls of the machine the host gave it, once that is here.
+void NetSession::take_mine() {
+    if (const Player* mine = player(me_); mine && mine->machine >= 0 && size_t(mine->machine) < w_.driven.size())
+        w_.driven.select(size_t(mine->machine));
+}
+
 std::vector<uint8_t> NetSession::game_body() const {
     Writer w;
     w.u8(net::kVersion);
@@ -264,6 +359,8 @@ std::vector<uint8_t> NetSession::game_body() const {
         w.str(p.name);
         w.i16(int16_t(p.machine));
     }
+    w.u8(uint8_t(w_.driven.size() - w_.driven.originals()));
+    for (size_t i = w_.driven.originals(); i < w_.driven.size(); ++i) w.str(w_.driven.at(i).name);
     return std::move(w.out);
 }
 void NetSession::broadcast_game() {
@@ -285,8 +382,9 @@ void NetSession::welcome_guest(uint8_t id) {
     }
     broadcast_game();
     // The machines as everyone holds them now, then whole, for the newcomer.
-    if (auto d = poses_.delta(w_.fleet.placed); !d.empty()) link_.send(net::poses, net::kAll, span_of(d));
-    link_.send(net::poses, id, span_of(poses_.full()));
+    send_scene();
+    link_.send(net::poses, id, span_of(stamped(ms(), poses_.full())));
+    for (const auto& m : scene_tx_.whole(w_.scene, ms())) link_.send(net::scene, id, span_of(m));
     // The ground as dug so far.
     for (const auto& b : blocks_->for_newcomer(w_.sim.terrain())) link_.send(net::blocks, id, span_of(b));
     mission_clock_ = 1e9;  // the mission's state at the next send
@@ -312,7 +410,10 @@ void NetSession::on_guest_message(const net::Message& m) {
                 if (const Player* had = player(p.id)) p.moved = had->moved;
                 list.push_back(std::move(p));
             }
-            if (!r.ok()) return;
+            std::vector<std::string> copies;
+            for (int k = r.u8(); k > 0 && r.ok(); --k) copies.push_back(r.str());
+            if (!r.ok() || copies.size() > kCopies) return;
+            copies_ = std::move(copies);
             for (const auto& p : list)
                 if (p.id != me_ && !player(p.id) && phase_ == Phase::playing) notice(p.name + " joined the game");
             players_ = std::move(list);
@@ -321,8 +422,7 @@ void NetSession::on_guest_message(const net::Message& m) {
                 status_ = "In room " + code_;
                 notice("You joined the game in room " + code_);
             }
-            if (const Player* mine = player(me_); mine && mine->machine >= 0 && size_t(mine->machine) < w_.driven.size())
-                w_.driven.select(size_t(mine->machine));
+            take_mine();
             break;
         }
         case net::refused:
@@ -331,7 +431,16 @@ void NetSession::on_guest_message(const net::Message& m) {
             notice(status_);
             link_.stop();
             break;
-        case net::poses: pose_rx_.read(span_of(m.body)); break;
+        case net::poses: {
+            const double at = r.u32() / 1000.0;
+            if (!r.ok()) return;
+            play_.heard(at);
+            pose_rx_.push(at, {m.body.begin() + 4, m.body.end()});
+            break;
+        }
+        case net::scene:
+            if (const double at = scene_rx_.push(m.body); at >= 0) play_.heard(at);
+            break;
         case net::blocks:
             if (const int n = block_rx_->read(span_of(m.body), w_.sim.terrain()); n > 0) blocks_in_ += uint64_t(n);
             break;
@@ -413,18 +522,24 @@ void NetSession::set_controls(const machines::Input& in, const hud::Gear& g) {
 }
 
 bool NetSession::request(size_t i) {
-    if (!free_for_me(i)) return false;
     if (host()) {
-        if (!players_.empty()) {
-            players_[0].machine = int(i);
-            broadcast_game();
+        if (players_.empty()) {  // (the room is not open yet)
+            w_.driven.select(i);
+            return true;
         }
+        const int got = resolve(me_, int(i));
+        if (got < 0) return false;
+        players_[0].machine = got;
+        w_.driven.select(size_t(got));
+        broadcast_game();
         return true;
     }
+    const bool now = free_for_me(i) && i < w_.driven.size();
+    if (now) w_.driven.select(i);
     Writer w;
     w.i16(int16_t(i));
     link_.send(net::select, 0, span_of(w.out));
-    return true;
+    return now;
 }
 
 void NetSession::reset_mine(bool hangar) {
@@ -434,11 +549,18 @@ void NetSession::reset_mine(bool hangar) {
     link_.send(net::reset, 0, span_of(w.out));
 }
 
+/// The machines and the loose things as they are now, what changed of them.
+void NetSession::send_scene() {
+    if (auto d = poses_.delta(w_.fleet.placed); !d.empty()) link_.send(net::poses, net::kAll, span_of(stamped(ms(), d)));
+    if (auto d = scene_tx_.delta(w_.scene, ms()); !d.empty()) link_.send(net::scene, net::kAll, span_of(d));
+}
+
 void NetSession::send(double dt) {
     if (phase_ != Phase::playing) return;
     if (host()) {
+        clock_ += dt;
         for (auto& p : players_) p.heard += dt;
-        if (!players_.empty() && players_[0].machine != int(w_.driven.active_index())) {
+        if (!players_.empty() && players_[0].machine != int(w_.driven.active_index()) && free_for_me(w_.driven.active_index())) {
             players_[0].machine = int(w_.driven.active_index());
             broadcast_game();
         }
@@ -467,8 +589,8 @@ void NetSession::send(double dt) {
         tele_clock_ += dt;
         mission_clock_ += dt;
         if (pose_clock_ >= 1.0 / 15) {
-            pose_clock_ = 0;
-            if (auto d = poses_.delta(w_.fleet.placed); !d.empty()) link_.send(net::poses, net::kAll, span_of(d));
+            pose_clock_ = std::min(pose_clock_ - 1.0 / 15, 1.0 / 15);
+            send_scene();
         }
         if (block_clock_ >= 0.2) {
             block_clock_ = 0;
@@ -510,7 +632,9 @@ void NetSession::send(double dt) {
         return;
     }
     // A guest: the machines posed as the host has them, their bodies where the host's are.
-    pose_rx_.apply(w_.fleet.placed, dt, 0.08);
+    play_.advance(dt);
+    pose_rx_.play(w_.fleet.placed, play_.now());
+    scene_rx_.play(w_.scene, play_.now());
     {
         const float zero[6] = {0, 0, 0, 0, 0, 0};
         for (size_t i = 0; i < w_.driven.size() && i < tele_.size(); ++i) {

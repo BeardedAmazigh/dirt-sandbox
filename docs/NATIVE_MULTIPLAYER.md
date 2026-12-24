@@ -71,9 +71,12 @@ messages that arrived once a frame and sends without waiting on the network.
 - **Host:** Esc, MULTIPLAYER, type a name, HOST A GAME. The room's code shows in that menu and at the top right of
   the screen; COPY THE CODE puts it on the clipboard to send to friends.
 - **Join:** Esc, MULTIPLAYER, type the 6-letter code, JOIN. Each player needs the same version of the game.
-- Each player drives one machine. A newcomer is given the next free one; V, Tab, the top bar or the garage pick
-  another free one, and a machine someone else drives says who. Other players' names float over their machines,
-  and they show in gold on the map.
+- Each player drives one machine. A newcomer is given the next free one; V and Tab go to the next free one.
+- Several players may drive the same type. Picking one that someone else drives (top bar, garage) gives you another of that
+  type: an idle one if there is any, else a further one comes out of the hangar after a moment. It stands before its door,
+  or in front of what stands there. Shift+R (back to the hangar) follows the same rule. At most 16 further machines are made.
+- Other players' names float over their machines, and they show in gold on the map.
+- Joining from a game already played makes the world new first: the guest gets the host's. Save before, to keep yours.
 - When the host leaves, the room closes and each guest goes on in their own game from where things stood.
 - From the command line (tests, LAN play): `--host [CODE]`, `--join CODE`, `--relay URL` (for example a relay on
   this network: `node relay/local.js 8787`, then `--relay http://192.168.1.10:8787`), `--name NAME`.
@@ -85,9 +88,10 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
 | Message | Direction | How often | What |
 |---|---|---|---|
 | hello | guest to host | on joining | version, map, name; a guest on another version or map is refused, with the reason |
-| game | host to all | on change | who plays, and the machine each drives |
+| game | host to all | on change | who plays, the machine each drives, the further machines out |
 | controls | guest to host | 15 a second while they change, 2 a second otherwise | the 8 sticks (a byte each), gear, cruise |
 | poses | host to all | 15 a second | each placement's root and the rig nodes that moved (`src/net/machine_sync.hpp`) |
+| scene | host to all | 15 a second, what changed | loose things, boulders, pieces of rock, broken props, felled trees (`src/net/scene_sync.hpp`) |
 | blocks | host to all | 5 a second, up to 16 blocks | the ground's changed 8 m blocks (`src/net/terrain_sync.hpp`) |
 | telemetry | host to all | 5 a second | each machine's body pose, speed, load, earth moved (the HUD) |
 | mission | host to all | 2 a second and on events | the mission's state and its messages |
@@ -95,10 +99,14 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
 | select, reset | guest to host | when pressed | another machine; R |
 
 - **Machines.** Every machine is drawn from its rig of nodes (position, rotation, scale, shown). The host sends
-  what changed since its last send. A guest eases each node towards the latest values (a time constant of 80 ms),
-  so motion stays smooth between sends. This works for every machine with no machine-specific code. A guest's
+  what changed since its last send. Each message carries the host's time; a guest shows the machines 120 ms behind
+  it, on the way between two messages (`net::Playback`), so uneven delivery does not make them jerk. This works for every machine with no machine-specific code. A guest's
   copy of each machine's physics body is put where the host's is, so the boulders, trees and grains on the
   guest's side meet it. Not yet sent: the dozers' track belts running round (they stand still on guests).
+- **Loose things.** What a crane lifts or a machine pushes, the boulders, and every piece the rock breaker cuts: the host
+  moves them, a guest shows them where they were at the same moment as the machines, so a load stays on its hook. A cut
+  rock is sent once, as its shape; then only its place, while it moves. Broken props, broken rocks and felled trees are
+  sent as events. A newcomer is sent all that is not as the map has it (about 14 kB with 30 cut pieces).
 - **Ground.** A block (33 x 33 vertices: rock, soil and loose to the millimetre, disturbed, pressed, fresh) goes
   whole the first time, each value predicted from its neighbours: about 2 kB for a dug block. After that only the
   difference from what was last sent goes, in which unchanged ground is a run of zeros: a few dozen bytes. A
@@ -111,8 +119,8 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
 - **The score board** (top right, most first) counts m³ of earth: what a digging machine digs, loads or pushes, and what
   a dump truck tips out, for whoever drives it (`src/net/score.hpp`). The cranes' and the transporter's tonnes do not
   count. A player who comes back under the same name finds their score.
-- **Not yet shared:** the boulders, trees and props (each player's game moves its own), the grains in flight
-  (they land as ground, which is sent), and the sound of other players' machines.
+- **Not yet shared:** a felled tree's logs once it is down (each player's game lets its own fall; they are gone after
+  8 s), the grains in flight (they land as ground, which is sent), and the sound of other players' machines.
 - **The relay's free plan.** Cloudflare counts the messages that reach the relay (20 count as one request;
   100,000 requests a day are free). With 7 players all driving that is about 6 requests a second: roughly 4 to 5
   hours of 7-player play a day, much more with fewer players or idle machines.
@@ -123,7 +131,12 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
   messages; sizes printed.
 - `app_smoke_net` (Windows CI): the local relay, then a host and a guest game side by side, both driving. The host
   must see the guest; the guest must receive machine poses and ground blocks, and its own machine (driven by its
-  controls on the host) must move more than 2 m.
+  controls on the host) must move more than 2 m. The guest picks the host's machine, so a second one must come out.
+- `multi_scene` (Linux and Windows): a host's world and a guest's: a container carried through the air, one pushed, boulders
+  chiselled, bedded rocks and props broken, trees felled, before and after the guest joins, messages arriving 30 to 110 ms
+  late. The guest must have the same things in the same places, to the last cut.
+- `multi_copies`: a further machine of every type: where it is put, that it stands still, that two of a type drive at once,
+  that a guest draws them right, and the hard reset.
 
 - `session` (Linux and Windows): three players change machine until all have been driven with every control, on a host's
   world with a guest's fleet following. The renderer writes the machines into slots made at the start: each slot must
@@ -137,9 +150,11 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
 |---|---|
 | Relay: rooms, join codes, 7 players, tests, Cloudflare deploy workflow | done, deployed and checked live |
 | Game client: WebSocket over WinHTTP (built into Windows, TLS by the system); test `net` against the local relay | done |
-| Lobby: host / join with a code, player names, one machine per player | done |
+| Lobby: host / join with a code, player names | done |
+| Several players in the same type of machine | done |
+| Boulders, pieces of rock, loose things and felled trees shared | done |
 | Machine sync, ground sync, joining mid-game | done |
 | The mission in multiplayer: shared progress and the win for everyone | done |
 | Score board: the earth each player moved, all the time and on the win card | done |
-| Boulders and trees shared, other machines' sounds, track belts on guests | to do |
+| Other machines' sounds, track belts on guests | to do |
 | A test with real players over the internet | three players; found the frozen machines, now fixed |
