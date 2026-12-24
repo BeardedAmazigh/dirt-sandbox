@@ -41,6 +41,7 @@
 #include <string>
 #include <functional>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace scenery {
@@ -215,7 +216,21 @@ private:
         float x, y, z, r;
         uint32_t variant;
         float seen = 1;  // below 1: fading out, drawn blended
+        int cut = -1;    // a rock the breaker cut: which of cut_now_ (its own mesh, in cut_vb_), in place of `variant`
     };
+    // The rocks the breaker cut, each a mesh of its own: vertices in an upload heap, a stretch per rock (by its id), used
+    // again some frames after the rock is gone. Where there is no room left, the rock's whole shape is drawn.
+    struct CutMesh { Mesh mesh; uint64_t seen = 0; };
+    static constexpr uint32_t kCutVerts = 600000;
+    gpu::Resource cut_vb_;
+    float* cut_map_ = nullptr;
+    std::unordered_map<uint32_t, CutMesh> cut_meshes_;
+    struct CutFree { uint32_t first, count; uint64_t from; };  // free from that frame on
+    std::vector<CutFree> cut_free_;
+    std::vector<Mesh> cut_now_;
+    std::vector<std::array<float, 3>> rock_tone_;  // per shape: its stone's colour
+    uint64_t rock_frame_ = 0, cut_pass_ = 0;
+    const Mesh* cut_mesh(const scenery::Boulders::Item& it);
     std::vector<Mesh> rock_meshes_;
     std::vector<float> rock_reach_;       // per shape: its farthest vertex from its origin
     std::optional<render::ModelPack> rock_pack_;

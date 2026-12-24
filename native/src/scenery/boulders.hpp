@@ -16,6 +16,7 @@
 
 #include "ffi/dirt.hpp"
 #include "scenery/forest.hpp"
+#include "scenery/polyhedron.hpp"
 #include "scenery/rocks.hpp"
 #include "terrain/js_math.hpp"
 
@@ -24,6 +25,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -91,7 +94,9 @@ inline std::vector<float> scaled_hull(const std::vector<float>& pos, const std::
 
 class Boulders {
 public:
-    static constexpr int GAME_MAX = 480;  // the game's, whose rock breaker makes many
+    static constexpr int GAME_MAX = 880;  // the game's, whose rock breaker makes many
+    static constexpr double ONE_HULL = 0.3;  // m³
+    static constexpr int CUT_MAX = 700;   // pieces and what is left of the rocks they came off
     static constexpr int DUG_MAX = 160;
     struct Item {
         DirtBody body = DIRT_NONE;
@@ -101,6 +106,10 @@ public:
         bool dug = false;
         int placed = -1;  // which of the map's own it is (-1: dug up or broken off)
         std::array<float, 3> colour{1, 1, 1};  // ROCK_PLAIN, or one of ROCK_DUG (linear)
+        // The game's (the browser's has none of these):
+        uint32_t id = 0;     // its own for as long as the game lasts: the map's are numbered first, the same in every player's game
+        std::shared_ptr<const RockSolid> solid;  // its shape, where the rock breaker cut it; else the pack's `variant` at `size`
+        bool fixed = false;  // what is left of a bedded rock: still held by the ground
     };
     /// Every boulder, in the browser's order (placed ones first, dug ones as they come; a reused one leaves its place).
     std::vector<Item> items;
@@ -133,6 +142,7 @@ public:
             must(phys_.sleep(std::span(&it.body, 1)));
             it.slot = per_var[b.variant]++;
             it.placed = int(items.size());
+            it.id = next_id_++;
             items.push_back(it);
         }
         const uint32_t pool = uint32_t(std::ceil(double(dug_max) / double(NV)));
@@ -150,11 +160,34 @@ public:
             if (it.collider == c) return true;
         return false;
     }
+    /// The pack's shape `v` as a solid at size 1 (its hull, which is what the physics has).
+    const solid::Poly& shape(uint32_t v) {
+        if (polys_.empty()) polys_.resize(shapes_.size());
+        if (!polys_[v]) polys_[v] = solid::hull(shapes_[v].hull);
+        return *polys_[v];
+    }
+    size_t variants() const { return shapes_.size(); }
+    double unit_volume(uint32_t v) {
+        if (volumes_.empty()) for (uint32_t k = 0; k < shapes_.size(); ++k) volumes_.push_back(shape(k).volume());
+        return volumes_[v];
+    }
+    /// A rock's volume (m³).
+    double volume(const Item& it) { return it.solid ? it.solid->volume : unit_volume(it.variant) * it.size * it.size * it.size; }
+    /// The pack's shape at a size, to be cut.
+    RockSolid whole(uint32_t v, double size) {
+        RockSolid s;
+        s.cells.push_back(shape(v));
+        for (auto& p : s.cells[0].v) p = solid::mul(p, size);
+        s.measure();
+        return s;
+    }
 
     /// Boulders.spawn: a rock turned up out of the ground, about `size` m radius at (x, y, z) moving with
     /// (vx, vy, vz). Past DUG_MAX, the oldest dug one of the drawn variant is taken away; none of it: nullptr.
-    const Item* spawn(double x, double y, double z, double size, double vx = 0, double vy = 0, double vz = 0) {
+    /// With `volume` (m³, the game's), of just that much rock, whatever its shape.
+    const Item* spawn(double x, double y, double z, double size, double vx = 0, double vy = 0, double vz = 0, double volume = 0) {
         const uint32_t v = uint32_t(std::floor(r_() * double(shapes_.size())));
+        if (volume > 0) size = std::cbrt(volume / unit_volume(v));
         uint32_t slot;
         if (!free_[v].empty()) {
             slot = free_[v].back();
@@ -183,6 +216,7 @@ public:
         const float vel[6] = {float(vx), float(vy), float(vz), float(ax), float(ay), float(az)};
         must(phys_.set_velocities(std::span(&it.body, 1), vel, true));
         it.colour = DUG[size_t(std::floor(r_() * 4))];
+        it.id = next_id_++;
         items.push_back(it);
         dug_.push_back(it.body);
         ++unearthed;
@@ -191,8 +225,8 @@ public:
 
     /// The rock breaker's: a piece of rock of its own size, turned as it comes and in rock's grey (spawn: past the
     /// most there can be, the oldest dug one goes).
-    const Item* chip(double x, double y, double z, double size, double vx, double vy, double vz) {
-        const Item* it = spawn(x, y, z, size, vx, vy, vz);
+    const Item* chip(double x, double y, double z, double size, double vx, double vy, double vz, double volume = 0) {
+        const Item* it = spawn(x, y, z, size, vx, vy, vz, volume);
         if (!it) return nullptr;
         items.back().colour = ROCK[size_t(std::floor(r_() * 4))];
         return &items.back();
@@ -202,11 +236,57 @@ public:
         const Item it = items[i];
         must(phys_.remove_body(it.body));
         if (it.placed >= 0) gone.push_back(it.placed);
-        else {
+        else if (!it.solid) {
             free_[it.variant].push_back(it.slot);
             dug_.erase(std::find(dug_.begin(), dug_.end(), it.body));
         }
         items.erase(items.begin() + std::ptrdiff_t(i));
+    }
+    /// A rock cut to a shape of its own (its body's frame about the shape's middle), at this pose, with this velocity (or
+    /// none: to be posed by the caller). Past CUT_MAX the oldest small piece goes.
+    const Item* add_cut(std::shared_ptr<const RockSolid> s, uint32_t variant, const std::array<float, 3>& colour, bool fixed, const float (&pose)[7],
+                        const float* velocity = nullptr, uint32_t id = 0) {
+        int cut = 0;
+        size_t oldest = SIZE_MAX;
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (!items[i].solid) continue;
+            ++cut;
+            if (oldest == SIZE_MAX && !items[i].fixed && items[i].solid->volume < 0.05) oldest = i;
+        }
+        if (cut >= CUT_MAX && oldest != SIZE_MAX) remove(oldest);
+        Item it;
+        it.id = id ? id : next_id_;
+        next_id_ = std::max(next_id_, it.id + 1);
+        it.variant = variant;
+        it.size = std::cbrt(s->volume / unit_volume(variant));
+        it.solid = std::move(s);
+        it.colour = colour;
+        it.fixed = fixed;
+        DirtBodyDesc d{fixed ? DIRT_BODY_FIXED : DIRT_BODY_DYNAMIC, {pose[0], pose[1], pose[2]}, {pose[3], pose[4], pose[5], pose[6]}, {0, 0, 0}, {0, 0, 0}, 0.1f, 0.25f, 0, 1};
+        it.body = must(phys_.add_body(d));
+        auto collide = [&](const std::vector<float>& v, double mass) {
+            DirtColliderDesc k{DIRT_SHAPE_CONVEX_HULL, {}, {0, 0, 0}, {0, 0, 0, 1}, 2600, fixed ? 0.9f : 0.6f, 0, DIRT_MASS_GIVEN, float(mass), 1,
+                               fixed || it.size > 0.65 ? PROP_GROUPS : dug_groups, v.data(), uint32_t(v.size() / 3), 0};
+            const auto made = phys_.add_collider(it.body, k);
+            if (made && it.collider == DIRT_NONE) it.collider = *made;
+        };
+        // (A small piece is near enough one hull of all its cells, and a heap of them is many times cheaper to step so.)
+        const bool one = !fixed && it.solid->volume < ONE_HULL;
+        std::vector<float> v;
+        for (const auto& c : it.solid->cells) {
+            for (const auto& p : c.v) for (const double x : {p.x, p.y, p.z}) v.push_back(float(x));
+            if (one) continue;
+            collide(v, 2600 * c.volume());
+            v.clear();
+        }
+        if (one) collide(v, 2600 * it.solid->volume);
+        if (it.collider == DIRT_NONE) {  // nothing but slivers
+            must(phys_.remove_body(it.body));
+            return nullptr;
+        }
+        if (velocity) must(phys_.set_velocities(std::span(&it.body, 1), std::span(velocity, 6), true));
+        items.push_back(std::move(it));
+        return &items.back();
     }
     /// The map's own boulders that were broken up, by their first places in `items`.
     std::vector<int> gone;
@@ -234,6 +314,7 @@ public:
         for (size_t i = 0; i < n; ++i) {
             if (sleeping_[i]) continue;
             const Item& b = items[i];
+            if (b.fixed) continue;
             const double tx = poses_[i * 7], ty = poses_[i * 7 + 1], tz = poses_[i * 7 + 2];
             if (!T::in_bounds(tx, tz, 1)) continue;
             const double vx = vels_[i * 6], vy = vels_[i * 6 + 1], vz = vels_[i * 6 + 2];
@@ -251,7 +332,7 @@ public:
 
     /// A saved game's: a dug rock made again, in the order they were (its pose is the caller's to set). False when there is
     /// no room for it or no such rock.
-    bool restore_dug(uint32_t variant, double size, const std::array<float, 3>& colour) {
+    bool restore_dug(uint32_t variant, double size, const std::array<float, 3>& colour, uint32_t id = 0) {
         if (variant >= shapes_.size() || free_[variant].empty() || !(size > 0.01 && size < 10)) return false;
         Item it;
         it.variant = variant;
@@ -260,6 +341,8 @@ public:
         it.size = size;
         it.dug = true;
         it.colour = colour;
+        it.id = id ? id : next_id_;
+        next_id_ = std::max(next_id_, it.id + 1);
         make_body(it, 0, 0, 0, Quat{0, 0, 0, 1});
         items.push_back(it);
         dug_.push_back(it.body);
@@ -342,6 +425,9 @@ private:
     std::vector<std::vector<uint32_t>> corners_;
     std::vector<std::vector<uint32_t>> free_;
     std::vector<DirtBody> dug_;
+    std::vector<std::optional<solid::Poly>> polys_;
+    std::vector<double> volumes_;
+    uint32_t next_id_ = 0;
     Rng r_{77};
     std::vector<DirtBody> bodies_;
     std::vector<uint8_t> sleeping_;

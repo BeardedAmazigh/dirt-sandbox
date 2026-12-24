@@ -442,6 +442,24 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
             D3D12_RANGE none{0, 0};
             if (auto c = gpu::check(r->rock_inst_.res->Map(0, &none, &p), "Map rock instances"); !c) return std::unexpected(c.error());
             r->rock_map_ = static_cast<float*>(p);
+            if (mapgen::highland()) {
+                for (int v = 0; r->rock_pack_->geo.count("rock" + std::to_string(v)); ++v) {
+                    const auto& col = r->rock_pack_->geo.at("rock" + std::to_string(v)).colour;
+                    std::array<float, 3> mean{0.4f, 0.4f, 0.38f};
+                    if (col.size() >= 3) {
+                        double sum[3] = {0, 0, 0};
+                        for (size_t k = 0; k < col.size(); ++k) sum[k % 3] += col[k];
+                        for (int c = 0; c < 3; ++c) mean[size_t(c)] = float(sum[c] / double(col.size() / 3));
+                    }
+                    r->rock_tone_.push_back(mean);
+                }
+                auto cb = d.buffer(uint64_t(kCutVerts) * 36, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, L"cut rocks");
+                if (!cb) return std::unexpected(cb.error());
+                r->cut_vb_ = std::move(*cb);
+                if (auto c = gpu::check(r->cut_vb_.res->Map(0, &none, &p), "Map cut rocks"); !c) return std::unexpected(c.error());
+                r->cut_map_ = static_cast<float*>(p);
+                r->cut_free_.push_back({0, kCutVerts, 0});
+            }
             r->rocks_moved_ = kFrames;
         }
         // Machines: the fleet at its spawn spots; consecutive placements of one mesh (an instanced mesh's
@@ -768,20 +786,82 @@ std::vector<scenery::RockShape> Renderer::rock_shapes() const {
     if (!rock_pack_) return out;
     for (int v = 0; rock_pack_->geo.count("rock" + std::to_string(v)); ++v) {
         const auto& g = rock_pack_->geo.at("rock" + std::to_string(v));
-        out.push_back({&g.position, scenery::hull_source(g.position, g.colour)});
+        // (The browser's hulls have the colours for corners too: scenery::hull_source. The game's fit the rocks.)
+        out.push_back({&g.position, mapgen::highland() ? g.position : scenery::hull_source(g.position, g.colour)});
     }
     return out;
+}
+
+/// A cut rock's faces as flat triangles, written once; none when there is no room for them.
+const Renderer::Mesh* Renderer::cut_mesh(const scenery::Boulders::Item& it) {
+    if (!cut_map_ || it.variant >= rock_tone_.size()) return nullptr;
+    if (auto have = cut_meshes_.find(it.id); have != cut_meshes_.end()) {
+        have->second.seen = cut_pass_;
+        return &have->second.mesh;
+    }
+    uint32_t n = 0;
+    for (const auto& c : it.solid->cells)
+        for (const auto& f : c.f) n += uint32_t(f.v.size() - 2) * 3;
+    for (auto& room : cut_free_) {
+        if (room.count < n || room.from > rock_frame_) continue;
+        const Mesh m{room.first, n};
+        room.first += n;
+        room.count -= n;
+        float* at = cut_map_ + size_t(m.first) * 9;
+        const auto& tone = rock_tone_[it.variant];
+        uint32_t k = it.id * 7919u;
+        for (const auto& c : it.solid->cells)
+            for (const auto& f : c.f) {
+                const auto nrm = c.plane(f).n;
+                k = k * 1664525u + 1013904223u;
+                const float shade = (f.fresh ? 1.16f : 1.f) * (0.93f + 0.14f * float(k >> 24) / 255.f);  // a fresh break is paler
+                for (size_t i = 1; i + 1 < f.v.size(); ++i)
+                    for (const uint16_t v : {f.v[0], f.v[i], f.v[i + 1]}) {
+                        const auto& p = c.v[v];
+                        const float out[9] = {float(p.x), float(p.y), float(p.z), tone[0] * shade, tone[1] * shade, tone[2] * shade, float(nrm.x), float(nrm.y), float(nrm.z)};
+                        std::memcpy(at, out, sizeof out);
+                        at += 9;
+                    }
+            }
+        return &cut_meshes_.emplace(it.id, CutMesh{m, cut_pass_}).first->second.mesh;
+    }
+    return nullptr;
 }
 
 void Renderer::set_boulders(const std::vector<scenery::Boulders::Item>& items, const std::vector<float>& poses) {
     if (!rock_map_ || poses.size() < items.size() * 7) return;
     boulders_cpu_.clear();
     boulders_inst_cpu_.clear();
+    cut_now_.clear();
+    ++cut_pass_;
+    std::erase_if(cut_free_, [](const CutFree& f) { return f.count == 0; });
     for (size_t i = 0; i < items.size(); ++i) {
         const float* p = &poses[i * 7];
         const auto& b = items[i];
         if (b.variant >= rock_reach_.size()) continue;
+        if (const Mesh* m = b.solid ? cut_mesh(b) : nullptr) {
+            add_rock(boulders_cpu_, boulders_inst_cpu_, b.variant, 1, p[0], p[1], p[2], scenery::Quat{p[3], p[4], p[5], p[6]}, b.colour);
+            boulders_cpu_.back().r = float(b.solid->reach);
+            boulders_cpu_.back().cut = int(cut_now_.size());
+            cut_now_.push_back(*m);
+            continue;
+        }
         add_rock(boulders_cpu_, boulders_inst_cpu_, b.variant, b.size, p[0], p[1], p[2], scenery::Quat{p[3], p[4], p[5], p[6]}, b.colour);
+    }
+    // The meshes of those that are gone: free once no frame on its way draws them.
+    for (auto it = cut_meshes_.begin(); it != cut_meshes_.end();) {
+        if (it->second.seen == cut_pass_) { ++it; continue; }
+        cut_free_.push_back({it->second.mesh.first, it->second.mesh.count, rock_frame_ + kFrames + 1});
+        it = cut_meshes_.erase(it);
+    }
+    if (cut_free_.size() > 64) {  // stretches side by side become one
+        std::sort(cut_free_.begin(), cut_free_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::vector<CutFree> one;
+        for (const auto& f : cut_free_) {
+            if (!one.empty() && one.back().first + one.back().count == f.first) { one.back().count += f.count; one.back().from = std::max(one.back().from, f.from); }
+            else one.push_back(f);
+        }
+        cut_free_ = std::move(one);
     }
     stats_.boulders = uint32_t(boulders_cpu_.size());
     combine_rocks();
@@ -861,6 +941,7 @@ Renderer::~Renderer() {
     if (frame_map_) frame_buf_.res->Unmap(0, nullptr);
     if (machine_map_) machine_inst_.res->Unmap(0, nullptr);
     if (rock_map_) rock_inst_.res->Unmap(0, nullptr);
+    if (cut_map_) cut_vb_.res->Unmap(0, nullptr);
     for (PostTex* t : {&ao_, &glow_a_, &glow_b_, &ldr_})
         for (const auto& s : {t->srv, t->uav})
             if (srv_ && s.index != UINT32_MAX) srv_->free(s.index);
@@ -1089,6 +1170,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     }
 
     // ---- The rocks (the boulders where they are now), into this frame's region.
+    ++rock_frame_;
     if (rocks_moved_ > 0 && rock_map_) {
         const size_t n = std::min<size_t>(rock_inst_cpu_.size(), size_t(kRockMax) * kRockFloats);
         std::memcpy(rock_map_ + size_t(slot) * kRockMax * kRockFloats, rock_inst_cpu_.data(), n * 4);
@@ -1195,7 +1277,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         Mesh mesh;
         uint32_t first, count, receive;
     };
-    std::vector<TreeDraw> tree_draws, shadow_draws, rock_draws, rock_shadow_draws, fading_draws;
+    std::vector<TreeDraw> tree_draws, shadow_draws, rock_draws, rock_shadow_draws, fading_draws, cut_draws, cut_shadow_draws;
     uint32_t list_at = 0, shadow_list_at = 0;  // entries used in the two lists
     stats_.trees_drawn = {};
     stats_.trees_shadow = stats_.trees_hidden = stats_.tree_draws = 0;
@@ -1250,10 +1332,16 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     // ---- Rocks: those in the picture, by shape, after the trees in the same lists; those in the sun's box cast.
     if (!rocks_cpu_.empty()) {
         const render::Frustum fr(m), lfr(lm);
+        std::vector<uint32_t> cut_g, cut_shadow_g;
         std::vector<std::vector<uint32_t>> main_g(rock_meshes_.size()), shadow_g(rock_meshes_.size()), fading_g(rock_meshes_.size());
         for (uint32_t i = 0; i < std::min<uint32_t>(uint32_t(rocks_cpu_.size()), kRockMax); ++i) {
             const auto& k = rocks_cpu_[i];
             const render::Vec3 lo{double(k.x - k.r), double(k.y - k.r), double(k.z - k.r)}, hi{double(k.x + k.r), double(k.y + k.r), double(k.z + k.r)};
+            if (k.cut >= 0) {
+                if (v.shadows && lfr.overlaps(lo, hi)) cut_shadow_g.push_back(i);
+                if (fr.overlaps(lo, hi)) cut_g.push_back(i);
+                continue;
+            }
             if (v.shadows && k.seen > 0.5f && lfr.overlaps(lo, hi)) shadow_g[k.variant].push_back(i);
             if (fr.overlaps(lo, hi)) (k.seen < 1 ? fading_g : main_g)[k.variant].push_back(i);
         }
@@ -1272,6 +1360,19 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         write(kTreeListAt, main_g, rock_draws, list_at, stats_.rocks_drawn);
         write(kTreeListAt, fading_g, fading_draws, list_at, stats_.rocks_drawn);
         write(kTreeShadowListAt, shadow_g, rock_shadow_draws, shadow_list_at, stats_.rocks_shadow);
+        // Those the breaker cut: a mesh each.
+        auto write_cut = [&](uint32_t at_bytes, const std::vector<uint32_t>& which, std::vector<TreeDraw>& draws, uint32_t& at, uint32_t& count) {
+            auto* list = reinterpret_cast<uint32_t*>(region + at_bytes);
+            for (const uint32_t i : which) {
+                if (at >= kTreeListBytes / 4) return;
+                list[at] = i;
+                draws.push_back({cut_now_[size_t(rocks_cpu_[i].cut)], at, 1, 1});
+                ++count;
+                ++at;
+            }
+        };
+        write_cut(kTreeListAt, cut_g, cut_draws, list_at, stats_.rocks_drawn);
+        write_cut(kTreeShadowListAt, cut_shadow_g, cut_shadow_draws, shadow_list_at, stats_.rocks_shadow);
     }
     const D3D12_GPU_VIRTUAL_ADDRESS base = frame_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * kSlotBytes;
     const uint64_t rock_region = uint64_t(slot) * kRockMax * sizeof(RockInstance);
@@ -1286,6 +1387,12 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
             cl->DrawInstanced(dr.mesh.count, dr.count, 0, 0);
         }
+    };
+    auto draw_cut = [&](const gpu::Pipeline& p, const std::vector<TreeDraw>& draws, uint32_t list_bytes) {
+        if (draws.empty()) return;
+        cl->SetGraphicsRootShaderResourceView(kModel, cut_vb_.res->GetGPUVirtualAddress());
+        draw_models(p, draws, list_bytes, rock_inst_, rock_region);
+        cl->SetGraphicsRootShaderResourceView(kModel, model_vb_.res ? model_vb_.res->GetGPUVirtualAddress() : cut_vb_.res->GetGPUVirtualAddress());
     };
 
     // Machines: every placement drawn (a few hundred); the casters into the shadow map. Opaque first, the
@@ -1396,6 +1503,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             chunks(ground_shadow_, 1, shadow_first, shadow_count);
             draw_models(trees_shadow_, shadow_draws, kTreeShadowListAt, tree_inst_);
             draw_models(rocks_shadow_, rock_shadow_draws, kTreeShadowListAt, rock_inst_, rock_region);
+            draw_cut(rocks_shadow_, cut_shadow_draws, kTreeShadowListAt);
             draw_machines(true, false);
             draw_props(true);
             if (v.n_grains) {
@@ -1441,6 +1549,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     }
     draw_models(trees_, tree_draws, kTreeListAt, tree_inst_);
     draw_models(rocks_, rock_draws, kTreeListAt, rock_inst_, rock_region);
+    draw_cut(rocks_, cut_draws, kTreeListAt);
     draw_machines(false, false);
     draw_props(false);
     if (v.n_grains) {
@@ -1745,7 +1854,7 @@ uint64_t Renderer::bytes() const {
         return dev_->raw()->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
     };
     uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(shadow_) + alloc(normals_) + alloc(frame_buf_) + alloc(model_vb_) + alloc(tree_inst_) + alloc(machine_inst_) +
-                 alloc(rock_inst_) + alloc(far_vb_) + alloc(fall_vb_) + alloc(far_ib_) + alloc(props_vb_) + alloc(props_set_.buf) + alloc(crops_set_.buf) + alloc(cover_set_.buf) + alloc(prints_vb_) + alloc(tread_texels_);
+                 alloc(rock_inst_) + alloc(cut_vb_) + alloc(far_vb_) + alloc(fall_vb_) + alloc(far_ib_) + alloc(props_vb_) + alloc(props_set_.buf) + alloc(crops_set_.buf) + alloc(cover_set_.buf) + alloc(prints_vb_) + alloc(tread_texels_);
     for (const auto& i : index_) b += alloc(i);
     for (auto s : up_size_) b += s;
     return b;

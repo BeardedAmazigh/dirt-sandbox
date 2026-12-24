@@ -312,15 +312,16 @@ public:
         return o.apply_quaternion(house_quat(s)).add(rig.slew_axis);
     }
     Vec3 tip_local(std::optional<double> s = std::nullopt, std::optional<double> l = std::nullopt) const { return on_boom(rig.head, s, l); }
-
-private:
-    double body_mass(DirtBody b) { return must(phys_.read_mass_props(b))[0]; }
+    /// What hangs from its hooks.
     std::vector<DirtBody> loads() const {
         std::vector<DirtBody> out;
         for (const auto& h : hooks)
             if (h.load != DIRT_NONE && std::find(out.begin(), out.end(), h.load) == out.end()) out.push_back(h.load);
         return out;
     }
+
+private:
+    double body_mass(DirtBody b) { return must(phys_.read_mass_props(b))[0]; }
     Vec3 to_world(Vec3 p) const { return p.apply_quaternion(rotation()).add(Vec3{pose_[0], pose_[1], pose_[2]}); }
     Vec3 sheave_world(size_t i) const { return to_world(on_boom(rig.sheaves[i])); }
 

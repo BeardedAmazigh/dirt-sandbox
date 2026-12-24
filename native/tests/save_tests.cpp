@@ -53,7 +53,7 @@ struct Game {
         std::vector<scenery::RockShape> shapes;
         for (int v = 0; pack->geo.count("rock" + std::to_string(v)); ++v) {
             const auto& g = pack->geo.at("rock" + std::to_string(v));
-            shapes.push_back({&g.position, scenery::hull_source(g.position, g.colour)});
+            shapes.push_back({&g.position, g.position});
         }
         fleet = machines::build_fleet(T, models, own);
         forest = std::make_unique<scenery::Forest>(W.physics(), T, scenery::place_trees(T), *veg, [] { return 0.5; });
@@ -205,6 +205,9 @@ int main(int argc, char** argv) try {
         const auto& q = a.rocks->placed[3];
         for (int k = 0; k < 90 && !a.rocks->gone[3]; ++k) breaking.strike(T, {q.x, q.y, q.z}, {0, -1, 0});
         expect(breaking.broken > 0.3 && a.boulders->gone.size() == 1 && a.rocks->gone[3], "rock was broken before the save (m3)", breaking.broken);
+        int cut = 0, held = 0;
+        for (const auto& it : a.boulders->items) { cut += it.solid != nullptr; held += it.fixed; }
+        expect(cut > 3 && held == 1, "rocks are cut to shapes of their own", cut);
     }
     for (const auto& e : a.driven->entries()) {
         const size_t i = size_t(&e - a.driven->entries().data());
@@ -352,6 +355,16 @@ int main(int argc, char** argv) try {
     expect(went_b < 1, "3 s on, the loaded game's machines moved at most (m)", went_b);
     {
         const auto x = a.poses(a.loose_bodies()), y = b.poses(b.loose_bodies());
+        {
+            double most = 0;
+            bool same = a.boulders->items.size() == b.boulders->items.size();
+            for (size_t i = 0; same && i < a.boulders->items.size(); ++i) {
+                const auto &x = a.boulders->items[i], &y = b.boulders->items[i];
+                same = (x.solid != nullptr) == (y.solid != nullptr) && x.fixed == y.fixed && x.variant == y.variant;
+                most = std::max(most, std::fabs(a.boulders->volume(x) / b.boulders->volume(y) - 1));
+            }
+            expect(same && most < 0.002, "the cut rocks have their shapes (volumes apart by, share)", most);
+        }
         const size_t nb = b.boulders->items.size(), np = nb + (b.loose_bodies().size() - nb - b.props->movers.size() - b.props->loose.size() - b.props->debris.size());
         for (size_t i = 0; i + 7 <= std::min(lb.size(), y.size()); i += 7) {
             const double d = std::hypot(y[i] - lb[i], y[i + 1] - lb[i + 1], y[i + 2] - lb[i + 2]);

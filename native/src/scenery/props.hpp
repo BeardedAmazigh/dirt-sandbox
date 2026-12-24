@@ -641,6 +641,8 @@ public:
     /// The power line: each pole's three insulator tips (world), and whether each span still hangs.
     std::vector<std::array<three::Vec3, 3>> tips;
     std::vector<bool> span_up;
+    /// What hangs from the cranes' hooks now (settle leaves it alone).
+    std::vector<DirtBody> hanging;
     /// Pieces broken so far.
     int broken = 0;
 
@@ -782,6 +784,7 @@ public:
     /// runs into it, when a moving bucket or blade strikes it, or when a heavy loose body crashes into it.
     void step(double dt, const std::vector<TreeHitter>& hitters) {
         using three::Vec3;
+        if (mapgen::highland()) settle(dt);
         prev_bucket_.resize(hitters.size());
         std::vector<DirtBody> bodies_done;
         for (size_t hk = 0; hk < hitters.size(); ++hk) {
@@ -895,6 +898,8 @@ public:
     }
 
 private:
+    struct Rest { float at[7] = {1e9f, 0, 0, 0, 0, 0, 0}; double still = 0, drift[2] = {0, 0}; };
+    std::vector<Rest> rest_;  // the movers, then the loose ones (settle)
     dirt::Physics& phys_;
     DirtBody fixed_ = DIRT_NONE;
     std::map<long long, std::vector<int>> bgrid_;
@@ -928,6 +933,43 @@ private:
 
     /// A free rigid object built with a Kit at its own origin. Its colliders are the boxes the builder declares (or
     /// `colliders`), sharing `mass` by volume.
+    /// The game's: something set down across a break in the ground (the light tower and the fuel tank at the yard's edge, a
+    /// container a crane leaves on a slope) rocks from corner to corner for ever, its contacts never the same two steps
+    /// running, and the engine never puts it to sleep. When it goes nowhere for longer than sleep takes, its rocking dies away
+    /// and it is held just where it is, till something pushes it. (sleep() instead would leave it in the step without its
+    /// contacts, to fall through the ground.)
+    void settle(double dt) {
+        rest_.resize(movers.size() + loose.size());
+        for (size_t k = 0; k < rest_.size(); ++k) {
+            Rest& r = rest_[k];
+            const DirtBody b = k < movers.size() ? movers[k].body : loose[k - movers.size()].body;
+            uint8_t asleep = 0;
+            must(phys_.read_sleeping(std::span(&b, 1), std::span(&asleep, 1)));
+            if (asleep) { r.still = 0; continue; }
+            float p[7], v[6];
+            must(phys_.read_poses(std::span(&b, 1), p));
+            must(phys_.read_velocities(std::span(&b, 1), v));
+            // Rocking goes to and fro; a push goes one way.
+            for (int c : {0, 1}) r.drift[c] += (v[c * 2] - r.drift[c]) * three::jmin(1, dt / 0.15);
+            double turned = 0, moved = 0;
+            for (int c = 0; c < 3; ++c) moved += (p[c] - r.at[c]) * (p[c] - r.at[c]);
+            for (int c = 3; c < 7; ++c) turned += p[c] * r.at[c];
+            const bool pushed = r.still > 3.2 && js::hypot({r.drift[0], r.drift[1]}) > 0.05;
+            if (pushed || moved > 0.07 * 0.07 || std::fabs(turned) < 0.9996) {  // (0.056 rad)
+                std::copy_n(p, 7, r.at);
+                r.still = 0;
+                continue;
+            }
+            r.still += dt;
+            if (r.still < 2.5 || std::find(hanging.begin(), hanging.end(), b) != hanging.end()) continue;
+            const bool lies = r.still > 3.2;
+            for (float& x : v) x *= lies ? 0.f : 0.85f;
+            must(phys_.set_velocities(std::span(&b, 1), v, false));
+            if (lies) must(phys_.set_poses(std::span(&b, 1), r.at, false));
+            else std::copy_n(p, 7, r.at);
+        }
+    }
+
     template <class F>
     void movable(F build, double mass, three::Vec3 p, double yaw, std::optional<std::vector<Shape>> colliders = std::nullopt, double friction = 0.65) {
         Kit k(phys_, fixed_);
@@ -1056,6 +1098,10 @@ private:
     template <class T>
     void add_bale(T& terrain, double x, double z, double yaw) {
         const double y = terrain.height_at(x, z);
+        if (mapgen::highland()) {  // the game's fields slope: laid across it, a bale would roll off by itself
+            const double gx = terrain.height_at(x + 1, z) - terrain.height_at(x - 1, z), gz = terrain.height_at(x, z + 1) - terrain.height_at(x, z - 1);
+            if (js::hypot({gx, gz}) > 0.02) yaw = js::atan2(-gz, gx);
+        }
         const three::Quat q = quat_yxz(0, yaw, kit::PI / 2);
         DirtBodyDesc bd{DIRT_BODY_DYNAMIC, {float(x), float(y + 0.77), float(z)}, {float(q.x), float(q.y), float(q.z), float(q.w)}, {0, 0, 0}, {0, 0, 0}, 0.3f, 1.5f, 0, 1};
         add_loose(LooseKind::Bale, bd, {Shape::cylinder(0.6, 0.75).set_mass(280).set_friction(0.9)});

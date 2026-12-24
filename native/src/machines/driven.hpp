@@ -232,6 +232,15 @@ public:
             hold_ground(phys_, *list_[i].machine, dt);
         }
     }
+    /// What hangs from the cranes' hooks now.
+    void hanging(std::vector<DirtBody>& out) const {
+        out.clear();
+        for (const auto& e : list_) {
+            if (e.crane && e.crane->load_body != DIRT_NONE) out.push_back(e.crane->load_body);
+            if (e.recovery)
+                for (const DirtBody b : e.recovery->loads()) out.push_back(b);
+        }
+    }
     /// Multiplayer (docs/NATIVE_MULTIPLAYER.md): machine i takes another player's controls from now on, in place of
     /// the idle input (and of this player's, should it be the active one).
     void drive_remote(size_t i, const Input& in) {

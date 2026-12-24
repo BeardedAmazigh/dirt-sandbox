@@ -34,7 +34,7 @@
 
 namespace save {
 
-constexpr uint16_t kFileVersion = 3;  // 2: rock broken up, the rock breaker; 3: rock across the canal
+constexpr uint16_t kFileVersion = 4;  // 2: rock broken up, the rock breaker; 3: rock across the canal; 4: rocks cut to shapes of their own
 constexpr int kSlots = 6;
 
 /// What the menu shows of a save, and what goes back into the app's own hands.
@@ -196,13 +196,15 @@ inline Bytes capture(Parts& P, const Info& info) {
         uint32_t dug = 0;
         for (const auto& it : P.boulders->items) {
             bodies.push_back(it.body);
-            dug += it.dug;
+            dug += it.placed < 0;
         }
         b.u32(dug);
         for (const auto& it : P.boulders->items) {
-            if (!it.dug) continue;
+            if (it.placed >= 0) continue;
+            b.u8(uint8_t(it.solid ? it.fixed ? 2 : 1 : 0));
             b.u8(uint8_t(it.variant));
-            b.f64(it.size);
+            if (it.solid) it.solid->write(b);
+            else b.f64(it.size);
             for (float c : it.colour) b.f32(c);
         }
         b.u32(uint32_t(P.boulders->unearthed));
@@ -357,11 +359,15 @@ inline Result apply(const Opened& o, Parts& P) {
         if (P.boulders) {
             const uint32_t dug = r.u32();
             for (uint32_t i = 0; i < dug && r.ok(); ++i) {
+                const int cut = r.u8();
                 const uint32_t variant = r.u8();
-                const double size = r.f64();
+                need(cut < 3 && variant < P.boulders->variants(), "its rocks make no sense");
+                const auto solid = cut ? scenery::RockSolid::read(r) : nullptr;
+                const double size = cut ? 0 : r.f64();
                 std::array<float, 3> c{};
                 for (float& f : c) f = r.f32();
-                need(P.boulders->restore_dug(variant, size, c), "its rocks make no sense");
+                constexpr float anywhere[7] = {0, 0, 0, 0, 0, 0, 1};  // (its pose comes below)
+                need(cut ? solid && P.boulders->add_cut(solid, variant, c, cut == 2, anywhere) : P.boulders->restore_dug(variant, size, c), "its rocks make no sense");
             }
             P.boulders->unearthed = int(r.u32());
             const uint32_t gone = r.u32();

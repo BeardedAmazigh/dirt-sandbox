@@ -472,7 +472,9 @@ std::expected<void, std::string> App::init_world() {
     // out; logs bent and broken), then the props (what the machines broke).
     sim_->after_physics = [this](sim::World& world) {
         if (boulders_) boulders_->surface(world.terrain(), sim::World::STEP);
+        if (breaking_) breaking_->hold(sim::World::STEP);
         if (forest_) forest_->step(sim::World::STEP, tree_hitters_);
+        if (props_ && driven_) driven_->hanging(props_->hanging);
         if (props_) props_->step(sim::World::STEP, tree_hitters_);
     };
     // The driving machines on the fleet's rigs, stepped where the browser steps its machines.

@@ -1,9 +1,10 @@
 // Hard rock in the game (scenery/breaking.hpp): no machine digs it, the rock breaker breaks it into pieces of every size,
 // buckets scoop them up and trucks carry and tip them; and each machine goes back to the hangar (Driven::to_hangar).
-// Usage: dirt_rock_tests <the game's own models' dir> <the other models' dir> [--verbose] [--only breaker|ridge|scoop|slew|haul|hangar]
+// Usage: dirt_rock_tests <the game's own models' dir> <the other models' dir> [--verbose] [--only breaker|chisel|ridge|scoop|slew|haul|hangar]
 #include "core/jobs.hpp"
 #include "machines/driven.hpp"
 #include "machines/fleet.hpp"
+#include "net/protocol.hpp"
 #include "render/model_pack.hpp"
 #include "scenery/boulders.hpp"
 #include "scenery/breaking.hpp"
@@ -11,11 +12,13 @@
 #include "terrain/mapgen.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <tuple>
 
 namespace {
 constexpr double STEP = sim::World::STEP;
@@ -46,7 +49,7 @@ struct Game {
         std::vector<scenery::RockShape> shapes;
         for (int v = 0; pack->geo.count("rock" + std::to_string(v)); ++v) {
             const auto& g = pack->geo.at("rock" + std::to_string(v));
-            shapes.push_back({&g.position, scenery::hull_source(g.position, g.colour)});
+            shapes.push_back({&g.position, g.position});
         }
         boulders = std::make_unique<scenery::Boulders>(W.physics(), T, shapes, false, scenery::Boulders::GAME_MAX);
         boulders->dug_groups = scenery::Boulders::DUG_DEBRIS;
@@ -57,7 +60,7 @@ struct Game {
         for (const auto& e : driven->entries())
             if (e.excavator && e.excavator->spec.hammer)
                 e.excavator->on_blow = [this](const three::Vec3& p, const three::Vec3& way) { return breaking->strike(world->terrain(), p, way); };
-        W.after_physics = [this](sim::World& w) { boulders->surface(w.terrain(), STEP); };
+        W.after_physics = [this](sim::World& w) { boulders->surface(w.terrain(), STEP); breaking->hold(STEP); };
         W.before_step = [this](sim::World&) { driven->step(STEP, in); };
     }
     size_t find(const std::string& name) {
@@ -156,23 +159,7 @@ void breaker(Game& g) {
     expect(small_ < 0.25 && big > 0.3 && big / small_ > 1.7, "from the smallest to the biggest (radius, x)", big / small_);
     const double up = m.root.e[5];
     expect(up > 0.95, "the machine stands (cos of its tilt)", up);
-    // A boulder, and a bedded rock.
-    {
-        const auto* it = g.boulders->chip(at[0] - 30, T.height_at(at[0] - 30, at[1]) + 1, at[1], 0.9, 0, 0, 0);
-        const DirtBody body = it->body;
-        g.run(1.5);
-        int blows = 0;
-        const int split = g.breaking->split;
-        for (; blows < 40 && g.breaking->split == split; ++blows) {
-            const auto& p = g.boulders->read_poses();
-            for (size_t i = 0; i < g.boulders->items.size(); ++i)
-                if (g.boulders->items[i].body == body) { g.breaking->strike(T, {p[i * 7], p[i * 7 + 1] + 0.7, p[i * 7 + 2]}, {0, -1, 0}); break; }
-        }
-        expect(g.breaking->split == split + 1 && blows > 3 && blows < 15, "a big boulder splits after so many blows", blows);
-        const auto& q = g.rocks->placed[0];
-        for (blows = 0; blows < 80 && !g.rocks->gone[0]; ++blows) g.breaking->strike(T, {q.x, q.y + q.size * 0.7, q.z}, {0, -1, 0});
-        expect(g.rocks->gone[0] && blows > 10, "a bedded rock takes so many", blows);
-    }
+    expect(std::fabs(g.breaking->made + g.breaking->owed() - g.breaking->broken) < 1e-6, "its pieces add up to it (m3)", g.breaking->made + g.breaking->owed());
     g.run(3);
     double fast = 0;
     for (const auto& it : g.boulders->items) {
@@ -181,6 +168,152 @@ void breaker(Game& g) {
         fast = std::max(fast, double(std::hypot(v[0], v[1], v[2])));
     }
     expect(fast < 3, "then everything lies still (fastest, m/s)", fast);
+}
+
+/// Loose and bedded rocks break only where the point touches, and nothing of them is lost.
+void chisel(Game& g) {
+    std::printf("the chisel's point on a rock\n");
+    auto& T = g.world->terrain();
+    auto& B = *g.boulders;
+    auto total = [&] { double v = 0; for (const auto& it : B.items) v += B.volume(it); return v; };
+    constexpr double CX = 60, CZ = 42;  // the hangar's apron: level
+    auto mass = [&](DirtBody b) { return double((*g.world->physics().read_mass_props(b))[0]); };
+    // A big boulder, poked on one side, then all over.
+    const auto* it = B.chip(CX, T.height_at(CX, CZ) + 1.2, CZ, 1.1, 0, 0, 0);
+    DirtBody rock = it->body;
+    g.run(3);
+    const auto t0 = std::chrono::steady_clock::now();
+    g.run(2);
+    const double quiet = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 120;
+    std::printf("    a step at rest takes %.2f ms\n", quiet);
+    const double all = total(), one = B.volume(B.items.back());
+    expect(std::fabs(mass(rock) / 2600 / one - 1) < 0.01, "its volume is its body's", mass(rock) / 2600);
+    // Down onto it from above, `off` from its middle: where the point first touches.
+    auto poke = [&](double x, double z) {
+        for (double y = T.height_at(x, z) + 4; y > T.height_at(x, z) - 0.2; y -= 0.05)
+            if (const size_t n = B.items.size(); g.breaking->strike(T, {x, y, z}, {0, -1, 0})) return std::pair{y, B.items.size() != n};
+        return std::pair{-1e9, false};
+    };
+    {
+        expect(!g.breaking->strike(T, {CX, T.height_at(CX, CZ) + 4, CZ}, {0, -1, 0}), "a blow over it does nothing", 0);
+        const float* p = &B.read_poses()[(B.items.size() - 1) * 7];
+        const double x = p[0] + 0.45, z = p[2];
+        int blows = 0;
+        double y = 0;
+        for (bool broke = false; blows < 20 && !broke; ++blows) std::tie(y, broke) = poke(x, z);
+        expect(blows >= 3 && blows < 8, "blows on one spot before it gives", blows);
+        // The biggest part is still most of it, where it was; the pieces lie round the point.
+        const auto& q = B.read_poses();
+        double big = 0, off = 0, farthest = 0;
+        size_t rest = 0;
+        for (size_t i = 0; i < B.items.size(); ++i) if (B.items[i].solid && B.volume(B.items[i]) > big) { big = B.volume(B.items[i]); rest = i; }
+        for (size_t i = 0; i < B.items.size(); ++i)
+            if (B.items[i].solid && i != rest) { off += B.volume(B.items[i]); farthest = std::max(farthest, double(std::hypot(q[i * 7] - x, q[i * 7 + 1] - y, q[i * 7 + 2] - z))); }
+        expect(big / one > 0.75 && off > 0.02, "the rock stays, but for what broke off (its share)", big / one);
+        expect(farthest < 0.9, "which was at the point (m)", farthest);
+        expect(std::fabs(total() - all) < 1e-6 * all, "and no rock is lost (m3)", total() - all);
+        g.run(2);
+    }
+    int blows = 0;
+    const auto from = std::chrono::steady_clock::now();
+    for (; blows < 400; ++blows) {
+        // The biggest one left, at some place of it.
+        double big = 0;
+        size_t k = 0;
+        for (size_t i = 0; i < B.items.size(); ++i) if (B.items[i].solid && B.volume(B.items[i]) > big) { big = B.volume(B.items[i]); k = i; }
+        if (big < 0.15) break;
+        // The point brought down onto one of its cells.
+        const float* p = &B.read_poses()[k * 7];
+        const auto& S = *B.items[k].solid;
+        const three::Quat q{p[3], p[4], p[5], p[6]};
+        three::Vec3 at = S.cells[size_t(blows / 5) % S.cells.size()].moments().second;
+        at.apply_quaternion(q).add(three::Vec3{p[0], p[1], p[2]});
+        for (at.y += 3;; at.y -= 0.03) {
+            three::Vec3 l{at.x - p[0], at.y - p[1], at.z - p[2]};
+            if (S.outside(l.apply_quaternion(three::Quat{-q.x, -q.y, -q.z, q.w})) < 0.05) break;
+        }
+        g.breaking->strike(T, at, {0, -1, 0});
+        if (verbose && blows % 25 == 0) std::printf("    blow %d: the biggest %.2f m3, %zu rocks\n", blows, big, B.items.size());
+        g.run(0.15);
+    }
+    int parts = 0;
+    size_t cells = 0;
+    double least = 1e9;
+    const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count() / three::jmax(1, blows * 9);
+    expect(took < quiet + 5, "a step takes not too long meanwhile (ms)", took);
+    for (const auto& i : B.items) if (i.solid) { ++parts; cells = std::max(cells, i.solid->cells.size()); least = std::min(least, i.solid->volume); }
+    expect(blows < 400 && parts > 12, "all of it broken small, in so many blows", blows);
+    expect(least > 5e-4, "no crumbs (the least, m3)", least);
+    std::printf("    %d parts, at most %zu cells in one, the least %.5f m3\n", parts, cells, least);
+    expect(std::fabs(total() - all) < 1e-6 * all, "and no rock is lost (m3)", total() - all);
+    double weight = 0;
+    for (const auto& i : B.items) if (i.solid) weight += mass(i.body);
+    expect(std::fabs(weight / 2600 / one - 1) < 0.01, "their weight is the rock's (share)", weight / 2600 / one);
+    g.run(4);
+    double fast = 0, low = 0;
+    const auto& q = B.read_poses();
+    for (size_t i = 0; i < B.items.size(); ++i) {
+        if (!B.items[i].solid) continue;
+        float v[6];
+        (void)g.world->physics().read_velocities(std::span(&B.items[i].body, 1), v);
+        fast = std::max(fast, double(std::hypot(v[0], v[1], v[2])));
+        low = std::min(low, q[i * 7 + 1] - T.height_at(q[i * 7], q[i * 7 + 2]));
+    }
+    expect(fast < 0.3, "they lie still (fastest, m/s)", fast);
+    expect(low > -0.1, "on the ground (lowest, m)", low);
+    // As bytes, and back.
+    for (const auto& i : B.items)
+        if (i.solid) {
+            net::Writer w;
+            i.solid->write(w);
+            net::Reader r(std::span<const uint8_t>(w.out));
+            const auto back = scenery::RockSolid::read(r);
+            if (!back || !r.done() || std::fabs(back->volume / i.solid->volume - 1) > 0.002) { expect(false, "a rock's bytes read back", back ? back->volume / i.solid->volume : 0); break; }
+        }
+    // With the machine itself: its chisel brought down on a boulder before it.
+    {
+        const size_t b = g.find("breaker");
+        const double X = CX - 40;
+        g.driven->select(b);
+        g.put("breaker", X, CZ, 0);
+        auto& m = *g.driven->at(b).excavator;
+        g.run(2, {.boom = 0.5});
+        machines::Vec3 tip = m.rig.tip_local;
+        tip.apply_matrix4(m.rig.rig.at(m.rig.bucket).world);
+        const double T0 = T.height_at(tip.x, tip.z);
+        if (tip.y < T0 + 2.4) g.run(2, {.boom = 0.8});
+        const auto* k = B.chip(tip.x, T0 + 1, tip.z, 1.0, 0, 0, 0);
+        const DirtBody body = k->body;
+        const double before = total();
+        g.run(2.5);
+        const int split = g.breaking->split;
+        g.run(0.2, {.aux1 = 1});
+        for (int n = 0; n < 80 && g.breaking->split < split + 3; ++n) {
+            g.run(0.1, {.boom = -0.35});
+            if (verbose && n % 10 == 0) {
+                machines::Vec3 v = m.rig.tip_local;
+                v.apply_matrix4(m.rig.rig.at(m.rig.bucket).world);
+                float p[7];
+                const bool there = g.world->physics().read_poses(std::span(&body, 1), p).has_value();
+                std::printf("    tip %.2f over the ground, %.2f from the rock's middle; stalled %d striking %.1f splits %d\n", v.y - T0, there ? std::hypot(v.x - p[0], v.y - p[1], v.z - p[2]) : 0, m.stalled_by, m.striking, g.breaking->split - split);
+            }
+        }
+        g.run(0.2, {.aux1 = -1});
+        expect(g.breaking->split >= split + 2, "the machine's chisel breaks a boulder up (chunks in 8 s)", g.breaking->split - split);
+        expect(std::fabs(total() - before) < 1e-6 * before, "and no rock is lost (m3)", total() - before);
+        expect(m.root.e[5] > 0.95, "the machine stands", m.root.e[5]);
+    }
+    // A bedded one: its rest stays in the ground.
+    const auto rock0 = g.rocks->placed[0];
+    const double was = B.unit_volume(rock0.variant) * std::pow(rock0.size, 3), before = total();
+    int k = 0;
+    for (; k < 40 && !g.rocks->gone[0]; ++k) poke(rock0.x + 0.2, rock0.z);
+    expect(g.rocks->gone[0] && k >= 4, "a bedded rock takes so many", k);
+    int held = 0;
+    double rest = 0;
+    for (const auto& i : B.items) if (i.fixed) { ++held; rest = i.solid->volume; }
+    expect(held == 1 && rest / was > 0.6, "the rest of it stays in the ground (share)", rest / was);
+    expect(std::fabs(total() - before - was) < 1e-6 * was, "no rock is lost of it (m3)", total() - before - was);
 }
 
 /// The ridge across the canal's way (mapgen's ridge_depth), broken from the river's side of it.
@@ -466,6 +599,7 @@ int main(int argc, char** argv) try {
     core::Jobs jobs;
     Game g(jobs, own, models);
     if (only.empty() || only == "breaker") breaker(g);
+    if (only.empty() || only == "chisel") chisel(g);
     if (only.empty() || only == "ridge") ridge(g);
     if (only.empty() || only == "scoop") scoop(g);
     if (only.empty() || only == "slew") slew(g);
