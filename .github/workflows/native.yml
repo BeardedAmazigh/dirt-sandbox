@@ -247,16 +247,19 @@ jobs:
         run: |
           cmake -S native -B native/build -A x64 -DDIRT_BUILD_APP=ON
           cmake --build native/build --config Release --parallel --target dirt_native
+      - name: Relay packages
+        working-directory: relay
+        run: npm ci --no-audit --no-fund
       - name: Views
         shell: pwsh
         run: |
-          ctest --test-dir native/build -C Release --output-on-failure --timeout 1500 -j 2 -R "app_smoke_ridge$"
+          ctest --test-dir native/build -C Release --output-on-failure --timeout 1500 -j 2 --verbose -R "app_smoke_(breaker|net)$"
           Add-Type -AssemblyName System.Drawing
           $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
           $q = New-Object System.Drawing.Imaging.EncoderParameters 1
           $q.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 72L
-          foreach ($n in 'ridge') {
-            $f = "native/build/smoke_$n.bmp"
+          foreach ($n in 'breaker', 'net_host', 'net_guest') {
+            $f = "native/build/smoke_${n}_ui.bmp"
             if (-not (Test-Path $f)) { continue }
             $a = [System.Drawing.Image]::FromFile((Resolve-Path $f))
             $b = New-Object System.Drawing.Bitmap $a, 960, ([int](960 * $a.Height / $a.Width))

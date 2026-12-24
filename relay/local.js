@@ -12,6 +12,7 @@ export function startRelay(port = 8787) {
     if (url.pathname === "/new") { res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ code: newCode() })); return; }
     res.end("dirt-sandbox relay (local)\n");
   });
+  server.hosted = (code) => !!rooms.get(code)?.players.size;  // (only a host opens a room)
   const wss = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req, sock, head) => {
     const url = new URL(req.url, "http://x");

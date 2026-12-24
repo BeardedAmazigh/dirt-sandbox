@@ -32,7 +32,11 @@ function run(name, args) {
 }
 const common = ["--warp", "--drive", "--size", "800", "450", "--relay", relay];
 const host = run("host", ["--smoke", "600", ...common, "--host", code, "--name", "Host", "--report", path.join(out, "smoke_net_host.json")]);
-await new Promise((r) => setTimeout(r, 4000));
+// The guest comes once the host's room is open: a busy machine takes its time to load the world.
+let gone = false;
+host.then(() => { gone = true; });
+for (const until = Date.now() + 300000; !server.hosted(code) && !gone && Date.now() < until;) await new Promise((r) => setTimeout(r, 200));
+console.log(server.hosted(code) ? "the host's room is open" : "the host never opened its room");
 const guest = run("guest", ["--smoke", "260", ...common, "--join", code, "--name", "Guest", "--report", path.join(out, "smoke_net_guest.json")]);
 const [h, g] = await Promise.all([host, guest]);
 server.close();
