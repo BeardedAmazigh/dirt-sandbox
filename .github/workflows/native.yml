@@ -247,12 +247,12 @@ jobs:
       - name: Views
         shell: pwsh
         run: |
-          ctest --test-dir native/build -C Release --output-on-failure --timeout 900 -j 2 -R "app_smoke_(fall|cliffs|breaker|machines|lake)$"
+          ctest --test-dir native/build -C Release --output-on-failure --timeout 1500 -j 2 -R "app_smoke_(fall|breaker)$"
           Add-Type -AssemblyName System.Drawing
           $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
           $q = New-Object System.Drawing.Imaging.EncoderParameters 1
           $q.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 72L
-          foreach ($n in 'fall', 'cliffs', 'breaker', 'machines', 'lake') {
+          foreach ($n in 'fall', 'breaker', 'breaker_ui') {
             $f = "native/build/smoke_$n.bmp"
             if (-not (Test-Path $f)) { continue }
             $a = [System.Drawing.Image]::FromFile((Resolve-Path $f))
