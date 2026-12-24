@@ -57,6 +57,7 @@ const char* kBriefing =
     "down to the river so that its water runs all the way.";
 const char* kSteps[] = {
     "Open a cut in the lake's rim, then dig the canal down towards the river.",
+    "A ridge of hard rock lies across every way to the river: no bucket digs it. Break it up with the ROCK BREAKER.",
     "Keep the canal's floor below the lake's surface and sloping down all the way: water does not run uphill.",
     "Follow the yellow stakes (the easiest line), or find your own way.",
     "The mission is won when the lake's water reaches the river and keeps flowing for 10 seconds.",
@@ -193,7 +194,7 @@ void MissionUi::draw(const hud::Fonts& f, const Frame& fr, double dt) {
         }();
         if (!digger) tip = "Tip: excavators, dozers and loaders do the digging. Switch machine with V or the bar at the top.";
         else if (to_route > 40 && !m.canal()) tip = "Tip: follow the LAKE marker, or open the map (P) to see the suggested line of the canal.";
-        else if (!m.canal() && fr.ground_y - m.lake_level() > 0.05) tip = "Tip: dig here until the floor is below the lake's surface, then open the rim to let the water in.";
+        else if (!m.canal() && fr.ground_y - m.lake_level() > 0.05) tip = "Tip: dig here until the floor is below the lake's surface. The grey ridge of rock in the way takes the ROCK BREAKER.";
         else if (m.canal()) tip = "Tip: deepen any high spot where the water stops. The WATER FRONT marker shows how far it has got.";
         if (!tip.empty()) {
             const float w = width(f.regular, 14, tip);

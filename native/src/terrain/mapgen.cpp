@@ -600,6 +600,35 @@ double rockness(double x, double z, double surf, double slope, double outc) {
     return k;
 }
 // Broken into blocks and ledges: what bare rock adds to the smooth surface (m), about -1.5 to 1.5.
+// The ridge of hard rock all round the lake, some metres out from its shore: whatever way the players take their canal, it
+// crosses it, and only the rock breaker opens it. On the river's side it stands out of the ground in outcrops, one of them on
+// the suggested way, and lies under a little earth between them; under the high ground it goes on unseen, its top always over
+// the lake's level. How deep its top lies under the ground (negative: how far it stands out of it); far away, very deep.
+double ridge_depth(double x, double z, double surf) {
+    const double L = lakeD(x, z);
+    double deep = 1e9;
+    if (L > 1.2 && L < 2.4) {
+        const double high = surf - lakeLevel;
+        const double line = 1.72 + 0.1 * fbm(x * 0.045 + 13, z * 0.045 - 29, 2);
+        const double off = std::fabs(L - line) * hypot2(x - LAKE_X, z - LAKE_Z) / L;  // metres from its crest
+        const double half = 1.7 + 1.2 * fbm(x * 0.11 - 5, z * 0.11 + 17, 2);
+        const double beside = jmax(0, off - jmax(1.2, half));
+        // The outcrops: where the noise says, and on the suggested way (docs/NATIVE_MISSION.md).
+        const double way = 1 - smooth(hypot2(x + 107, z + 101), 4, 8);
+        const double out = smooth(jmax(way, 0.5 + 1.7 * fbm(x * 0.075 + 41, z * 0.075 + 3, 2)), 0.45, 0.8) * (1 - smooth(high, 4, 6.5));
+        const double cover = jmax(0.5 + 0.35 * fbm(x * 0.2, z * 0.2 + 9, 2), high - 2.6);
+        deep = cover - out * (cover + 1.1) + beside * (1.9 + out * 0.8);
+    }
+    // Two lone outcrops farther on, that a canal can also go round.
+    if (surf < lakeLevel + 4)
+        for (const auto [cx, cz, r] : {std::array{-91.5, -86.0, 4.2}, std::array{-73.0, -62.0, 3.6}}) {
+            const double d = hypot2(x - cx, z - cz) + 1.6 * fbm(x * 0.2 + cx, z * 0.2, 2);
+            const double top = 1.5 + 0.9 * fbm(x * 0.35 - 7, z * 0.35 + cz, 2);  // a broad, uneven block
+            deep = jmin(deep, jmax((d - r) * 2.1, -top));
+        }
+    if (deep < 3 && road_at(x, z).d < ROAD_HALF + 5) deep = jmax(deep, 3);
+    return deep;
+}
 double crags(double x, double z, double surf) {
     double up = 0;
     for (const auto [size, high, seed] : {std::array{5.2, 0.95, 53.0}, std::array{2.3, 0.4, 17.0}, std::array{1.05, 0.14, 91.0}}) {
@@ -703,8 +732,14 @@ terrain::Fields build_map(core::Jobs* jobs) {
                     f.soil[i] = 0;
                     continue;
                 }
+                const double ridge = ridge_depth(x, z, surf[i]);
+                if (ridge < 0.03) {
+                    f.bed[i] = f.rock[i] = float(surf[i] - ridge + 0.55 * crags(x, z, surf[i]) * smooth(-ridge, 0, 0.7));
+                    f.soil[i] = 0;
+                    continue;
+                }
                 // Beside bare rock it goes on under the earth, ever deeper.
-                const double depth = jmin(DIGGABLE_DEPTH, -over * 30 + over * over * 260);
+                const double depth = jmin(ridge, jmin(DIGGABLE_DEPTH, -over * 30 + over * over * 260));
                 f.rock[i] = float(surf[i] - depth);
                 f.soil[i] = float(depth);
                 continue;

@@ -81,7 +81,7 @@ static_assert(sizeof(TreeInstance) == 32);
 struct RockInstance {
     float row[3][4];
     float r, g, b, kind;
-    float y0, y1, pad[2];
+    float y0, y1, fade, pad;  // fade: 0 whole .. 1 gone
 };
 static_assert(sizeof(RockInstance) == 80);
 constexpr size_t kRockFloats = sizeof(RockInstance) / 4;
@@ -629,6 +629,19 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
             r->glass_double_ = std::move(*glass2);
         }
         {
+            // Fallen trees fading out: blended, and out of the depth buffer and the outlines, as the glass.
+            gpu::GraphicsDesc gf = g;
+            gf.vs = gpu::shaders::scene_rocks_vs();
+            gf.ps = gpu::shaders::scene_rocks_ps();
+            gf.depth_write = false;
+            gf.alpha_blend = true;
+            gf.write_mask[1] = gf.write_mask[2] = 0;
+            gf.cull = D3D12_CULL_MODE_BACK;
+            auto fading = gpu::graphics_pipeline(dv, gf, L"fading trees");
+            if (!fading) return std::unexpected(fading.error());
+            r->rocks_fading_ = std::move(*fading);
+        }
+        {
             // The tyre and track prints (traces.ts): blended over the ground, not in the depth buffer, nor in the
             // outline pass or what-is-where target; pulled towards the eye (polygonOffset -2, -4).
             gpu::GraphicsDesc gp = g;
@@ -733,7 +746,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
 }
 
 void Renderer::add_rock(std::vector<RockBound>& bounds, std::vector<float>& inst, uint32_t variant, double size, double x, double y, double z,
-                        const scenery::Quat& q, const std::array<float, 3>& colour, float kind, float y0, float y1) {
+                        const scenery::Quat& q, const std::array<float, 3>& colour, float kind, float y0, float y1, float seen) {
     const auto m = scenery::compose(x, y, z, q, size);  // column-major
     RockInstance ri{};
     for (int row = 0; row < 3; ++row)
@@ -744,9 +757,10 @@ void Renderer::add_rock(std::vector<RockBound>& bounds, std::vector<float>& inst
     ri.kind = kind;
     ri.y0 = y0;
     ri.y1 = y1;
+    ri.fade = 1 - seen;
     const float* f = reinterpret_cast<const float*>(&ri);
     inst.insert(inst.end(), f, f + kRockFloats);
-    bounds.push_back({ri.row[0][3], ri.row[1][3], ri.row[2][3], float(rock_reach_[variant] * size), variant});
+    bounds.push_back({ri.row[0][3], ri.row[1][3], ri.row[2][3], float(rock_reach_[variant] * size), variant, seen});
 }
 
 std::vector<scenery::RockShape> Renderer::rock_shapes() const {
@@ -809,10 +823,11 @@ void Renderer::set_forest(scenery::Forest& forest) {
         const auto& t = trees_cpu_[size_t(pc.tree)];
         const float* p = &poses[i * 7];
         const scenery::Quat q{p[3], p[4], p[5], p[6]};
+        const float seen = float(forest.seen(pc.tree));
         const auto tint = hex(scenery::kTintHex[t.tint]);
         // trees.ts addPiece: the near model between y0 and y1, at the tree's scale.
         add_rock(forest_cpu_, forest_inst_cpu_, tree_mesh_at_ + uint32_t(t.species * 3 + t.variant), t.s, p[0], p[1], p[2], q,
-                 {float(tint.r), float(tint.g), float(tint.b)}, 1.f, float(pc.y0), float(pc.y1));
+                 {float(tint.r), float(tint.g), float(tint.b)}, 1.f, float(pc.y0), float(pc.y1), seen);
         // Its torn end grain: a face at either broken end, radius 0.97 of the trunk there, the foot's upside down.
         const int seed = int(t.x * 13.1 + t.z * 7.7 + pc.y0 * 31 + pc.y1 * 17);
         const auto& prof = forest.profile(t);
@@ -824,7 +839,7 @@ void Renderer::set_forest(scenery::Forest& forest) {
             at.apply_quaternion(qr);
             if (!up) qr.multiply(three::Quat{1, 0, 0, 0});  // rotation.x = PI
             add_rock(forest_cpu_, forest_inst_cpu_, cap_mesh_at_ + uint32_t(((seed + (up ? 1 : 0)) % 8 + 8) % 8), t.s * rad, p[0] + at.x,
-                     p[1] + at.y, p[2] + at.z, scenery::Quat{qr.x, qr.y, qr.z, qr.w}, {1.f, 1.f, 1.f}, 2.f);
+                     p[1] + at.y, p[2] + at.z, scenery::Quat{qr.x, qr.y, qr.z, qr.w}, {1.f, 1.f, 1.f}, 2.f, -1e30f, 1e30f, seen);
         }
     }
     // Chips: in Chips.update's order (the newest first), every fourth bark, the rest pale wood; shrinking away.
@@ -1180,7 +1195,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         Mesh mesh;
         uint32_t first, count, receive;
     };
-    std::vector<TreeDraw> tree_draws, shadow_draws, rock_draws, rock_shadow_draws;
+    std::vector<TreeDraw> tree_draws, shadow_draws, rock_draws, rock_shadow_draws, fading_draws;
     uint32_t list_at = 0, shadow_list_at = 0;  // entries used in the two lists
     stats_.trees_drawn = {};
     stats_.trees_shadow = stats_.trees_hidden = stats_.tree_draws = 0;
@@ -1235,12 +1250,12 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     // ---- Rocks: those in the picture, by shape, after the trees in the same lists; those in the sun's box cast.
     if (!rocks_cpu_.empty()) {
         const render::Frustum fr(m), lfr(lm);
-        std::vector<std::vector<uint32_t>> main_g(rock_meshes_.size()), shadow_g(rock_meshes_.size());
+        std::vector<std::vector<uint32_t>> main_g(rock_meshes_.size()), shadow_g(rock_meshes_.size()), fading_g(rock_meshes_.size());
         for (uint32_t i = 0; i < std::min<uint32_t>(uint32_t(rocks_cpu_.size()), kRockMax); ++i) {
             const auto& k = rocks_cpu_[i];
             const render::Vec3 lo{double(k.x - k.r), double(k.y - k.r), double(k.z - k.r)}, hi{double(k.x + k.r), double(k.y + k.r), double(k.z + k.r)};
-            if (v.shadows && lfr.overlaps(lo, hi)) shadow_g[k.variant].push_back(i);
-            if (fr.overlaps(lo, hi)) main_g[k.variant].push_back(i);
+            if (v.shadows && k.seen > 0.5f && lfr.overlaps(lo, hi)) shadow_g[k.variant].push_back(i);
+            if (fr.overlaps(lo, hi)) (k.seen < 1 ? fading_g : main_g)[k.variant].push_back(i);
         }
         auto write = [&](uint32_t at_bytes, const std::vector<std::vector<uint32_t>>& groups, std::vector<TreeDraw>& draws, uint32_t& at,
                          uint32_t& count) {
@@ -1255,6 +1270,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
             }
         };
         write(kTreeListAt, main_g, rock_draws, list_at, stats_.rocks_drawn);
+        write(kTreeListAt, fading_g, fading_draws, list_at, stats_.rocks_drawn);
         write(kTreeShadowListAt, shadow_g, rock_shadow_draws, shadow_list_at, stats_.rocks_shadow);
     }
     const D3D12_GPU_VIRTUAL_ADDRESS base = frame_buf_.res->GetGPUVirtualAddress() + uint64_t(slot) * kSlotBytes;
@@ -1431,6 +1447,7 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
         cl->SetPipelineState(grains_.pso.Get());
         cl->DrawInstanced(24, v.n_grains, 0, 0);
     }
+    draw_models(rocks_fading_, fading_draws, kTreeListAt, rock_inst_, rock_region);  // fallen trees on their way out
     if (traces_ && prints_map_ && tread_texels_.res) {
         // The prints, after everything opaque (three.js: transparent, renderOrder 1), before the glass and water.
         constexpr uint32_t CAP = uint32_t(machines::traces_detail::CAP), VPS = uint32_t(machines::traces_detail::VPS);

@@ -20,6 +20,7 @@
 #include "terrain/js_math.hpp"
 #include "terrain/js_trig.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -156,7 +157,16 @@ public:
         DirtCollider collider = DIRT_NONE;
         bool fallen = false;
         double strain = 0;
+        double down = 0;  // seconds since it fell (counted while `linger` is set)
     };
+    /// The game's fallen trees do not stay in the way: `linger` seconds after a tree has fallen it fades out over FADE seconds,
+    /// then it is gone, its pieces, its stump and their bodies. 0 (the browser's): they stay.
+    double linger = 0;
+    static constexpr double FADE = 2.5;
+    /// How much of a fallen tree is left to see: 1 whole, 0 gone.
+    double seen(int ti) const {
+        return linger > 0 ? three::clamp(1 - (state[size_t(ti)].down - linger) / FADE, 0, 1) : 1;
+    }
 
     std::vector<Tree> trees;
     std::vector<State> state;
@@ -254,7 +264,11 @@ public:
         prev_bucket_.resize(hitters.size());
         for (size_t k = 0; k < hitters.size(); ++k) step_one(dt, hitters[k], k);
         break_logs(dt);
+        if (linger > 0) clear_fallen(dt);
     }
+
+    /// Tree `ti` goes over towards (dx, dz), as if pushed.
+    void topple(int ti, double dx, double dz) { fell(ti, dx, dz); }
 
     /// A saved game's: tree `ti` is no longer standing (its pieces follow, restore_piece).
     bool restore_fallen(int ti) {
@@ -336,6 +350,7 @@ private:
     std::unordered_map<int, std::vector<int>> grid_;
     std::vector<std::pair<DirtBody, Motion>> motion_;
     std::vector<uint64_t> smashed_;
+    std::vector<int> ticked_;
     std::map<DirtCollider, Pass> passing_;
     int step_no_ = 0;
     bool end_grain_made_ = false;  // woodcut.ts capMat, made at the first torn end
@@ -676,6 +691,21 @@ private:
         at.apply_quaternion(rot).add(pos);
         chips.burst(at, 18, 1.3, random_);
         ++broken;
+    }
+
+    /// The fallen trees' time runs; those faded out are taken away.
+    void clear_fallen(double dt) {
+        int last = -1;  // a tree's pieces may stand apart in the list: each tree's clock once a step
+        ticked_.clear();
+        for (const auto& pc : pieces)
+            if (pc.tree != last && std::find(ticked_.begin(), ticked_.end(), pc.tree) == ticked_.end()) ticked_.push_back(last = pc.tree);
+        for (int ti : ticked_) state[size_t(ti)].down += dt;
+        for (size_t i = pieces.size(); i-- > 0;) {
+            if (state[size_t(pieces[i].tree)].down < linger + FADE) continue;
+            const DirtBody body = pieces[i].body;
+            remove_piece(i);
+            if (body != DIRT_NONE) must(phys_.remove_body(body));
+        }
     }
 
     void remove_piece(size_t i) {

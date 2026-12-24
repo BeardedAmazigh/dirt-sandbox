@@ -14,6 +14,7 @@
 #include "sim/world.hpp"
 #include "terrain/mapgen.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -159,6 +160,26 @@ int main(int argc, char** argv) try {
     mapgen::use_highland(true);
     Game a(jobs, models, own);
     a.run(0.5);
+    {   // The game's fallen trees fade out and go, bodies and all; the standing ones stay.
+        auto& F = *a.forest;
+        int ti = 0;
+        while (F.state[size_t(ti)].collider == DIRT_NONE) ++ti;
+        const auto t = F.trees[size_t(ti)];
+        const int x = int(sim::World::Terrain::to_grid(t.x)), z = int(sim::World::Terrain::to_grid(t.z));
+        const auto bodies_before = a.world->physics().counts()->bodies;
+        F.linger = 2;
+        for (int b = -6; b <= 6; ++b)
+            for (int c = -6; c <= 6; ++c) (void)a.world->terrain().take(x + c, z + b, 1.2);
+        F.on_surface_changed(a.world->terrain(), x - 9, z - 9, x + 9, z + 9);
+        const size_t down = size_t(std::count_if(F.state.begin(), F.state.end(), [](const auto& s) { return s.fallen; }));
+        expect(down >= 1 && F.pieces.size() >= down && F.seen(ti) == 1, "a tree undermined falls (trees)", double(down));
+        a.run(2 + 1.25);
+        expect(F.seen(ti) > 0.3 && F.seen(ti) < 0.7 && !F.pieces.empty(), "it fades out bit by bit (left to see)", F.seen(ti));
+        a.run(1.6);
+        expect(F.pieces.empty() && a.world->physics().counts()->bodies == bodies_before, "then it is gone, its bodies too (pieces left)", double(F.pieces.size()));
+        expect(size_t(std::count_if(F.state.begin(), F.state.end(), [](const auto& s) { return s.fallen; })) == down, "and no standing tree with it", double(down));
+        F.linger = 0;
+    }
     // Work: the bulldozer pushes and rips in the meadow, the excavators dig where they are put, a lorry is driven through
     // trees, a truck carries earth and tips a little, the crane sets up, the backhoe turns its seat round.
     a.put("dozer BZ-72", -12, -44, 2.36);

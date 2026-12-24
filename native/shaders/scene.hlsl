@@ -739,6 +739,7 @@ struct TreeOut {
     float3 normal : NORMAL;
     float3 colour : COLOR;
     nointerpolation float kind : KIND;  // rocks_vs: 0 rock, 1 a fallen tree's piece, 2 end grain, 3 a chip
+    nointerpolation float fade : FADE;  // rocks_vs: 0 whole .. 1 gone (a fallen tree on its way out)
 };
 
 [RootSignature(RS)]
@@ -755,6 +756,7 @@ TreeOut trees_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     o.normal = float3(v.n.x * c + v.n.z * sn, v.n.y, -v.n.x * sn + v.n.z * c);
     o.colour = v.c * b.rgb;
     o.kind = 0;
+    o.fade = 0;
     o.pos = mul(float4(o.world, 1), view_proj);
     return o;
 }
@@ -805,6 +807,7 @@ TreeOut rocks_vs(uint id : SV_VertexID, uint instance : SV_InstanceID) {
     o.normal = float3(dot(r0.xyz, v.n), dot(r1.xyz, v.n), dot(r2.xyz, v.n));  // uniform scale: normalised later
     o.colour = ck.w == 2 ? v.c : v.c * ck.rgb;
     o.kind = ck.w;
+    o.fade = clip.z;
     o.pos = mul(float4(o.world, 1), view_proj);
     return o;
 }
@@ -850,7 +853,7 @@ Targets rocks_ps(TreeOut i) {
         if (dot(n, eye - i.world) < 0) n = -n;  // DoubleSide
     } else if (i.kind == 1) rough = 0.85;
     Targets o;
-    o.colour = float4(fogged(lit_standard(albedo, n, rough, i.world, sun_shadow(i.world, n)), i.world), 1);
+    o.colour = float4(fogged(lit_standard(albedo, n, rough, i.world, sun_shadow(i.world, n)), i.world), 1 - i.fade);
     o.what = i.kind == 0 ? 5 : 4;
     o.normal = outline_normal(n, 1);
     return o;

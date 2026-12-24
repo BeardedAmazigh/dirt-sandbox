@@ -207,6 +207,8 @@ add_test(NAME app_smoke_map COMMAND dirt_native --smoke 120 --warp --map --repor
 # The highland lake (docs/NATIVE_MISSION.md) from afar: its water held up in the basin, the ridge and the slope to
 # the river, drawn.
 add_test(NAME app_smoke_fall COMMAND dirt_native --smoke 150 --warp --look -185 -207 --look-dist 38 --look-from 8 14 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_fall.json)
+# The ridge of rock across the canal's way, some of the trees by it felled and half faded out.
+add_test(NAME app_smoke_ridge COMMAND dirt_native --smoke 150 --warp --look -104 -100 --look-dist 34 --look-from 20 26 --fell 26 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_ridge.json)
 add_test(NAME app_smoke_cliffs COMMAND dirt_native --smoke 150 --warp --look -190 -225 --look-dist 120 --look-from 35 16 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_cliffs.json)
 add_test(NAME app_smoke_lake COMMAND dirt_native --smoke 150 --warp --look -150 -95 --look-dist 140 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_lake.json)
 # Phase 7.2: the benchmark's nine scenarios, shortened (their scripts run and the report is written; WARP timings

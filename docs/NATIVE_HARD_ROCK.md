@@ -6,7 +6,10 @@ The game's map (`mapgen`, highland) has bare grey rock again: cliffs, ribs and o
 with earth between and over them. About a seventh of the map is bare rock, and three fifths of its steep ground.
 
 - Where it is comes from `rockness()` (steepness, height, noise). Its foot goes on under the earth beside it, ever deeper;
-  away from it the ground can still be dug everywhere. None lies along the mission's suggested canal, nor within 6 m of it.
+  away from it the ground can still be dug everywhere. 
+- A ridge of it (`ridge_depth()`) runs all round the lake, 25 to 35 m out from the shore, its top over the lake's level. On the
+  river's side it shows in outcrops, one of them on the mission's suggested way, with a little earth over it between them. It has
+  no gap: whatever way a canal is taken, rock has to be broken (about 8 m across, 50 m3, on the suggested way).
 - No bucket, blade or ripper takes rock. The rock breaker does.
 - It is drawn in flat facets, pale edges and moss on its ledges (`scene.hlsl`, `ground_ps`).
 
@@ -33,10 +36,16 @@ map; then the oldest pieces are used again.
 (`scenery/waterfall.hpp`, `fall_ps`). The lake's level is held by the water simulation itself, out to near the shore
 (`water_init.cpp`), so a canal cut wide open does not lower it.
 
+## Fallen trees
+
+A tree that has come down (driven through, pushed, undermined) lies for 6 s, fades out over 2.5 s and is gone: its pieces, its
+stump and their bodies (`Forest::linger`). Standing trees are never touched. On the browser's map (`--browser-map`) they stay, as
+in the browser game.
+
 ## Limits
 
 - Multiplayer: the ground broken is the same for everybody, but the loose pieces are on the host's screen only, as the boulders'
-  movements always were. Both players need the same download (`kVersion` 6).
+  movements always were. Both players need the same download (`kVersion` 7).
 - Saved games of earlier versions do not load: the map is another.
 
 ## Checks

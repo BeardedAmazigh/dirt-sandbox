@@ -32,6 +32,7 @@ struct Options {
     std::optional<std::pair<double, double>> look;  // --look X Z: the camera's target there (default: the trench)
     bool mission = false;       // --mission: the mission in a smoke run too (it is on in play on the highland map)
     bool map_open = false;      // --map: the full map open from the start (for its picture in a smoke run)
+    double fell = 0;            // --fell R: with --look, every other tree within R m of there goes over at once, to fade out soon after
     double look_dist = 0;       // --look-dist D: with --look, the camera D m away (a landscape view: no machines asked for)
     std::optional<double> look_yaw, look_pitch;  // --look-from: degrees
     std::string machine;        // --machine NAME: the machine the player starts with (Driven's names, "trencher"...)

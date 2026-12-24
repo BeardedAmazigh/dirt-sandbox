@@ -1,6 +1,6 @@
 // Hard rock in the game (scenery/breaking.hpp): no machine digs it, the rock breaker breaks it into pieces of every size,
 // buckets scoop them up and trucks carry and tip them; and each machine goes back to the hangar (Driven::to_hangar).
-// Usage: dirt_rock_tests <the game's own models' dir> <the other models' dir> [--verbose] [--only breaker|scoop|haul|hangar]
+// Usage: dirt_rock_tests <the game's own models' dir> <the other models' dir> [--verbose] [--only breaker|ridge|scoop|haul|hangar]
 #include "core/jobs.hpp"
 #include "machines/driven.hpp"
 #include "machines/fleet.hpp"
@@ -183,6 +183,30 @@ void breaker(Game& g) {
     expect(fast < 3, "then everything lies still (fastest, m/s)", fast);
 }
 
+/// The ridge across the canal's way (mapgen's ridge_depth), broken from the river's side of it.
+void ridge(Game& g) {
+    std::printf("the ridge across the canal\n");
+    auto& T = g.world->terrain();
+    const double cx = -107, cz = -101, yaw = std::atan2(-4.0, -6.0);
+    double crest = -1e9;
+    for (double u = -3; u <= 3; u += 0.25) crest = std::max(crest, T.rock_at(cx + u * std::sin(yaw), cz + u * std::cos(yaw)));
+    expect(crest > mapgen::lake_at(cx, cz).level + 0.5, "it stands over the lake (m)", crest - mapgen::lake_at(cx, cz).level);
+    g.put("breaker", cx - 6.4 * std::sin(yaw), cz - 6.4 * std::cos(yaw), yaw);
+    const size_t b = g.find("breaker");
+    g.driven->select(b);
+    auto& m = *g.driven->at(b).excavator;
+    g.run(2);
+    g.run(0.2, {.aux1 = 1});
+    const double had = g.breaking->broken;
+    for (int k = 0; k < 6; ++k) {
+        g.run(3, {.boom = -0.5});
+        g.run(0.6, {.boom = 0.8});
+        g.run(0.7, {.swing = k % 2 ? -0.6 : 0.6, .stick = k % 2 ? 0.4 : 0});
+    }
+    g.run(0.2, {.aux1 = -1});
+    expect(g.breaking->broken - had > 1, "26 s of work on it (m3 broken)", g.breaking->broken - had);
+    expect(m.root.e[5] > 0.9, "the machine stands upright", m.root.e[5]);
+}
 void scoop(Game& g) {
     std::printf("buckets pick rocks up\n");
     auto& T = g.world->terrain();
@@ -372,6 +396,7 @@ int main(int argc, char** argv) try {
     core::Jobs jobs;
     Game g(jobs, own, models);
     if (only.empty() || only == "breaker") breaker(g);
+    if (only.empty() || only == "ridge") ridge(g);
     if (only.empty() || only == "scoop") scoop(g);
     if (only.empty() || only == "haul") haul(g);
     if (only.empty() || only == "hangar") hangar(g);

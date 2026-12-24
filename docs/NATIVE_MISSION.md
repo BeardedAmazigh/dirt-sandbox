@@ -40,6 +40,7 @@ browser. `dirt_native --browser-map` runs the game on the browser's map, for exa
 | The lake stands at least 2.5 m above the river's highest level | +3.16 m against +0.12 m |
 | Until a canal is cut, the lake's water stays in its basin (a flood fill at the lake's level) | stays within lakeD 1.10 |
 | The cheapest canal (3 m wide, floor 0.5 m below the lake's level) | 281 m from the south-east shore to the river, 134 m of it cut, at most 2.22 m deep, about 530 m³ |
+| Rock across it (docs/NATIVE_HARD_ROCK.md) | a ridge all round the lake without a gap: 8 m of rock, about 50 m³, on the cheapest way |
 
 `dirt_highland_tests --tune lift full end rim rim0 rim1 wall` tries other shapes; `--dump FILE` writes the 1 m
 heights. The Windows smoke run `app_smoke_lake` draws the lake from 140 m away (`ci_lake_frame.bmp` on the

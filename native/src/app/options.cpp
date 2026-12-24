@@ -66,6 +66,10 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
             ok = num(x) && num(z);
             if (ok) o.look = std::pair{x, z};
         }
+        else if (a == "--fell" && i + 1 < argc) {
+            o.fell = std::strtod(argv[++i], nullptr);
+            ok = o.fell > 0 && o.fell <= 100;
+        }
         else if (a == "--look-dist") {
             ok = i + 1 < argc;
             if (ok) {

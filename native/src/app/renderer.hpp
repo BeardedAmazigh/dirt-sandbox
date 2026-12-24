@@ -181,7 +181,7 @@ private:
     std::array<gpu::Resource, 4> index_;
     std::array<uint32_t, 4> index_count_{};
     gpu::Pipeline sky_, ground_, water_, grains_, composite_, ground_shadow_, grains_shadow_, trees_, trees_shadow_, rocks_,
-        rocks_shadow_, far_, fall_, machines_, machines_double_, glass_, glass_double_, machines_shadow_;
+        rocks_shadow_, rocks_fading_, far_, fall_, machines_, machines_double_, glass_, glass_double_, machines_shadow_;
     gpu::Resource hdr_, what_, depth_, shadow_, normals_;
     std::optional<gpu::DescriptorHeap> rtv_, dsv_;
     // The native view's own effects (post.hlsl): the obscurance at half the scene's size, two glow textures at an
@@ -214,6 +214,7 @@ private:
     struct RockBound {
         float x, y, z, r;
         uint32_t variant;
+        float seen = 1;  // below 1: fading out, drawn blended
     };
     std::vector<Mesh> rock_meshes_;
     std::vector<float> rock_reach_;       // per shape: its farthest vertex from its origin
@@ -235,7 +236,7 @@ private:
     float* rock_map_ = nullptr;
     uint32_t rocks_moved_ = 0;            // regions still to rewrite
     void add_rock(std::vector<RockBound>& bounds, std::vector<float>& inst, uint32_t variant, double size, double x, double y, double z,
-                  const scenery::Quat& q, const std::array<float, 3>& colour, float kind = 0, float y0 = -1e30f, float y1 = 1e30f);
+                  const scenery::Quat& q, const std::array<float, 3>& colour, float kind = 0, float y0 = -1e30f, float y1 = 1e30f, float seen = 1);
     // Machines: the fleet's rigs, each mesh's vertices (in the models' vertex buffer), and per draw its
     // placements' instances (scene.hlsl machines_vs) in a buffer of their own. Pass: 0 opaque, 1 opaque from
     // both sides, 2 glass, 3 glass from both sides.

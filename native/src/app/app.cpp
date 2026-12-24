@@ -431,6 +431,15 @@ std::expected<void, std::string> App::init_world() {
             forest_ = std::make_unique<scenery::Forest>(sim_->physics(), sim_->terrain(), renderer_->trees(), *veg, [this] {
                 return std::uniform_real_distribution<double>(0, 1)(random_);
             });
+            if (mapgen::highland()) forest_->linger = 6;
+            if (opt_.look && opt_.fell > 0) {
+                forest_->linger = 1;
+                bool other = false;
+                for (size_t i = 0; i < forest_->trees.size(); ++i) {
+                    const auto& t = forest_->trees[i];
+                    if (std::hypot(t.x - opt_.look->first, t.z - opt_.look->second) < opt_.fell && (other = !other)) forest_->topple(int(i), 1, 0.4);
+                }
+            }
         } catch (const std::exception& e) {
             return std::unexpected(std::string("forest: ") + e.what());
         }

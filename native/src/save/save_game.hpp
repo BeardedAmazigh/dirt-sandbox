@@ -34,7 +34,7 @@
 
 namespace save {
 
-constexpr uint16_t kFileVersion = 2;  // 2: rock broken up, the rock breaker
+constexpr uint16_t kFileVersion = 3;  // 2: rock broken up, the rock breaker; 3: rock across the canal
 constexpr int kSlots = 6;
 
 /// What the menu shows of a save, and what goes back into the app's own hands.

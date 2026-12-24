@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
         check(!reached_river && !reached_edge, "until a canal is cut, the lake's water stays in its basin");
         check(end >= 0 && cut >= 60, "a canal needs at least 60 m of cutting");
         check(vol > 400 && vol < 6000, "the cheapest canal is 400 to 6000 m3 of digging");
-        // Hard rock (mapgen build_map): bare on a good part of the steep ground and none of the country a canal goes through,
+        // Hard rock (mapgen build_map): bare on a good part of the steep ground with a ridge across any way a canal can take,
         // buried ever deeper beside it, never dug, only broken.
         terrain::Terrain t{terrain::PlainStore{mapgen::build_map()}};
         using T = terrain::Terrain;
@@ -149,12 +149,39 @@ int main(int argc, char** argv) {
         check(shallow < level_ground / 12, "nearly all of the level ground can be dug deep");
         check(made == 0, "no rock on made ground");
         {
-            bool clear = true;
+            // The ridge across the canal's way: with every bit of earth dug away, the rock alone still holds the lake.
+            int to_break = 0;
+            double rock_volume = 0;
             for (int i = end; i >= 0; i = from[i]) {
-                const size_t k = t.index(int(T::to_grid(cx(i % G))), int(T::to_grid(cx(i / G))));
-                clear = clear && t.rock(k) < h[i] - 6;
+                const double over = t.rock(t.index(int(T::to_grid(cx(i % G))), int(T::to_grid(cx(i / G))))) - floor_;
+                if (over > 0) { ++to_break; rock_volume += W * over; }
             }
-            check(clear, "and none within 6 m under the canal's way");
+            std::printf("%d m of rock across the canal's way, %.0f m3 to break\n", to_break, rock_volume);
+            check(to_break >= 4 && to_break <= 22 && rock_volume > 15 && rock_volume < 160, "hard rock lies across the canal's way");
+            std::vector<uint8_t> seen(size_t(T::V) * T::V, 0);
+            std::vector<int> q;
+            const int s0 = int(T::to_grid(-168)), s1 = int(T::to_grid(-150));
+            q.push_back(int(t.index(s0, s1)));
+            seen[size_t(q[0])] = 1;
+            bool out = false;
+            double got = 0;
+            for (size_t k = 0; k < q.size(); ++k) {
+                const int ix = q[k] % T::V, iz = q[k] / T::V;
+                const double x = ix * 0.25 - 256, z = iz * 0.25 - 256;
+                got = std::max(got, mapgen::lake_at(x, z).d);
+                const auto r = mapgen::river_at(x, z);
+                if (std::fabs(r.sd) < r.half_w) { out = true; break; }
+                for (int d = 0; d < 4; ++d) {
+                    const int a = ix + dx[d], b = iz + dz[d];
+                    if (a < 0 || b < 0 || a >= T::V || b >= T::V) continue;
+                    const size_t j = t.index(a, b);
+                    if (seen[j] || t.rock(j) > level + 0.05) continue;
+                    seen[j] = 1;
+                    q.push_back(int(j));
+                }
+            }
+            std::printf("without any earth the lake would reach lakeD %.2f\n", got);
+            check(!out && got < 2.4, "no canal can be dug round it: the ridge has no gap");
         }
         check(wall >= 0 && t.take(wall % T::V, wall / T::V, 0.5) == 0, "no machine digs a rock wall");
         if (wall >= 0) {
