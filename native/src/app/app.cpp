@@ -901,7 +901,10 @@ int App::run() {
             }
             continue;
         }
-        ++frames_;
+        // A slow host's world has hardly moved in as many frames (two fixed steps each at most): the guest's last frames wait
+        // until its machine has had the time to drive there, 5 minutes at most.
+        if (opt_.smoke_frames > 60 && guest() && frames_ + 30 == opt_.smoke_frames && net_stats_.mine_moved <= 2.5 && net_wait_s_ < 300) net_wait_s_ += wall_ms / 1000.0;
+        else ++frames_;
         if (opt_.smoke_frames && guest() && frames_ == 20) {  // the host's machine is taken: another one of its type comes out
             for (const auto& p : net_->players())
                 if (p.id == 0 && p.machine >= 0) (void)take_machine(size_t(p.machine));
