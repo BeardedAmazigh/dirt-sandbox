@@ -152,8 +152,8 @@ private:
         owed_ += out;
         while (owed_ > VOLUME * next_ * next_ * next_) {
             owed_ -= VOLUME * next_ * next_ * next_;
-            const double a = r_() * 6.2832, far = REACH * (0.7 + 0.8 * r_()) + next_;
-            piece(t, p.x + std::cos(a) * far, p.z + std::sin(a) * far, next_, p);
+            const double a = r_() * 6.2832, out_by = REACH * (0.7 + 0.8 * r_()) + next_;
+            piece(t, p.x + std::cos(a) * out_by, p.z + std::sin(a) * out_by, next_, p);
             const double u = r_();
             next_ = PIECE_MIN + (PIECE_MAX - PIECE_MIN) * u * u;  // many small, some big
         }
