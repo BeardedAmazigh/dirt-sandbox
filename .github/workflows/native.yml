@@ -46,7 +46,7 @@ jobs:
       - name: Smoke report
         if: always()
         shell: bash
-        run: cat native/build/smoke_report.json native/build/smoke_machines.json native/build/smoke_drive.json native/build/smoke_garage.json native/build/smoke_low.json native/build/smoke_lake.json native/build/smoke_map.json native/build/smoke_mission.json native/build/smoke_save.json native/build/smoke_dozer72.json native/build/smoke_fullscreen.json native/build/smoke_net_host.json native/build/smoke_net_guest.json native/build/slump_bench.json native/build/water_bench.json native/build/bench_native_ci.json || true
+        run: cat native/build/smoke_report.json native/build/smoke_machines.json native/build/smoke_drive.json native/build/smoke_garage.json native/build/smoke_low.json native/build/smoke_lake.json native/build/smoke_map.json native/build/smoke_mission.json native/build/smoke_save.json native/build/smoke_dozer72.json native/build/smoke_breaker.json native/build/smoke_fall.json native/build/smoke_fullscreen.json native/build/smoke_net_host.json native/build/smoke_net_guest.json native/build/slump_bench.json native/build/water_bench.json native/build/bench_native_ci.json || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -66,6 +66,10 @@ jobs:
             native/build/smoke_excavator90.bmp
             native/build/smoke_dozer72.json
             native/build/smoke_dozer72.bmp
+            native/build/smoke_breaker.json
+            native/build/smoke_breaker.bmp
+            native/build/smoke_fall.bmp
+            native/build/smoke_cliffs.bmp
             native/build/smoke_fullscreen.json
             native/build/smoke_fullscreen_ui.bmp
             native/build/smoke_garage.json
@@ -111,6 +115,9 @@ jobs:
           cp native/build/smoke_trencher_ui.bmp ci_trencher_ui.bmp
           cp native/build/smoke_excavator90_ui.bmp ci_excavator90_ui.bmp
           cp native/build/smoke_dozer72_ui.bmp ci_dozer72_ui.bmp
+          cp native/build/smoke_breaker_ui.bmp ci_breaker_ui.bmp
+          cp native/build/smoke_fall.bmp ci_fall_frame.bmp
+          cp native/build/smoke_cliffs.bmp ci_cliffs_frame.bmp
           cp native/build/smoke_garage_ui.bmp ci_garage_ui.bmp
           cp native/build/smoke_garage_splash.bmp ci_splash.bmp
           cp native/build/smoke_lake.bmp ci_lake_frame.bmp
@@ -158,10 +165,12 @@ jobs:
           allows). Transporter: K/I ramps down/up; machines drive up onto the deck and ride along.
           Chain trencher: K lowers the boom (the chain starts), S backs away and digs, I raises it; J/L, U/O crumber.
           Heavy excavator: as the excavator, bigger and slower.
+          Rock breaker: as the excavator; U/O tilt the hammer, T starts it, G stops it. It breaks the grey rock that no
+          bucket digs, and the boulders, into pieces for the loader, the excavators and the trucks.
           Heavy bulldozer: as the dozers, and B/N ripper up/down, J/L its teeth's lean.
           Walking excavator: W/S walk, A/D turn on its four legs; its arm as the excavator's.
           It opens in the garage (pick a machine, DRIVE); Esc opens the menu (resume, garage, reset,
-          settings, sound, controls, quit). 1-4 gears, F cruise, R reset the machine, H help, M mute.
+          settings, sound, controls, quit). 1-4 gears, F cruise, R reset the machine, Shift+R back to the hangar, H help, M mute.
           Sound: the browser's field recordings (sounds/: keep it beside dirt_native.exe, credits inside).
           Mouse: drag to orbit, wheel to zoom. Keys: X contours, F1 overlay, F2 vsync, F11 or Alt+Enter full screen.
           Saved games: Esc, SAVE GAME (6 slots) and LOAD GAME, in single player; the garage loads them too. They
@@ -216,12 +225,44 @@ jobs:
           notes="Native engine preview from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}: the game's world and 3D view, the excavator, loaders, dozers, grader, dump trucks and cars driving (docs/NATIVE_PHASE6.md). ci_smoke_frame.bmp, ci_machines_frame.bmp and ci_driving_frame.bmp are the CI smoke runs' last frames (software GPU). Install: DirtSandboxNative-Setup.exe (for your Windows account, no administrator rights; Start menu and desktop shortcuts; uninstall from Installed apps). Or without installing: download dirt-native-windows.zip, unzip, run dirt_native.exe."
           nets=$(ls ci_net_*.bmp ci_splash.bmp 2>/dev/null || true)
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_dozer72_ui.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp ci_save_ui.bmp $nets --clobber
+            gh release upload "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_dozer72_ui.bmp ci_breaker_ui.bmp ci_fall_frame.bmp ci_cliffs_frame.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp ci_save_ui.bmp $nets --clobber
             gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"
           else
-            gh release create "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_dozer72_ui.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp ci_save_ui.bmp --prerelease --target "$GITHUB_SHA" \
+            gh release create "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_dozer72_ui.bmp ci_breaker_ui.bmp ci_fall_frame.bmp ci_cliffs_frame.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp ci_save_ui.bmp --prerelease --target "$GITHUB_SHA" \
               --title "Native engine preview (Windows)" --notes "$notes"
           fi
+
+  pictures:
+    # A few views of the game on the software GPU, small, in the job's log: seen long before the whole suite is through.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+      - name: Build the game
+        run: |
+          cmake -S native -B native/build -A x64 -DDIRT_BUILD_APP=ON
+          cmake --build native/build --config Release --parallel --target dirt_native
+      - name: Views
+        shell: pwsh
+        run: |
+          ctest --test-dir native/build -C Release --output-on-failure --timeout 900 -j 2 -R "app_smoke_(fall|cliffs|breaker|machines|lake)$"
+          Add-Type -AssemblyName System.Drawing
+          $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
+          $q = New-Object System.Drawing.Imaging.EncoderParameters 1
+          $q.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 72L
+          foreach ($n in 'fall', 'cliffs', 'breaker', 'machines', 'lake') {
+            $f = "native/build/smoke_$n.bmp"
+            if (-not (Test-Path $f)) { continue }
+            $a = [System.Drawing.Image]::FromFile((Resolve-Path $f))
+            $b = New-Object System.Drawing.Bitmap $a, 960, ([int](960 * $a.Height / $a.Width))
+            $m = New-Object System.IO.MemoryStream
+            $b.Save($m, $codec, $q)
+            $s = [Convert]::ToBase64String($m.ToArray())
+            Write-Output "PICTURE $n $($s.Length)"
+            for ($k = 0; $k -lt $s.Length; $k += 4000) { Write-Output ("P:$n" + ":" + $s.Substring($k, [Math]::Min(4000, $s.Length - $k))) }
+          }
 
   linux:
     # The portable part (the C ABI, browser parity, the diagnostic world) on a second compiler.
