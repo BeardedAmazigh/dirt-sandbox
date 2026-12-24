@@ -712,6 +712,22 @@ inline void BackhoeLoader::tyres(double dt, double throttle, bool parked) {
         }
     }
     if (!ib.empty()) must(phys_.apply_impulses(ib, imp, true));
+    if (planted) {
+        Bearing b;
+        for (const auto& s : st) b.add(phys_, s.normal, s.soil.mu, s.prop, s.point);
+        Stance g;
+        g.up = up;
+        g.fwd = Vec3{0, 0, 1};
+        g.right = Vec3{-1, 0, 0};
+        g.fwd.apply_quaternion(rot);
+        g.right.apply_quaternion(rot);
+        g.axle = Vec3{0, 0, find_wheel(false).local.z};
+        g.axle.apply_quaternion(rot).add(pos);
+        g.mass = must(phys_.read_mass_props(body))[0];
+        g.curve = js::tan(steer) / (find_wheel(true).local.z - find_wheel(false).local.z);
+        g.parked = !travelling && !(pushed && pushed->being_pushed(body));
+        stands = Standing{b, g};
+    }
 }
 
 /// T: each leg slides down until its pad bears and the rear tyre on its side is just off the ground. G: both come up.
@@ -803,7 +819,11 @@ inline void BackhoeLoader::weights(double dt) {
 /// Loose things and other machines the bucket meets push back on the machine; true when the rams stall.
 inline bool BackhoeLoader::tool_react(BackhoeTool& t, double dt) {
     bool stall = false;
-    PropPush p = t.plates.empty() ? prop_push(phys_, t.collider) : prop_push(phys_, t.plates);
+    // The game's: rocks lying in a bucket only weigh on the arm.
+    Carried carried;
+    if (!t.plates.empty()) carried = carried_in(phys_, *t.h, t.plates);
+    if (carried.weight > 0) impulse(Vec3{0, -three::jmin(carried.weight, 0.5 * t.force) * liftable() * dt, 0}, carried.at);
+    PropPush p = t.plates.empty() ? prop_push(phys_, t.collider) : prop_push(phys_, t.plates, &carried);
     if (p.imp.length_sq() > 1e-6) stall = ram_reaction(p.imp.divide_scalar(three::jmax(dt, 1e-4)), p.at, dt, t.force) || stall;
     const Mat4& m = rig.rig.at(t.group).world;
     t.shape[0].pos = world_pos(m);

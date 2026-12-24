@@ -1,6 +1,6 @@
 // Hard rock in the game (scenery/breaking.hpp): no machine digs it, the rock breaker breaks it into pieces of every size,
 // buckets scoop them up and trucks carry and tip them; and each machine goes back to the hangar (Driven::to_hangar).
-// Usage: dirt_rock_tests <the game's own models' dir> <the other models' dir> [--verbose] [--only breaker|ridge|scoop|haul|hangar]
+// Usage: dirt_rock_tests <the game's own models' dir> <the other models' dir> [--verbose] [--only breaker|ridge|scoop|slew|haul|hangar]
 #include "core/jobs.hpp"
 #include "machines/driven.hpp"
 #include "machines/fleet.hpp"
@@ -207,6 +207,66 @@ void ridge(Game& g) {
     expect(g.breaking->broken - had > 1, "26 s of work on it (m3 broken)", g.breaking->broken - had);
     expect(m.root.e[5] > 0.9, "the machine stands upright", m.root.e[5]);
 }
+/// The arm slews at its own speed whatever rock lies in the bucket: pieces of every size, wedged between its sides, a tonne
+/// or more of them, the arm drawn in or reaching out.
+void slew(Game& g) {
+    std::printf("the arm slews with broken rock in the bucket\n");
+    constexpr double CX = 60, CZ = 42, D = 57.29578;
+    int at = 0;
+    for (const std::string name : {"excavator", "excavator90"}) {
+        const bool big = name == "excavator90";
+        const size_t i = g.find(name);
+        g.driven->select(i);
+        g.put(name, big ? CX + 34 : CX - 32, CZ, 0);
+        auto& m = *g.driven->at(i).excavator;
+        auto go = [&](double boom, double stick, double bucket, double seconds) {
+            auto lever = [](double to, double now) { return std::clamp((to - now) / 4, -1.0, 1.0); };
+            for (int k = 0; k < int(seconds * 10); ++k) g.run(0.1, {.boom = lever(boom, m.boom_j.angle * D), .stick = lever(stick, m.stick_j.angle * D), .bucket = lever(bucket, m.bucket_j.angle * D)});
+        };
+        const auto& S = m.bucket_h.shape;
+        for (const double size : {0.2, 0.32, 0.45, 0.62}) {
+            const double roll = big ? -150 : -110;
+            go(25, -100, roll, at % 4 ? 5 : 7);
+            std::vector<DirtBody> mine;
+            for (int k = 0; k < (size < 0.25 ? 10 : size < 0.4 ? 5 : size < 0.5 ? 3 : 2); ++k) {
+                machines::Vec3 mid{S.cx, 0, 0};
+                for (const auto& p : S.hull) { mid.y += p.x / double(S.hull.size()); mid.z += p.y / double(S.hull.size()); }
+                mid.apply_matrix4(m.bucket_h.world);
+                if (auto* r = g.boulders->chip(mid.x + (k % 3 - 1) * 0.3, mid.y + 0.9 + size, mid.z, size, 0, -1.5, 0)) mine.push_back(r->body);
+                g.run(0.4);
+            }
+            // Reaching out, the bucket kept rolled in.
+            go(25, -75, roll + 5, 3);
+            g.run(1);
+            int in = 0;
+            double mass = 0;
+            for (const DirtBody b : mine) {
+                float c[3];
+                (void)g.world->physics().read_world_com(std::span(&b, 1), c);
+                if (!machines::lies_in(m.bucket_h, {c[0], c[1], c[2]})) continue;
+                ++in;
+                mass += (*g.world->physics().read_mass_props(b))[0];
+            }
+            double least = 1e9;
+            int stalls = 0;
+            for (const double way : {1.0, -1.0}) {
+                const double from = m.swing.angle;
+                for (int k = 0; k < 25; ++k) { g.run(0.1, {.swing = way}); stalls += (m.stalled_by & 2) != 0; }
+                least = std::min(least, std::fabs(m.swing.angle - from));
+                g.run(1.5);
+            }
+            const double free = m.swing.speed * 2.5 - 0.5 * m.swing.speed * m.swing.speed / m.swing.accel;
+            char what[160];
+            std::snprintf(what, sizeof what, "%s, %d pieces of %.2f m, %.1f t (stalls %d): slews", name.c_str(), in, size, mass / 1000, stalls);
+            expect(in > 0 && least > 0.95 * free, what, least / free);
+            go(25, -70, 10, 5);
+            for (const DirtBody b : mine)
+                for (size_t k = 0; k < g.boulders->items.size(); ++k)
+                    if (g.boulders->items[k].body == b) { g.boulders->remove(k); break; }
+            ++at;
+        }
+    }
+}
 void scoop(Game& g) {
     std::printf("buckets pick rocks up\n");
     auto& T = g.world->terrain();
@@ -291,6 +351,16 @@ void scoop(Game& g) {
         expect(in >= n / 2, name + " holds rocks in its bucket", in);
         g.run(1.5, {.swing = 0.7});
         g.run(1.5, {.swing = -0.7});
+        // Loaded, it slews as far as it does empty.
+        {
+            g.run(1);
+            const double from = m.swing.angle;
+            g.run(4, {.swing = 1});
+            const double turned = std::fabs(m.swing.angle - from), free = m.swing.speed * 4 - 0.5 * m.swing.speed * m.swing.speed / m.swing.accel;
+            expect(turned > 0.95 * free, name + " slews with rocks in its bucket (of what it does empty)", turned / free);
+            g.run(4, {.swing = -1});
+            g.run(0.6);
+        }
         expect(held() >= in - 1, name + " still holds them after swinging", held());
         go(25, -70, 10, 7);
         if (verbose) std::printf("    boom %.0f stick %.0f bucket %.0f\n", m.boom_j.angle * 57.3, m.stick_j.angle * 57.3, m.bucket_j.angle * 57.3);
@@ -398,6 +468,7 @@ int main(int argc, char** argv) try {
     if (only.empty() || only == "breaker") breaker(g);
     if (only.empty() || only == "ridge") ridge(g);
     if (only.empty() || only == "scoop") scoop(g);
+    if (only.empty() || only == "slew") slew(g);
     if (only.empty() || only == "haul") haul(g);
     if (only.empty() || only == "hangar") hangar(g);
     std::printf("rock: %s\n", bad ? "FAILED" : "all passed");

@@ -84,6 +84,7 @@ struct ChassisSpec {
     std::optional<double> corner_g, tyre_kt, relax, rear_grip, brake_front;
     bool traction = false;
     std::optional<double> abs_recover, abs_shear;
+    double coast = 0.3;  // how hard it brakes by itself in the game when the throttle is let go (of the brakes' force)
 };
 
 struct ChassisWheel {
@@ -363,6 +364,8 @@ inline void Chassis::tyres(double dt, const Input& in) {
     if (holding) hold_pedal_ = jmin(1, hold_pedal_ + dt / 0.4);
     else hold_pedal_ = jmax(0, hold_pedal_ - dt / (thr != 0 ? jmax(0.2, D.spool * 0.5) : 0.1));
     brake_pedal_ = jmax(against ? std::fabs(thr) : 0, hold_pedal_);
+    // The game's: the throttle let go, it slows down by itself (a heavy machine does not glide on).
+    if (planted && thr == 0 && !pushed_now) brake_pedal_ = jmax(brake_pedal_, spec_.coast);
     const double want = against || thr == 0 ? 0 : std::fabs(thr);
     torque_ = against ? 0 : torque_ + (want - torque_) * jmin(1, dt / D.spool);
     const double dirn = thr != 0 && !against ? sign(thr) : sign(vf);
@@ -567,6 +570,28 @@ inline void Chassis::tyres(double dt, const Input& in) {
         }
     }
     if (!ib.empty()) must(phys_.apply_impulses(ib, imp, true));
+    if (planted) {
+        Bearing b;
+        Stance g;
+        double rear = 0, at = 0;
+        for (const auto& s : st) {
+            b.add(phys_, s.normal, s.soil.mu, s.prop, s.point);
+            if (!s.w->front) { rear += s.w->local.z; ++at; }
+        }
+        rear /= jmax(1, at);
+        g.up = up;
+        g.fwd = Vec3{0, 0, 1};
+        g.right = Vec3{-1, 0, 0};
+        g.fwd.apply_quaternion(rot);
+        g.right.apply_quaternion(rot);
+        g.axle = Vec3{0, 0, rear};
+        g.axle.apply_quaternion(rot).add(pos);
+        g.mass = must(phys_.read_mass_props(body))[0];
+        g.curve = js::tan(steer) / (wheelbase - rear);
+        g.parked = holding && hold_pedal_ > 0.5;
+        g.settle = g.mass > 5000 ? 6 : 4;
+        stands = Standing{b, g};
+    }
     plough(pos, rot, up);
 }
 

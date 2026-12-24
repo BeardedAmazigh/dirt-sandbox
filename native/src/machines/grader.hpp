@@ -610,6 +610,22 @@ inline void MotorGrader::tyres(double dt, const Input& in) {
         }
     }
     if (!ib.empty()) must(phys_.apply_impulses(ib, imp, true));
+    if (planted) {
+        Bearing b;
+        for (const auto& s : st) b.add(phys_, s.normal, s.soil.mu, s.prop, s.point);
+        Stance g;
+        g.up = up;
+        g.fwd = Vec3{0, 0, 1};
+        g.right = Vec3{-1, 0, 0};
+        g.fwd.apply_quaternion(rot);
+        g.right.apply_quaternion(rot);
+        g.axle = Vec3{0, 0, 0};
+        g.axle.apply_quaternion(rot).add(pos);
+        g.mass = must(phys_.read_mass_props(body))[0];
+        g.curve = js::tan(steer) / wheelbase_;
+        g.parked = !travelling && !(pushed && pushed->being_pushed(body));
+        stands = Standing{b, g};
+    }
 }
 
 inline bool MotorGrader::machine_reaction(double dt) {

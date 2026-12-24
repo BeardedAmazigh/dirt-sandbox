@@ -20,6 +20,7 @@
 #include "machines/fleet.hpp"
 #include "machines/grader.hpp"
 #include "machines/loader.hpp"
+#include "machines/planted.hpp"
 #include "machines/recovery.hpp"
 #include "machines/transporter.hpp"
 #include "machines/trencher.hpp"
@@ -98,6 +99,7 @@ public:
             if (e.crane || e.recovery) part(name + " ropes", &world_origin);
             if (e.chassis) e.chassis->water_at = [&world](double x, double z) { return double(world.depth_at(x, z)); };
             e.machine->pushed = &pushed_;
+            e.machine->planted = mapgen::highland();
             const auto t = e.machine->translation();
             e.home = e.start = Vec3{t[0], t[1], t[2]};
             e.home_ground = world.terrain().height_at(t[0], t[2]);
@@ -227,6 +229,7 @@ public:
         for (size_t i = 0; i < list_.size(); ++i) {
             const bool remote = i < remote_on_.size() && remote_on_[i];
             list_[i].machine->step(dt, remote ? remote_[i] : i == active_ ? controls : idle);
+            hold_ground(phys_, *list_[i].machine, dt);
         }
     }
     /// Multiplayer (docs/NATIVE_MULTIPLAYER.md): machine i takes another player's controls from now on, in place of

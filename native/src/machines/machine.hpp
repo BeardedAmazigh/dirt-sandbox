@@ -10,7 +10,10 @@
 #include "sim/granular.hpp"
 #include "sim/three_math.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <array>
+#include <optional>
 #include <span>
 #include <cstdint>
 #include <stdexcept>
@@ -70,9 +73,12 @@ inline const std::vector<DirtContactPoint>& tool_contacts(dirt::Physics& phys, D
 struct PropPush {
     three::Vec3 imp, at;
 };
-inline PropPush prop_push(dirt::Physics& phys, DirtCollider c) {
+struct Carried;
+inline bool is_carried(const Carried* carried, DirtCollider c);
+inline PropPush prop_push(dirt::Physics& phys, DirtCollider c, const Carried* carried = nullptr) {
     PropPush r;
     for (const auto& k : tool_contacts(phys, c)) {
+        if (is_carried(carried, k.other)) continue;
         const double sgn = k.flipped ? -1 : 1, j = k.impulse;
         if (j <= 0) continue;
         r.imp.x -= double(k.normal[0]) * j * sgn;
@@ -130,10 +136,65 @@ inline std::vector<DirtCollider> hollow_bucket(dirt::Physics& phys, DirtBody bod
     }
     return out;
 }
-inline PropPush prop_push(dirt::Physics& phys, const std::vector<DirtCollider>& cs) {
+/// Whether a point (the middle of a rock) lies in a bucket: within its sides, inside its shell or heaped over its mouth.
+inline bool lies_in(const sim::Bucket& bucket, three::Vec3 p) {
+    const auto& S = bucket.shape;
+    const size_t n = S.hull.size();
+    if (!S.ok || n < 3) return false;
+    p.apply_matrix4(bucket.world.inverse());
+    if (std::fabs(p.x - S.cx) > S.half_w + 0.05) return false;
+    three::Vec2 mid{0, 0};
+    for (const auto& q : S.hull) mid.add(q);
+    mid.divide_scalar(double(n));
+    for (size_t k = 0; k < n; ++k) {
+        const three::Vec2 a = S.hull[k], b = S.hull[(k + 1) % n];
+        three::Vec2 in{-(b.y - a.y), b.x - a.x};
+        in.normalize();
+        if (in.x * (mid.x - a.x) + in.y * (mid.y - a.y) < 0) in.multiply_scalar(-1);
+        const double depth = in.x * (p.y - a.x) + in.y * (p.z - a.y);
+        if (depth < (int(k) == S.mouth_edge ? -0.7 * (S.half_w + 0.3) : -0.05)) return false;
+    }
+    return true;
+}
+/// Rocks lying in a bucket weigh on the machine (N, and where): they turn, rise and tip with the bucket, however hard its
+/// plates carry them along, so they never hold up the arm. `skip` gets their colliders.
+struct Carried {
+    double weight = 0;
+    three::Vec3 at;
+    std::vector<DirtCollider> skip;
+    bool has(DirtCollider c) const { return std::find(skip.begin(), skip.end(), c) != skip.end(); }
+};
+inline bool is_carried(const Carried* carried, DirtCollider c) { return carried && carried->has(c); }
+inline Carried carried_in(dirt::Physics& phys, const sim::Bucket& bucket, const std::vector<DirtCollider>& plates) {
+    Carried r;
+    std::vector<DirtCollider> seen;
+    for (DirtCollider c : plates)
+        for (const auto& k : tool_contacts(phys, c))
+            if (std::find(seen.begin(), seen.end(), k.other) == seen.end()) seen.push_back(k.other);
+    std::vector<DirtBody> bodies;
+    for (DirtCollider c : seen) {
+        DirtColliderInfo info{};
+        if (!phys.collider_info(std::span(&c, 1), std::span(&info, 1)) || info.body == DIRT_NONE || !info.dynamic) continue;
+        float com[3];
+        if (!phys.read_world_com(std::span(&info.body, 1), com)) continue;
+        const three::Vec3 p{com[0], com[1], com[2]};
+        if (!lies_in(bucket, p)) continue;
+        r.skip.push_back(c);
+        if (std::find(bodies.begin(), bodies.end(), info.body) != bodies.end()) continue;
+        bodies.push_back(info.body);
+        const auto m = phys.read_mass_props(info.body);
+        if (!m) continue;
+        r.at.add_scaled(p, (*m)[0]);
+        r.weight += (*m)[0];
+    }
+    if (r.weight > 0) r.at.multiply_scalar(1 / r.weight);
+    r.weight *= 9.81;
+    return r;
+}
+inline PropPush prop_push(dirt::Physics& phys, const std::vector<DirtCollider>& cs, const Carried* carried = nullptr) {
     PropPush r;
     for (DirtCollider c : cs) {
-        const PropPush p = prop_push(phys, c);
+        const PropPush p = prop_push(phys, c, carried);
         if (p.imp.length_sq() == 0) continue;
         r.imp.add(p.imp);
         r.at = p.at;
@@ -299,6 +360,36 @@ inline void place_tool(dirt::Physics& phys, DirtBody b, const Mat4& m) {
     if (auto r = phys.set_poses(std::span(&b, 1), d, true); !r) throw std::runtime_error("machine: " + r.error().message);
 }
 
+/// What bears a machine this step, summed over its wheels or shoes.
+struct Bearing {
+    double load = 0, grip = 0;  // N; the load times each one's friction
+    Vec3 under{0, 0, 0};        // what it stands on moves so (times the load)
+    void add(dirt::Physics& phys, double normal, double mu, DirtCollider on, const Vec3& at) {
+        if (normal <= 0) return;
+        load += normal;
+        grip += normal * mu;
+        if (on != DIRT_NONE) under.add_scaled(surface_vel(phys, on, at), normal);
+    }
+};
+
+struct Stance {
+    Vec3 up, fwd, right;
+    Vec3 axle;             // the middle of the axle that does not steer (or of the tracks), in the world
+    double mass = 0;       // kg
+    double curve = 0;      // wheels: how much it turns over a metre driven (rad/m, left positive)
+    bool tracks = false;
+    double turn = 0;       // tracks: the turning the belts give (rad/s)
+    double turn_accel = 6; // how fast it takes up a turn (rad/s²)
+    bool parked = false;
+    double settle = 6;     // how fast its rocking dies away (1/s)
+    bool walks = false;    // legs: it goes at `pace` (m/s) and stands level, whichever feet are down
+    double pace = 0;
+};
+struct Standing {
+    Bearing bearing;
+    Stance stance;
+};
+
 class Machine {
 public:
     virtual ~Machine() = default;
@@ -333,6 +424,10 @@ public:
     Mat4 root;  // the machine's frame in the world (the browser's root group), from the body's pose
     /// The world's register of machines pushed by tools (machineContact.ts beingPushed); null: none.
     PushedRegistry* pushed = nullptr;
+    /// The game's: it holds the ground as its weight should have it (planted.hpp). Off: the browser's ride.
+    /// It stands so this step (set by its wheels or tracks); held at the step's end, when its arm and tools have pushed too.
+    bool planted = false;
+    std::optional<Standing> stands;
     /// The world's tyre and track prints (traces.ts `traces`); null: none printed.
     Traces* traces = nullptr;
 };

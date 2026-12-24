@@ -65,6 +65,7 @@ public:
     };
 
     double speed = 0;
+    bool steady = false;  // the game's: the body goes on evenly over its feet, hardly swaying from one to the next (planted.hpp)
     double forward_scale = 1, back_scale = 1;  // its walking speed over the browser's
     int footfalls = 0;
     double tip_base = 0;
@@ -112,6 +113,9 @@ public:
     static constexpr double top_speed() { return legs_detail::WALK.speed; }
     const std::vector<State>& feet() const { return legs_; }
     double phase() const { return phase_; }
+    /// The speed it walks at now (m/s) and turns at (rad/s).
+    double pace() const { return cmd_v_; }
+    double turning() const { return cmd_w_; }
 
     /// Every foot down where it belongs under the body (after a teleport or reset).
     void reset() {
@@ -159,6 +163,11 @@ public:
         for (const auto& l : legs_) {
             if (!l.planted) continue;
             Vec3 f = foot_local(l, pos, q_inv);
+            if (steady) {  // as seen from above: leaning with a slope does not have it step on the spot for ever
+                Quat yi = yaw_q;
+                f = l.foot;
+                f.sub(pos).apply_quaternion(yi.invert());
+            }
             f.y = 0;
             if (f.distance_to(l.home) > RECENTRE) { off = true; break; }
         }
@@ -169,9 +178,10 @@ public:
         Vec3 shift{machine_com.x - centre_.x, 0, machine_com.z - centre_.z};
         if (shift.length() > 0.7 * K) set_length(shift, 0.7 * K);
         Vec3 sway = sway_at(phase_);
-        sway.sub(shift).multiply_scalar(sway_on_);
+        const double sways = steady ? 0.25 : 1;
+        sway.multiply_scalar(sways).sub(shift).multiply_scalar(sway_on_);
         Vec3 sway_vel = sway_at(std::fmod(phase_ + rate * dt, 1.0));
-        sway_vel.sub(sway_at(phase_)).multiply_scalar(sway_on_ / dt).apply_quaternion(yaw_q);
+        sway_vel.sub(sway_at(phase_)).multiply_scalar(sways * sway_on_ / dt).apply_quaternion(yaw_q);
         dbg_sway = sway;
         dbg_phase = phase_;
 

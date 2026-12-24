@@ -347,7 +347,11 @@ private:
     void arm_forces(double dt);
     /// propReaction: boulders and logs the bucket pushes push back, through the rams (capped: relief valves).
     bool prop_reaction(double dt) {
-        PropPush p = bucket_plates_.empty() ? prop_push(phys_, bucket_collider) : prop_push(phys_, bucket_plates_);
+        // The game's: rocks lying in the bucket only weigh on the arm.
+        Carried carried;
+        if (!bucket_plates_.empty()) carried = carried_in(phys_, *bucket_h_, bucket_plates_);
+        if (carried.weight > 0) impulse(Vec3{0, -three::jmin(carried.weight, loader_detail::MASS.arm * 9.81 * 2) * liftable() * dt, 0}, carried.at);
+        PropPush p = bucket_plates_.empty() ? prop_push(phys_, bucket_collider) : prop_push(phys_, bucket_plates_, &carried);
         if (p.imp.length_sq() < 1e-6) return false;
         return arm_reaction(p.imp.divide_scalar(three::jmax(dt, 1e-4)), p.at, dt);
     }
@@ -546,6 +550,22 @@ inline void WheelLoader::tyres(double dt, const Input& in) {
         }
     }
     if (!ib.empty()) must(phys_.apply_impulses(ib, imp, true));
+    if (planted) {
+        Bearing b;
+        for (const auto& s : st) b.add(phys_, s.normal, s.soil.mu, s.prop, s.point);
+        Stance g;
+        g.up = up;
+        g.fwd = Vec3{0, 0, 1};
+        g.right = Vec3{-1, 0, 0};
+        g.fwd.apply_quaternion(rot);
+        g.right.apply_quaternion(rot);
+        g.axle = Vec3{0, 0, first(false).local.z};
+        g.axle.apply_quaternion(rot).add(pos);
+        g.mass = must(phys_.read_mass_props(body))[0];
+        g.curve = js::sin(steer) / (first(true).local.z * js::cos(steer) - first(false).local.z);
+        g.parked = !travelling && !(pushed && pushed->being_pushed(body));
+        stands = Standing{b, g};
+    }
 }
 
 inline void WheelLoader::arm_forces(double dt) {

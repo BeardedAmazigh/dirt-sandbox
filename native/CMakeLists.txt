@@ -335,10 +335,16 @@ add_executable(dirt_arm_tests tests/arm_tests.cpp)
 target_link_libraries(dirt_arm_tests PRIVATE dirt_sim dirt_models)
 add_test(NAME arms_ex22 COMMAND dirt_arm_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --only excavator)
 add_test(NAME arms_ex90 COMMAND dirt_arm_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --only excavator90)
+# How every machine of the game rides: driven, turned, let go, across a hillside, parked there.
+add_executable(dirt_ride_tests tests/ride_tests.cpp)
+target_link_libraries(dirt_ride_tests PRIVATE dirt_sim dirt_models)
+foreach(part 0 1 2)
+  add_test(NAME ride_${part} COMMAND dirt_ride_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --part ${part}/3)
+endforeach()
 # Hard rock: broken by the rock breaker, scooped up, carried and tipped; and the machines' way back to the hangar.
 add_executable(dirt_rock_tests tests/rock_tests.cpp)
 target_link_libraries(dirt_rock_tests PRIVATE dirt_sim dirt_models)
-foreach(part breaker ridge scoop haul hangar)  # one test each, so they run side by side
+foreach(part breaker ridge scoop slew haul hangar)  # one test each, so they run side by side
   add_test(NAME rock_${part} COMMAND dirt_rock_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --only ${part})
 endforeach()
 add_executable(dirt_excavator90_tests tests/excavator90_tests.cpp)

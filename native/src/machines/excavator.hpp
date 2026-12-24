@@ -185,6 +185,7 @@ private:
             legs->back_scale = spec.reverse_scale > 0 ? spec.reverse_scale : spec.travel_scale;
         }
         const double half_span = r.half_span, shoe_w = r.shoe_width;
+        half_span_ = half_span;
         const auto idl = r.idler, spr = r.sprocket;
         if (!walker) {
         tip_base_ = half_span + shoe_w / 2;
@@ -299,7 +300,11 @@ public:
         const float t[3] = {float(off.x), float(house_off_.y), float(off.z)}, rq[4] = {float(sq.x), float(sq.y), float(sq.z), float(sq.w)};
         must(phys_.set_collider_local(house_collider, t, rq));
         sync_visual();
-        if (legs) legs->step(dt, in.throttle, travel_steer(in), machine_com());
+        if (legs) {
+            legs->steady = planted;
+            legs->step(dt, in.throttle, travel_steer(in), machine_com());
+            if (planted) stand_on_legs();
+        }
         else tracks(dt, in);
         arm_forces(dt);
         rising_ = spec.comes_up && in.boom > 0.05;
@@ -571,6 +576,7 @@ private:
         return {COMPACT, loose};
     }
 
+    void stand_on_legs();
     void tracks(double dt, const Input& in);
     void belly(const Vec3& pos, const Quat& rot, const Vec3& fwd, const Vec3& right, const Vec3& up);
     void work_ground(const Vec3& p, const Ground& g, double slip_speed, double slip_dir, const Vec3& fwd, const Vec3& right,
@@ -607,7 +613,7 @@ private:
     Terrain& terrain_;
     Grains& grains_;
     Vec3 tip_local_, mouth_local_, opening_local_;
-    double tip_base_ = 1.45, car_w_ = 0.9, shoe_width_ = 0.6, seg_len_ = 0.4, dig_scale_ = 1, cut_resist_ = 1, prev_pen_ = 0, bearing_ = 0;
+    double half_span_ = 1.15, tip_base_ = 1.45, car_w_ = 0.9, shoe_width_ = 0.6, seg_len_ = 0.4, dig_scale_ = 1, cut_resist_ = 1, prev_pen_ = 0, bearing_ = 0;
     std::array<double, 2> belt_cmd_{0, 0}, belt_target_{0, 0}, pl_{0, 0}, belt_hold_{0, 0};
     std::vector<Contact> contacts_;
     Vec3 prev_tip_;
@@ -619,6 +625,27 @@ private:
     std::vector<PushShape> push_shapes_;
     std::vector<DirtCollider> bucket_plates_;  // hollow()
 };
+
+/// The walker over the feet it has down (planted.hpp).
+inline void Excavator::stand_on_legs() {
+    Bearing b;
+    for (const auto& l : legs->feet())
+        if (l.planted) b.add(phys_, l.load, 0.72, DIRT_NONE, l.foot);
+    Stance g;
+    g.up = Vec3{0, 1, 0};
+    g.fwd = Vec3{0, 0, 1};
+    g.right = Vec3{-1, 0, 0};
+    const Quat rot = rotation();
+    for (Vec3* v : {&g.up, &g.fwd, &g.right}) v->apply_quaternion(rot);
+    g.axle = Vec3{pose_[0], pose_[1], pose_[2]};
+    g.mass = must(phys_.read_mass_props(body))[0];
+    g.tracks = g.walks = true;
+    g.pace = legs->pace();
+    g.turn = legs->turning();
+    g.turn_accel = 1;
+    g.settle = 5;
+    stands = Standing{b, g};
+}
 
 inline void Excavator::tracks(double dt, const Input& in) {
     using namespace excavator_detail;
@@ -786,6 +813,22 @@ inline void Excavator::tracks(double dt, const Input& in) {
     for (int si = 0; si < 2; ++si) slip[si] = slip_n[si] != 0 ? three::jmin(1, slip_sum[si] / slip_n[si]) : 0;
     for (int si = 0; si < 2; ++si)
         if (pn[si] != 0) track_print(terrain_, traces, track_key(body, si), px[si] / pn[si], pz[si] / pn[si], shoe_width_);
+    if (planted) {
+        Bearing b;
+        for (const auto& c : st) b.add(phys_, c.normal, 0.72, c.prop, c.point);
+        Stance g;
+        g.up = up;
+        g.fwd = fwd;
+        g.right = right;
+        g.axle = pos;
+        g.mass = must(phys_.read_mass_props(body))[0];
+        g.tracks = true;
+        // The tracks scrub round: a pivot turns slower than the belts run.
+        g.turn = 0.6 * (belt[1] - belt[0]) / (2 * half_span_);
+        g.turn_accel = 2.5;
+        g.parked = !travelling && std::fabs(belt[0]) + std::fabs(belt[1]) < 0.3;
+        stands = Standing{b, g};
+    }
     belly(pos, rot, fwd, right, up);
 }
 
@@ -926,6 +969,18 @@ inline bool Excavator::prop_reaction(double dt) {
             all.insert(all.end(), some.begin(), some.end());
         }
         std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.other < b.other; });
+    }
+    // The game's: rocks lying in the bucket only weigh on the arm.
+    Carried carried;
+    if (!bucket_plates_.empty()) {
+        carried = carried_in(phys_, bucket_h, bucket_plates_);
+        std::erase_if(all, [&](const auto& c) { return carried.has(c.other); });
+        if (carried.weight > 0) {
+            // (Up to what the arm itself weighs, and as the arm's weight goes, not so much that it throws the machine over.)
+            const double w = three::jmin(carried.weight, spec.arm_mass * 9.81) * liftable() * dt;
+            const float down[6] = {0, float(-w * (rising_ ? 0.5 : 1)), 0, float(carried.at.x), float(carried.at.y), float(carried.at.z)};
+            must(phys_.apply_impulses(std::span(&body, 1), down, true));
+        }
     }
     const auto& cs = bucket_plates_.empty() ? tool_contacts(phys_, bucket_collider) : all;
     for (size_t k = 0; k < cs.size();) {

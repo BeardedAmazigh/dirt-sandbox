@@ -14,6 +14,7 @@
 #pragma once
 
 #include "machines/chassis.hpp"
+#include "machines/tool_push.hpp"
 #include "machines/transporter_rig.hpp"
 #include "terrain/js_exp.hpp"
 #include "terrain/js_math.hpp"
@@ -390,6 +391,8 @@ private:
                 ft += (fmax * (1 - js::exp(-three::jmin(m, SAT))) * sign(jt_) + (m < SAT ? ((0.1 * fmax) / KT) * -vl : 0)) / SUB;
             }
             ft = three::clamp(ft, -fmax, fmax);
+            // The game's: the bogie follows the drawbar without skating (planted.hpp).
+            if (planted) ft = three::clamp(-(vl - 0.625 * 9.81 * dt * right.y) * contact_mass(BodyInertia::read(phys_, trailer), mid, right) / dt, -1.25 * fmax, 1.25 * fmax);
             // Along: rolling resistance, and the brakes with the tractor's (holding it still once stopped).
             fl = -TRAILER.roll * N * js::tanh(vf / 0.05);
             const double bmax = three::jmin(fmax, brake_pedal_ * TRAILER.brake);
@@ -397,6 +400,8 @@ private:
                 jl_ = three::clamp(jl_ + vf * dt, -bmax / TRAILER.hold, bmax / TRAILER.hold);
                 fl += three::clamp(-TRAILER.stiffness * vf - TRAILER.hold * jl_, -bmax, bmax);
             } else jl_ = 0;
+            if (planted && brake_pedal_ > 0.5 && std::fabs(vf) < 0.3)  // stopped, it does not drag the tractor along
+                fl = three::clamp(-(vf - 0.625 * 9.81 * dt * fwd.y) * contact_mass(BodyInertia::read(phys_, trailer), mid, fwd) / dt, -fmax, fmax);
         } else {
             jt_ = 0;
             jl_ = 0;

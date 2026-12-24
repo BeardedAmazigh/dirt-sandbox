@@ -221,7 +221,7 @@ private:
     double ground_ray(const Vec3& o, const Vec3& d, const Vec3& fwd, const Vec3& right, bool bottom) const;
     void clear_track_paths(const Vec3& pos, const Quat& rot, const Vec3& fwd, const Vec3& right, const Vec3& up, double dt);
     void steady(const Vec3& up);
-    void plant(const Vec3& up, const Vec3& fwd, const Vec3& right, const Vec3& ground_up, double load, bool parked, double dt);
+    void plant(const Vec3& up, const Vec3& fwd, const Vec3& right, const Vec3& ground_up, double load, bool parked, double dt, const Vec3& under);
     void belly(const Vec3& pos, const Quat& rot, const Vec3& fwd, const Vec3& right, const Vec3& up);
     void work_ground(const Vec3& p, const Ground& g, double slip_speed, double slip_dir, const Vec3& fwd, const Vec3& right,
                      double normal, double area, double dt);
@@ -436,7 +436,28 @@ inline void Crawler::tracks(double dt, const Input& in) {
         Vec3 n{-across, 1, -along};
         n.normalize().apply_quaternion(rot);
         off_ground(up.y > 0.55);
-        plant(up, fwd, right, n, load, !travelling, dt);
+        // Moving with what it stands on (a transporter's deck).
+        Bearing b;
+        for (const auto& c : st) b.add(phys_, c.normal, 1, c.prop, c.point);
+        if (load > 0) b.under.multiply_scalar(1 / load);
+        for (int k = 0; k < 3; ++k) vel_[k] -= k == 0 ? b.under.x : k == 1 ? b.under.y : b.under.z;
+        plant(up, fwd, right, n, load, !travelling, dt, b.under);
+        return;
+    }
+    if (planted) {
+        Bearing b;
+        for (const auto& c : st) b.add(phys_, c.normal, 0.72, c.prop, c.point);
+        Stance g;
+        g.up = up;
+        g.fwd = fwd;
+        g.right = right;
+        g.axle = pos;
+        g.mass = total_mass;
+        g.tracks = true;
+        g.turn = 0.8 * (belt[1] - belt[0]) / (2 * D_.half_span);
+        g.turn_accel = 2;
+        g.parked = !travelling && std::fabs(belt[0]) + std::fabs(belt[1]) < 0.3;
+        stands = Standing{b, g};
         return;
     }
     steady(up);
@@ -444,13 +465,13 @@ inline void Crawler::tracks(double dt, const Input& in) {
 
 /// The game's ride: the tracks' hold on the ground as speeds put right within what friction can give (the springs
 /// and the soil's shear alone let a machine this heavy sway and creep), and the lean eased.
-inline void Crawler::plant(const Vec3& up, const Vec3& fwd, const Vec3& right, const Vec3& ground_up, double load, bool parked, double dt) {
+inline void Crawler::plant(const Vec3& up, const Vec3& fwd, const Vec3& right, const Vec3& ground_up, double load, bool parked, double dt, const Vec3& under) {
     const double weight = total_mass * 9.81;
     const double held = three::clamp(load / weight, 0, 1.2);
     if (up.y < 0.55 || held < 0.15) { lean_.reset(); steady(up); return; }
     Vec3 v{vel_[0], vel_[1], vel_[2]}, w{vel_[3], vel_[4], vel_[5]};
     // Sideways: friction (0.9 of the load) stops it, and holds it against the pull of the slope in the step to come.
-    const double grip = 0.9 * held * 9.81 * dt, fall = 9.81 * dt;
+    const double grip = 0.9 * held * 9.81 * dt, fall = 0.625 * 9.81 * dt;  // (0.625: planted.hpp GIVES)
     v.add_scaled(right, -three::clamp(v.dot(right) - fall * right.y, -grip, grip));
     // Parked: the tracks are locked, it stops and stays.
     if (parked) v.add_scaled(fwd, -three::clamp(v.dot(fwd) - fall * fwd.y, -0.8 * grip, 0.8 * grip));
@@ -474,6 +495,7 @@ inline void Crawler::plant(const Vec3& up, const Vec3& fwd, const Vec3& right, c
     if (v.y > climb) v.y = climb;
     w = tilt;
     w.add_scaled(up, turned);
+    v.add(under);
     const float d[6] = {float(v.x), float(v.y), float(v.z), float(w.x), float(w.y), float(w.z)};
     must(phys_.set_velocities(std::span(&body, 1), d, true));
     for (int k = 0; k < 6; ++k) vel_[k] = d[k];
