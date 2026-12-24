@@ -553,7 +553,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
             r->stats_.machine_instances = uint32_t(draws.size());
             if (!draws.empty()) {
                 // A region per frame in flight, persistently mapped: the driven machines move every frame.
-                r->machine_room_ = uint32_t(draws.size()) * 3;
+                r->machine_room_ = uint32_t(draws.size()) * 7;  // every type seven times: a game has seven players
                 const uint64_t region = uint64_t(r->machine_room_) * kMachineFloats * 4;
                 auto mb = d.buffer(region * gpu::FrameRing::kFrames, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
                                    D3D12_RESOURCE_FLAG_NONE, L"machine instances");
@@ -566,7 +566,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
                 for (uint32_t k = 0; k < gpu::FrameRing::kFrames; ++k) write_machine_instances(draws, r->machine_map_ + size_t(k) * r->machine_room_ * kMachineFloats);
             }
             if (r->dyn_verts_) {
-                r->dyn_room_ = r->dyn_verts_ * 4;
+                r->dyn_room_ = r->dyn_verts_ * 7;
                 const uint64_t region = uint64_t(r->dyn_room_) * 9 * 4;
                 auto db = d.buffer(region * gpu::FrameRing::kFrames, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
                                    D3D12_RESOURCE_FLAG_NONE, L"moving machine vertices");

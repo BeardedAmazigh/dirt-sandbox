@@ -565,8 +565,9 @@ void hangar(Game& g) {
     // The bays taken: each in turn finds its place taken by another, and gets a free one.
     for (const std::string name : {"excavator", "crane MC-60", "transporter", "walker", "truck", "breaker"}) {
         const size_t i = g.find(name), other = g.find("car");
-        const auto home = g.driven->at(i).machine->translation();
-        g.put(name, -40, -36, 0.7);
+        const std::array<double, 3> home{g.driven->at(i).home.x, 0, g.driven->at(i).home.z};
+        // (The transporter goes as a whole: its trailer, left behind, would be dragged through the others.)
+        if (name != "transporter") g.put(name, -40, -36, 0.7);
         g.put("car", home[0], home[2], 0);
         g.run(0.5);
         const bool ok = g.driven->to_hangar(i, g.world->terrain());
@@ -574,11 +575,12 @@ void hangar(Game& g) {
         const auto t = g.driven->at(i).machine->translation();
         const double off = std::hypot(t[0] - home[0], t[2] - home[2]);
         using H = mapgen::HangarSite;
-        const bool on_pad = std::fabs(t[0] - H::CX) < H::HX && std::fabs(t[2] - H::CZ) < H::HZ;
+        const bool on_pad = std::fabs(t[0] - H::CX) < H::HX && std::fabs(t[2] - H::CZ) < H::HZ + 4;  // (before the first one, the transporter's cab is past the edge)
+        const bool before = std::fabs(t[0] - home[0]) < 0.6 && t[2] > home[2] + 3;
         double nearest = 1e9;
         for (size_t k = 0; k < g.driven->size(); ++k)
             if (k != i) { const auto o = g.driven->at(k).machine->translation(); nearest = std::min(nearest, std::hypot(o[0] - t[0], o[2] - t[2])); }
-        expect(ok && off > 2 && on_pad && nearest > 3 && g.upright(i) > 0.97, name + ": its bay taken, it stands elsewhere on the apron (m away)", off);
+        expect(ok && before && on_pad && nearest > 3 && g.upright(i) > 0.97, name + ": its bay taken, it stands right in front (m away)", off);
         spread += ok;
         (void)g.driven->to_hangar(other, g.world->terrain());
         g.run(0.3);
