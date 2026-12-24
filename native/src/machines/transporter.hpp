@@ -238,7 +238,8 @@ public:
 
     void state(StateIo& io) override {
         Chassis::state(io);
-        io(ramps, ramp_vel_, ramps_down, hauled_);
+        io(ramps, ramp_vel_, ramps_down);
+        io.tally(hauled_);
     }
     std::vector<DirtBody> moving_bodies() const override { return {body, trailer}; }
     void restored() override {

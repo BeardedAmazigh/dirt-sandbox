@@ -244,7 +244,13 @@ public:
     }
 
     /// What hung on the hooks is let go in a saved game: the slings are not part of it.
-    void state(StateIo& io) override { io(slew, slew_vel, luff, luff_vel, hoist, hoist_vel, delivered_); }
+    void state(StateIo& io) override { io(slew, slew_vel, luff, luff_vel, hoist, hoist_vel); io.tally(delivered_); }
+    void let_go() override {
+        grab(0);
+        grab(1);
+        grab(0);
+        reset_contacts();
+    }
     std::vector<DirtBody> moving_bodies() const override {
         std::vector<DirtBody> out{body};
         for (const auto& h : hooks) out.push_back(h.body);

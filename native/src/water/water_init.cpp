@@ -93,7 +93,9 @@ Coarse initial_water(const std::function<double(size_t)>& height) {
             const auto L = mapgen::lake_at(centre(a), centre(b));
             if (L.d > 1.3 || L.level <= double(c.bed[i]) + 0.005 || c.depth[i] > 0) continue;
             c.depth[i] = float(L.level - double(c.bed[i]));
-            if (L.d < 0.25) c.river[i] = float(L.level);
+            // The game's lake is fed by a waterfall and never falls, however wide the canal cut out of it: held out to near
+            // its shore, where the browser's has only its springs.
+            if (L.d < (mapgen::highland() ? 0.8 : 0.25)) c.river[i] = float(L.level);
         }
     return c;
 }

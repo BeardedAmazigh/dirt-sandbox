@@ -26,9 +26,12 @@
 #include "machines/truck.hpp"
 #include "sim/world.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -54,6 +57,9 @@ public:
         std::vector<std::pair<size_t, const Mat4*>> parts;
         Vec3 start{};                  // where it began (for the smoke run's check): a saved game's, where it was left
         Vec3 home{};                   // where a new game has it
+        double home_ground = 0;          // the ground's height there, then;
+        std::vector<double> new_state;   // its joints and tools as a new game has them, and
+        std::vector<float> new_poses;    // its moving bodies' poses (7 floats each)
     };
 
     /// The chassis for each of the Fleet's driven rigs that loaded. The world must outlive this.
@@ -94,14 +100,19 @@ public:
             e.machine->pushed = &pushed_;
             const auto t = e.machine->translation();
             e.home = e.start = Vec3{t[0], t[1], t[2]};
+            e.home_ground = world.terrain().height_at(t[0], t[2]);
+            StateIo io;
+            e.machine->state(io);
+            e.new_state = std::move(io.v);
+            const auto moving = e.machine->moving_bodies();
+            e.new_poses.resize(moving.size() * 7);
+            (void)phys_.read_poses(moving, e.new_poses);
             list_.push_back(std::move(e));
         };
         // The browser's spawn spots (main.ts), or the hangar's on the game's map, as the Fleet uses.
         if (fleet.excavator) {
-            ExcavatorSpec game;
-            game.travel_scale = 1.3;  // the game's excavator travels and turns 30 % faster than the browser's
             const Spot at = spot("excavator", {4, 6, PI * 0.85});
-            add("excavator", std::make_unique<Excavator>(world, *fleet.excavator, at.x, at.z, at.yaw, game));
+            add("excavator", std::make_unique<Excavator>(world, *fleet.excavator, at.x, at.z, at.yaw, excavator_spec()));
         }
         if (fleet.loader) {
             const Spot at = spot("loader", {-7, 13, -PI * 0.25});
@@ -171,6 +182,18 @@ public:
             const Spot at = spot("dozer BZ-72", {DOZER72_SPOT[0], DOZER72_SPOT[1], DOZER72_SPOT[2]});
             add("dozer BZ-72", std::make_unique<Dozer>(world, stones_, *fleet.dozer72, at.x, at.z, at.yaw));
         }
+        if (fleet.breaker) {
+            const Spot at = spot("breaker", {BREAKER_SPOT[0], BREAKER_SPOT[1], BREAKER_SPOT[2]});
+            add("breaker", std::make_unique<Excavator>(world, *fleet.breaker, at.x, at.z, at.yaw, breaker_spec()));
+        }
+        // The game's buckets and beds carry pieces of rock.
+        if (mapgen::highland())
+            for (auto& e : list_) {
+                if (e.excavator) e.excavator->hollow();
+                if (e.loader) e.loader->hollow();
+                if (e.backhoe) e.backhoe->hollow();
+                if (auto* t = dynamic_cast<DumpTruck*>(e.machine.get())) t->open_bed();
+            }
         // Who takes hold of what (main.ts).
         TruckCrane* tc16 = nullptr;
         std::vector<TruckCrane*> cranes;
@@ -228,6 +251,59 @@ public:
         }
     }
 
+    /// m.resetContacts(): each machine's own.
+    static void reset_contacts(Entry& e) {
+        if (e.transporter) e.transporter->reset_contacts();
+        else if (e.crane) e.crane->reset_contacts();
+        else if (e.chassis) e.chassis->reset_contacts();
+        else if (e.excavator) e.excavator->reset_contacts();
+        else if (e.dozer) e.dozer->reset_contacts();
+        else if (e.trencher) e.trencher->reset_contacts();
+        else if (e.recovery) e.recovery->reset_contacts();
+        else if (e.loader) e.loader->reset_contacts();
+        else if (e.backhoe) e.backhoe->reset_contacts();
+        else if (e.grader) e.grader->reset_contacts();
+    }
+    /// The hard reset: machine i made new before its own door of the hangar, or where another machine stands there (or the
+    /// ground is dug up) in the nearest free bay, then in a second line farther out. Its joints and tools are as a new game
+    /// has them; what it has done, and a truck's load, stay. False: no room was found, nothing is changed.
+    bool to_hangar(size_t i, const sim::World::Terrain& terrain) {
+        if (i >= list_.size()) return false;
+        Entry& e = list_[i];
+        const auto place = hangar_place(e, terrain);
+        if (!place) return false;
+        const Vec3 by{(*place)[0] - e.home.x, (*place)[1], (*place)[2] - e.home.z};
+        e.machine->let_go();
+        const auto moving = e.machine->moving_bodies();
+        std::vector<float> poses = e.new_poses, still(moving.size() * 6, 0.f);
+        for (size_t k = 0; k < moving.size(); ++k) {
+            poses[k * 7] = float(poses[k * 7] + by.x);
+            poses[k * 7 + 1] = float(poses[k * 7 + 1] + by.y);
+            poses[k * 7 + 2] = float(poses[k * 7 + 2] + by.z);
+        }
+        (void)phys_.set_poses(moving, poses, true);
+        (void)phys_.set_velocities(moving, still, true);
+        StateIo io;
+        io.v = e.new_state;
+        io.loading = io.fresh = true;
+        e.machine->state(io);
+        reset_contacts(e);
+        if (e.chassis) (void)e.chassis->read_body();
+        e.machine->restored();
+        return true;
+    }
+
+    /// A machine set down somewhere, facing `yaw` (the scripted runs').
+    void put(std::string_view name, double x, double z, double yaw, const sim::World::Terrain& terrain) {
+        for (auto& e : list_) {
+            if (e.name != name) continue;
+            const float p[7] = {float(x), float(terrain.height_at(x, z) + 1), float(z), 0, float(std::sin(yaw / 2)), 0, float(std::cos(yaw / 2))};
+            (void)phys_.set_poses(std::span(&e.machine->body, 1), p, true);
+            e.machine->restored();
+            e.start = {x, double(p[1]), z};
+        }
+    }
+
     /// How far the machine has gone from where it began, along the ground (m).
     static double travelled(const Entry& e) {
         const auto t = e.machine->translation();
@@ -250,8 +326,22 @@ public:
     size_t active_index() const { return active_; }
     Entry& at(size_t i) { return list_[i]; }
 
+    /// The game's excavators over what they first were in it: 30 % faster forwards (and turning), 15 % backing up; and
+    /// their buckets always come up out of the ground.
+    static ExcavatorSpec game_excavator(ExcavatorSpec s) {
+        s.reverse_scale = s.travel_scale * 1.15;
+        s.travel_scale *= 1.3;
+        s.comes_up = true;
+        return s;
+    }
+    /// The game's EX-22: it travelled and turned 30 % faster than the browser's, and now as game_excavator.
+    static ExcavatorSpec excavator_spec() {
+        ExcavatorSpec s;
+        s.travel_scale = 1.3;
+        return game_excavator(s);
+    }
     /// main.ts WALKER_SPEC.
-    static ExcavatorSpec walker_spec() { return {"WALKING EXCAVATOR", "STRIDER", 100000, 12000, 640000, 480000, 65}; }
+    static ExcavatorSpec walker_spec() { return game_excavator({"WALKING EXCAVATOR", "STRIDER", 100000, 12000, 640000, 480000, 65}); }
     /// The heavy excavator: 90 t with its arm (17 t) and bucket (5 t). As far as its joints go nothing of the arm touches
     /// (art/HeavyExcavator_90T checks it); everything moves slower than the EX-22's.
     static ExcavatorSpec excavator90_spec() {
@@ -286,10 +376,107 @@ public:
         b.full_load = 4.7;
         b.belly_y = 0.12;
         b.belly_scale = 1.4;
-        return s;
+        return game_excavator(s);
+    }
+    /// The rock breaker: 36 t with its arm (5.2 t) and hammer (3.2 t), as far as its joints go nothing of the arm touches
+    /// (art/HydraulicBreakerExcavator checks it).
+    static ExcavatorSpec breaker_spec() {
+        ExcavatorSpec s;
+        s.name = "ROCK BREAKER";
+        s.model = "RB-36";
+        s.mass = 27600;
+        s.arm_mass = 5200;
+        s.arm_force = 230000;
+        s.swing_torque = 130000;
+        s.travel_scale = 1.15;
+        s.joints = {{{0, 0, 23, 20}, {-42, 58, 17, 32}, {-125, -32, 22, 40}, {-92, 40, 36, 70}}};
+        s.start = {{28, -100, -30}};
+        s.hammer = ExcavatorSpec::Hammer{};
+        ExcavatorBuild& b = s.build;
+        b.drive = 36.0 / 26;
+        b.grip_ease = 1.6;
+        b.frame_mass = 4700;
+        b.car_mass = 4200;
+        b.house_mass = 14000;
+        b.bucket_mass = 3200;
+        b.frame_r = 0.33;
+        b.car_y = 0.29;
+        b.car_half[0] = 0.2;
+        b.car_half[1] = 0.8;
+        b.house_half[0] = 1.34;
+        b.house_half[1] = 0.67;
+        b.house_half[2] = 2.2;
+        b.house_at[0] = 1.33;
+        b.house_at[1] = -1.1;
+        b.boom_r = 0.34;
+        b.stick_r = 0.28;
+        b.belly_y = -0.01;
+        b.belly_scale = 1.15;
+        return game_excavator(s);
     }
 
 private:
+    /// Where there is room for a machine before the hangar: x, how much higher than at its first place, z.
+    std::optional<std::array<double, 3>> hangar_place(const Entry& e, const sim::World::Terrain& terrain) {
+        using H = mapgen::HangarSite;
+        const bool hangar = mapgen::highland();
+        const bool wide = e.name == "walker";
+        const double behind = [&] {
+            for (const auto& p : HANGAR_LINE)
+                if (p.name == e.name) return p.behind;
+            return 4.0;
+        }();
+        const double ahead = e.name == "transporter" ? 7.5 : 9.0;
+        const double ground0 = e.home_ground;
+        const auto own = e.machine->moving_bodies();
+        // A capsule lying along the bay, as wide as a machine: does it meet any other's body? And is the ground flat there?
+        auto free = [&](double x, double z) -> std::optional<double> {
+            double lo = 1e9, hi = -1e9;
+            for (double dx = -2.5; dx <= 2.5; dx += 1.25)
+                for (double dz = -behind; dz <= 5; dz += 1.25) {
+                    const double h = terrain.height_at(x + dx, z + dz);
+                    lo = std::min(lo, h);
+                    hi = std::max(hi, h);
+                }
+            if (hi - lo > 0.7 && hangar) return std::nullopt;
+            constexpr double R = 2.4;
+            for (double side : {-3.6, 0.0, 3.6}) {
+                if (!wide && side != 0) continue;
+                DirtQueryShape q{};
+                q.kind = DIRT_QUERY_CAPSULE;
+                q.half[0] = float((behind + ahead) / 2 - R);
+                q.half[1] = float(R);
+                q.collider = DIRT_NONE;
+                q.position[0] = float(x + side);
+                q.position[1] = float(hi + R + 0.25);
+                q.position[2] = float(z + (ahead - behind) / 2);
+                q.rotation[0] = 0.70710678f;  // along z
+                q.rotation[3] = 0.70710678f;
+                const auto met = phys_.shape_contacts(q, groups::machine_query, own);
+                if (!met) return std::nullopt;
+                for (const auto& c : *met)
+                    if (c.distance < 0) return std::nullopt;
+            }
+            return hi - ground0;
+        };
+        if (!hangar) {  // the browser's map has none: its first place, or beside it
+            for (int ring = 0; ring < 6; ++ring)
+                for (int k = 0; k < (ring ? 8 : 1); ++k) {
+                    const double x = e.home.x + ring * 8 * std::cos(k * 0.7853981633974483), z = e.home.z + ring * 8 * std::sin(k * 0.7853981633974483);
+                    if (const auto up = free(x, z)) return std::array<double, 3>{x, *up, z};
+                }
+            return std::nullopt;
+        }
+        for (const double out : {0.0, 21.0}) {  // before the doors, then a second line on the apron
+            std::vector<double> xs;
+            for (int k = 0; k < H::SPOTS; ++k) xs.push_back(H::x(k));
+            std::sort(xs.begin(), xs.end(), [&](double a, double b) { return std::fabs(a - e.home.x) < std::fabs(b - e.home.x); });
+            for (double x : xs)
+                if (const auto up = free(x, e.home.z + out)) return std::array<double, 3>{x, *up, e.home.z + out};
+        }
+        return std::nullopt;
+    }
+
     Fleet& fleet_;
     dirt::Physics& phys_;
     PushedRegistry pushed_;

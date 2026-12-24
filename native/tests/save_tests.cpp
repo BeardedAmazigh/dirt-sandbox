@@ -8,6 +8,7 @@
 #include "machines/fleet.hpp"
 #include "render/model_pack.hpp"
 #include "save/save_game.hpp"
+#include "scenery/breaking.hpp"
 #include "scenery/forest.hpp"
 #include "scenery/rocks.hpp"
 #include "sim/world.hpp"
@@ -55,7 +56,7 @@ struct Game {
         }
         fleet = machines::build_fleet(T, models, own);
         forest = std::make_unique<scenery::Forest>(W.physics(), T, scenery::place_trees(T), *veg, [] { return 0.5; });
-        boulders = std::make_unique<scenery::Boulders>(W.physics(), T, shapes);
+        boulders = std::make_unique<scenery::Boulders>(W.physics(), T, shapes, false, scenery::Boulders::GAME_MAX);
         boulders->dug_groups = scenery::Boulders::DUG_DEBRIS;
         rocks = std::make_unique<scenery::Rocks>(W.physics(), T, shapes);
         props = std::make_unique<scenery::Props>(W.physics(), T);
@@ -80,7 +81,7 @@ struct Game {
         };
         W.before_step = [this](sim::World&) { driven->step(sim::World::STEP, in); };
     }
-    save::Parts parts() { return {*world, driven.get(), boulders.get(), forest.get(), props.get()}; }
+    save::Parts parts() { return {*world, driven.get(), boulders.get(), forest.get(), props.get(), rocks.get()}; }
     void run(double seconds) {
         for (int k = 0; k < int(seconds * 60); ++k) {
             auto r = world->frame(sim::World::STEP);
@@ -171,6 +172,18 @@ int main(int argc, char** argv) try {
     {
         auto& truck = dynamic_cast<machines::DumpTruck&>(*a.at("truck").machine);
         truck.bed.fill(5);
+    }
+    {   // Rock broken: a wall, one of the map's boulders, a bedded rock.
+        scenery::Breaking breaking(a.world->physics(), *a.boulders, a.rocks.get());
+        auto& T = a.world->terrain();
+        for (int k = 0; k < 20; ++k) breaking.strike(T, {-187, T.height_at(-187, -229) - 0.05, -229}, {0, -1, 0});
+        for (int k = 0; k < 40 && a.boulders->gone.empty(); ++k) {
+            const auto& p = a.boulders->read_poses();
+            breaking.strike(T, {p[70], p[71], p[72]}, {0, -1, 0});
+        }
+        const auto& q = a.rocks->placed[3];
+        for (int k = 0; k < 90 && !a.rocks->gone[3]; ++k) breaking.strike(T, {q.x, q.y, q.z}, {0, -1, 0});
+        expect(breaking.broken > 0.3 && a.boulders->gone.size() == 1 && a.rocks->gone[3], "rock was broken before the save (m3)", breaking.broken);
     }
     for (const auto& e : a.driven->entries()) {
         const size_t i = size_t(&e - a.driven->entries().data());

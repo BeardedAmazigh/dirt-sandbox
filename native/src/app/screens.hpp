@@ -50,7 +50,7 @@ struct Menu {
         trouble.clear();
     }
 };
-enum class Action { none, resume, garage, reset, quit, host, join, leave, slots, save, load };  // slots: read them
+enum class Action { none, resume, garage, reset, hangar, quit, host, join, leave, slots, save, load };  // slots: read them
 /// What the MULTIPLAYER page shows of a game in progress (docs/NATIVE_MULTIPLAYER.md).
 struct NetView {
     bool active = false, host = false;

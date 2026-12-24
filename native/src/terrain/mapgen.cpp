@@ -157,6 +157,8 @@ double landform(double x, double z) {
         const double t = L < 1 ? lv - LAKE_DEPTH * (1 - L * L) - 0.15 : lv - 0.15 + (L - 1) * LAKE_R * 0.09;
         h = jmin(h, t);
     }
+    // The game's: the bowl round the lake climbs ever steeper to the mountains instead of ending in a sheer cut.
+    else if (gHighland && L < 3) h = jmin(h, lakeLevel - 0.15 + (L - 1) * LAKE_R * 0.09 + (L - 1.8) * LAKE_R * (0.7 + (L - 1.8) * 2.2));
     if (gHighland && L > HL_RIM0 - 0.1 && L < HL_RIM1 + 0.3) {
         const double k = smooth(L, HL_RIM0 - 0.1, HL_RIM0 + 0.1) * (1 - smooth(L, HL_RIM1 - 0.1, HL_RIM1 + 0.3));
         const double dzn = (z - LAKE_Z) / jmax(1e-9, hypot2(x - LAKE_X, z - LAKE_Z));  // 1 facing the river (south)
@@ -424,6 +426,53 @@ double land_at(double x, double z) {
     return landform(x, z) + outcrop(x, z) * 2.5;
 }
 
+// ---------------------------------------------------------------- the waterfall (the game's map)
+
+const std::vector<FallPoint>& waterfall() {
+    static const std::vector<FallPoint> P = [] {
+        const double pool = lakeLevel + 0.05;
+        return std::vector<FallPoint>{{-169, pool + 25, -248.5, 1.2}, {-169.4, pool + 24.6, -247, 1.3},  {-171.2, pool + 11.2, -240.5, 1.7}, {-172.5, pool + 10.95, -238, 2.1},
+                                      {-176, pool + 10.85, -232, 1.7}, {-181, pool + 10.7, -226, 1.6},    {-185.5, pool + 10.55, -220, 1.8},  {-186, pool + 10.4, -214, 2.0},
+                                      {-185.2, pool + 10.2, -210.6, 2.2}, {-185, pool + 9.7, -209.6, 2.3}, {-185, pool, -207.6, 2.6}};
+    }();
+    return P;
+}
+namespace {
+/// Distance to the fall's course and the water's height there (y), its half width (w); `d` 1e9 when far from it.
+struct NearFall { double d = 1e9, y = 0, w = 0; };
+NearFall near_fall(double x, double z) {
+    NearFall r;
+    if (x < -205 || x > -150 || z > -185) return r;
+    const auto& P = waterfall();
+    for (size_t k = 0; k + 1 < P.size(); ++k) {
+        const FallPoint &a = P[k], &b = P[k + 1];
+        const double ex = b.x - a.x, ez = b.z - a.z;
+        const double t = clamp(((x - a.x) * ex + (z - a.z) * ez) / (ex * ex + ez * ez), 0, 1);
+        const double d = hypot2(x - a.x - ex * t, z - a.z - ez * t);
+        if (d < r.d) r = {d, a.y + (b.y - a.y) * t, a.half_w + (b.half_w - a.half_w) * t};
+    }
+    return r;
+}
+/// The ground under and round the fall: the stream's bed, the two faces, the cove at its foot.
+double fall_ground(double x, double z, double b) {
+    const NearFall f = near_fall(x, z);
+    const FallPoint& foot = waterfall().back();
+    if (f.d < 9) {
+        const double in = smooth(f.d, f.w * 0.55, f.w + 1.0);
+        const double bed = f.y - 0.45 + in * 0.95 + jmax(0, f.d - f.w - 1) * 0.12;
+        b += (bed - b) * (1 - smooth(f.d, f.w + 1.2, 8.5));
+    }
+    // The cove: a pool under the fall, open to the lake, below the terrace's edge.
+    if (z > foot.z - 0.6 && z < foot.z + 26 && std::fabs(x - foot.x) < 11) {
+        const double across = std::fabs(x - foot.x), out = z - foot.z;
+        const double floor_ = lakeLevel - 1.5 + smooth(across, 2.5, 7.5) * 1.3;
+        const double k = (1 - smooth(across, 5.5, 8.5 + out * 0.1)) * smooth(out, -0.6, 0.5) * (1 - smooth(out, 16, 26));
+        if (floor_ < b) b += (floor_ - b) * k;
+    }
+    return b;
+}
+}  // namespace
+
 double finish_surface(double x, double z, double land) {
     init();
     double b = land + fbm(x * 0.06, z * 0.06, 3) * 0.35 + quarry(x, z).h;
@@ -437,6 +486,7 @@ double finish_surface(double x, double z, double land) {
         const double levee = bankTop - jmax(0, d - W - 3.5) * 0.3;
         b = jmin(jmax(b, levee), P);
     }
+    if (gHighland) b = fall_ground(x, z, b);
     return b;
 }
 
@@ -520,6 +570,59 @@ const std::vector<Field>& fields() { return FIELDS; }
 
 // ---------------------------------------------------------------- the Terrain constructor's map
 
+// ---------------------------------------------------------------- hard rock (the game's map)
+
+namespace {
+// How much of a rock the ground is here: bare rock above ROCK_BARE, buried the deeper the further below it. Steep ground
+// makes most of it, and broad and fine noise decide where, so that cliffs and slopes are part rock, part earth; ridges
+// (outcrop), the quarry's walls and high ground add to it. None on made ground, by the river, in the lake, or in the
+// country between the lake and the river, where the canal goes.
+constexpr double ROCK_BARE = 0.8;
+double rockness(double x, double z, double surf, double slope, double outc) {
+    const double steep = smooth(slope, 0.4, 1.05);
+    double k = steep * 0.79 + outc * 0.75 + smooth(surf, 22, 55) * 0.16;
+    const Quarry q = quarry(x, z);
+    if (q.t > 0 && q.t < 1) k += 0.45 * q.full;
+    k += (fbm(x * 0.021 + 71, z * 0.021 - 33, 3) * 0.85 + fbm(x * 0.085 - 12, z * 0.085 + 47, 3) * 0.4) * (0.3 + 0.7 * steep);
+    const NearFall fall = near_fall(x, z);
+    const bool by_fall = fall.d < 14 && z < waterfall().back().z + 6;
+    if (by_fall) k += 1.1 * (1 - smooth(fall.d, fall.w + 2, 14));
+    if (k < 0.2) return k;
+    const RiverInfo r = river_at(x, z);
+    k -= 1 - smooth(std::fabs(r.sd) - r.half_w, 4, 9);
+    const double L = lakeD(x, z);
+    if (!by_fall) k -= 1 - smooth(L, 1.04, 1.16);
+    // The canal's country: the lake's side facing the river, down to it.
+    if (z > LAKE_Z && z < centreZ(x)) k -= 1.2 * (1 - smooth(std::fabs(x - LAKE_X - 12), 62, 80));
+    const double road = road_at(x, z).d;
+    if (road < ROAD_HALF + 8) k -= 1 - smooth(road, ROAD_HALF + 2, ROAD_HALF + 8);
+    if (developed(x, z, 3)) k -= 1;
+    return k;
+}
+// Broken into blocks and ledges: what bare rock adds to the smooth surface (m), about -1.5 to 1.5.
+double crags(double x, double z, double surf) {
+    double up = 0;
+    for (const auto [size, high, seed] : {std::array{5.2, 0.95, 53.0}, std::array{2.3, 0.4, 17.0}, std::array{1.05, 0.14, 91.0}}) {
+        const double gx = (x * 0.92 + z * 0.39 + fbm(x * 0.23, z * 0.23 + seed, 2) * 0.9) / size,
+                     gz = (z * 0.92 - x * 0.39 + fbm(x * 0.21 + 31, z * 0.21 - seed, 2) * 0.9) / size;
+        const double cx = std::floor(gx), cz = std::floor(gz);
+        double d1 = 9, d2 = 9, v = 0;
+        for (int b = -1; b <= 1; ++b)
+            for (int a = -1; a <= 1; ++a) {
+                const double hx = cx + a, hz = cz + b;
+                const double px = hx + 0.15 + 0.7 * js::hash2(hx + seed, hz), pz = hz + 0.15 + 0.7 * js::hash2(hx, hz - seed);
+                const double d = hypot2(px - gx, pz - gz);
+                if (d < d1) { d2 = d1; d1 = d; v = js::hash2(hx * 3 + seed, hz * 5); }
+                else if (d < d2) d2 = d;
+            }
+        up += high * ((v - 0.5) * 2 - 0.5 * (1 - smooth(d2 - d1, 0, 0.16)));
+    }
+    // Ledges, uneven from place to place.
+    const double step = 2.3, at = (surf + up * 0.8 + x * 0.16 - z * 0.09 + fbm(x * 0.06, z * 0.06 + 7, 2) * 3) / step, f = at - std::floor(at);
+    return up + (smooth(f, 0.25, 0.75) - f) * step * 0.6;
+}
+}  // namespace
+
 terrain::Fields build_map(core::Jobs* jobs) {
     init();
     constexpr int N = 2048, V = N + 1, C = 4, NC = N / C + 1;
@@ -589,7 +692,24 @@ terrain::Fields build_map(core::Jobs* jobs) {
             const double d = soil_depth_at(ix * CELL - HALF, iz * CELL - HALF, surf[i], slope,
                                            lerpC(outc, ix, iz), lerpC(noise, ix, iz));
             f.bed[i] = float(surf[i] - d);
-            const double deep = d >= 0.05 || gHighland ? DIGGABLE_DEPTH : 0;
+            if (gHighland) {
+                const double x = ix * CELL - HALF, z = iz * CELL - HALF;
+                const double over = rockness(x, z, surf[i], slope, lerpC(outc, ix, iz)) - ROCK_BARE;
+                const double edge = smooth(HALF - jmax(std::fabs(x), std::fabs(z)), 1, 5);
+                if (over > 0) {
+                    const NearFall fall = near_fall(x, z);  // its bed is worn smooth
+                    const double top = surf[i] + crags(x, z, surf[i]) * smooth(over, 0, 0.16) * edge * smooth(fall.d, fall.w, fall.w + 2.5);
+                    f.bed[i] = f.rock[i] = float(top);
+                    f.soil[i] = 0;
+                    continue;
+                }
+                // Beside bare rock it goes on under the earth, ever deeper.
+                const double depth = jmin(DIGGABLE_DEPTH, -over * 30 + over * over * 260);
+                f.rock[i] = float(surf[i] - depth);
+                f.soil[i] = float(depth);
+                continue;
+            }
+            const double deep = d >= 0.05 ? DIGGABLE_DEPTH : 0;
             f.rock[i] = float(surf[i] - d - deep);
             f.soil[i] = float(d + deep);
         }

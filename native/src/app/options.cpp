@@ -48,6 +48,11 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
         else if (a == "--grains") ok = next(o.grains) && o.grains <= 200000;
         else if (a == "--smoke") ok = next(o.smoke_frames) && o.smoke_frames > 0;
         else if (a == "--warmup") ok = next(o.warmup);
+        else if (a == "--look-from" && i + 2 < argc) {  // the camera's bearing and height angle, degrees
+            o.look_yaw = std::strtod(argv[++i], nullptr);
+            o.look_pitch = std::strtod(argv[++i], nullptr);
+            ok = std::isfinite(*o.look_yaw) && *o.look_pitch >= 3 && *o.look_pitch <= 77;
+        }
         else if (a == "--look") {
             auto num = [&](double& v) {
                 if (i + 1 >= argc) return false;

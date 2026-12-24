@@ -216,7 +216,7 @@ public:
 
     Vec3 bucket_pos() const { return world_pos(bucket_world()); }
 
-    void state(StateIo& io) override { io(steer, steer_vel, arm, arm_vel, tilt, tilt_vel, moved); }
+    void state(StateIo& io) override { io(steer, steer_vel, arm, arm_vel, tilt, tilt_vel); io.tally(moved); }
     void restored() override {
         update_visual();
         update_colliders();
@@ -224,6 +224,12 @@ public:
         prev_tip_ = tip_world();
         prev_tip_.apply_matrix4(root.inverse());
         prev_bucket_w_ = world_pos(bucket_world());
+    }
+
+    /// The game's: boulders and pieces of rock lie in the bucket (hollow_bucket).
+    void hollow() {
+        bucket_plates_ = hollow_bucket(phys_, bucket_body, *bucket_h_, bucket_collider);
+        push_shapes_.clear();
     }
 
 private:
@@ -341,7 +347,7 @@ private:
     void arm_forces(double dt);
     /// propReaction: boulders and logs the bucket pushes push back, through the rams (capped: relief valves).
     bool prop_reaction(double dt) {
-        PropPush p = prop_push(phys_, bucket_collider);
+        PropPush p = bucket_plates_.empty() ? prop_push(phys_, bucket_collider) : prop_push(phys_, bucket_plates_);
         if (p.imp.length_sq() < 1e-6) return false;
         return arm_reaction(p.imp.divide_scalar(three::jmax(dt, 1e-4)), p.at, dt);
     }
@@ -360,6 +366,7 @@ private:
     double vel_[6] = {0, 0, 0, 0, 0, 0};
     std::optional<ToolPush> push_;
     std::vector<PushShape> push_shapes_;
+    std::vector<DirtCollider> bucket_plates_;
 };
 
 inline void WheelLoader::tyres(double dt, const Input& in) {

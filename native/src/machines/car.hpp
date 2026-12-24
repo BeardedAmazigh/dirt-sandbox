@@ -94,7 +94,7 @@ public:
     Rig& model() override { return rig.rig; }
     void state(StateIo& io) override {
         Chassis::state(io);
-        io(odometer);
+        io.tally(odometer);
     }
     void step(double dt, const Input& in) override {
         must(read_body());

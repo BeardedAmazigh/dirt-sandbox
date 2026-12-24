@@ -34,7 +34,7 @@
 
 namespace save {
 
-constexpr uint16_t kFileVersion = 1;
+constexpr uint16_t kFileVersion = 2;  // 2: rock broken up, the rock breaker
 constexpr int kSlots = 6;
 
 /// What the menu shows of a save, and what goes back into the app's own hands.
@@ -56,6 +56,7 @@ struct Parts {
     scenery::Boulders* boulders = nullptr;
     scenery::Forest* forest = nullptr;
     scenery::Props* props = nullptr;
+    scenery::Rocks* rocks = nullptr;
 };
 
 using Bytes = std::vector<uint8_t>;
@@ -205,7 +206,15 @@ inline Bytes capture(Parts& P, const Info& info) {
             for (float c : it.colour) b.f32(c);
         }
         b.u32(uint32_t(P.boulders->unearthed));
+        b.u32(uint32_t(P.boulders->gone.size()));
+        for (int k : P.boulders->gone) b.u32(uint32_t(k));
         write_bodies(b, phys, bodies);
+    }
+    // The bedded rocks broken up.
+    b.u8(P.rocks != nullptr);
+    if (P.rocks) {
+        b.u32(uint32_t(P.rocks->gone.size()));
+        for (uint8_t g : P.rocks->gone) b.u8(g);
     }
     // The trees that are down, and their pieces.
     b.u8(P.forest != nullptr);
@@ -355,9 +364,17 @@ inline Result apply(const Opened& o, Parts& P) {
                 need(P.boulders->restore_dug(variant, size, c), "its rocks make no sense");
             }
             P.boulders->unearthed = int(r.u32());
+            const uint32_t gone = r.u32();
+            for (uint32_t i = 0; i < gone; ++i) need(r.ok() && P.boulders->restore_gone(int(r.u32())), "its rocks make no sense");
             std::vector<DirtBody> bodies;
             for (const auto& it : P.boulders->items) bodies.push_back(it.body);
             read_bodies(r, phys, bodies, laid);
+        }
+        need((r.u8() != 0) == (P.rocks != nullptr), "it holds other things than this version of the game");
+        if (P.rocks) {
+            need(r.u32() == P.rocks->gone.size(), "its rocks are not this map's");
+            for (size_t i = 0; i < P.rocks->gone.size(); ++i)
+                if (r.u8()) need(P.rocks->remove(phys, i), "its rocks make no sense");
         }
         need((r.u8() != 0) == (P.forest != nullptr), "it holds other things than this version of the game");
         if (P.forest) {

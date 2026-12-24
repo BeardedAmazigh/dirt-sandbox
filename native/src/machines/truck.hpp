@@ -102,10 +102,38 @@ public:
 
     void state(StateIo& io) override {
         Chassis::state(io);
-        io(tip, tip_vel, bed.h, bed.pour);
+        io(tip, tip_vel);
+        io.tally(bed.h, bed.pour);
     }
     void restored() override {
         update_visual();
+        update_body_colliders();
+    }
+
+    /// The game's: the bed is hollow to boulders and pieces of rock (floor, tail ramp, sides, headboard), in place of the
+    /// browser's solid outline; earth heaped in it raises the floor under them.
+    void open_bed() {
+        const sim::BedSpec& s = rig.bed;
+        must(phys_.remove_collider(body_collider_, false));
+        const double hw = s.half_w + s.wall, t = 0.12;
+        std::vector<float> hull;
+        for (double bx : {-hw, hw})
+            for (double v : {bx, s.bottom_y, s.z_front + s.wall, bx, s.bottom_y, s.z_ramp, bx, s.lip_y - 0.05, s.z_tail, bx, s.wall_top, s.z_tail + 0.35, bx, s.wall_top,
+                             s.z_front + s.wall})
+                hull.push_back(float(v));
+        body_collider_ = add_hull(hull, float(tspec.mass_body), 0.5f, 0);  // its weight
+        auto solid = [&](std::initializer_list<std::array<double, 2>> yz, double x0, double x1) {
+            std::vector<float> pts;
+            for (double x : {x0, x1})
+                for (const auto& p : yz) pts.insert(pts.end(), {float(x), float(p[0]), float(p[1])});
+            plates_.push_back(add_plate(phys_, body, pts, groups::vehicle_no_ground, 0.4f));
+        };
+        const double front = s.z_front + s.wall;
+        solid({{s.floor_y, s.z_ramp}, {s.floor_y, front}, {s.bottom_y, s.z_ramp}, {s.bottom_y, front}}, -hw, hw);
+        solid({{s.floor_y, s.z_ramp}, {s.lip_y, s.z_tail}, {s.bottom_y, s.z_ramp}, {s.lip_y - t, s.z_tail}}, -hw, hw);
+        for (double side : {-1.0, 1.0})
+            solid({{s.bottom_y, s.z_ramp}, {s.bottom_y, front}, {s.lip_y - t, s.z_tail}, {s.wall_top, s.z_tail + 0.35}, {s.wall_top, front}}, side * s.half_w, side * (hw + 0.06));
+        solid({{s.bottom_y, s.z_front}, {s.bottom_y, front + 0.06}, {s.front_top, s.z_front}, {s.front_top, front + 0.06}}, -hw, hw);
         update_body_colliders();
     }
 
@@ -126,6 +154,18 @@ private:
         const float hinge[3] = {float(rig.hinge.x), float(rig.hinge.y), float(rig.hinge.z)};
         const float q[4] = {float(rq.x), float(rq.y), float(rq.z), float(rq.w)};
         must(phys_.set_collider_local(body_collider_, hinge, q));
+        if (!plates_.empty()) {
+            // The floor (and the ramp behind it) stands as high as the earth on it would lie level, a little less.
+            const sim::BedSpec& s = rig.bed;
+            const double deep = 0.6 * bed.volume() / (2 * s.half_w * (s.z_front - s.z_tail));
+            lift_ += three::clamp(deep - lift_, -0.02, 0.005);
+            for (size_t k = 0; k < plates_.size(); ++k) {
+                Vec3 at{0, k < 2 ? lift_ : 0, 0};
+                at.apply_quaternion(rq).add(rig.hinge);
+                const float p[3] = {float(at.x), float(at.y), float(at.z)};
+                must(phys_.set_collider_local(plates_[k], p, q));
+            }
+        }
         const double mass = bed.volume() * truck_detail::EARTH;
         Vec3 at;
         if (bed.mass_centre(at)) at.apply_quaternion(rq).add(rig.hinge);
@@ -142,6 +182,8 @@ private:
     }
 
     DirtCollider body_collider_ = DIRT_NONE, payload_ = DIRT_NONE;
+    std::vector<DirtCollider> plates_;  // open_bed: floor, ramp, sides, headboard
+    double lift_ = 0;
     double payload_mass_ = 0;
     Vec3 payload_at_;
 };

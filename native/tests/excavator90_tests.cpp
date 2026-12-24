@@ -222,7 +222,7 @@ int main(int argc, char** argv) {
     in = {.throttle = -1};
     for (int k = 0; k < 6; ++k) { run(1, {.throttle = -1}, "leave"); fastest = std::max(fastest, m.speed()); }
     expect(std::hypot(m.root.e[12] - at[0], m.root.e[14] - at[1]) > 5, "it drives off (m in 6 s)", std::hypot(m.root.e[12] - at[0], m.root.e[14] - at[1]));
-    expect(fastest > 1.3 && fastest < 1.9, "top speed (m/s)", fastest);
+    expect(fastest > 1.5 && fastest < 2.1, "top speed backing up (m/s)", fastest);
     run(3, {}, "stop");
     const double yaw0 = std::atan2(m.root.e[8], m.root.e[10]);
     run(3, {.steer = 1}, "turn");

@@ -480,7 +480,7 @@ inline void digit(Kit& k, int n, double x, double y, double z, double h, Paint c
 /// the eaves, a ridged roof. Drawn in the world's frame; its walls, canopy and posts are solid.
 inline void hangar(Kit& k, double y0) {
     using H = mapgen::HangarSite;
-    const double x0 = H::X0, x1 = H::X0 + 17 * H::BAY, W = x1 - x0, cx = (x0 + x1) / 2, D = H::DOORS - H::BACK, cz = (H::DOORS + H::BACK) / 2;
+    const double x0 = H::X0, x1 = H::X0 + H::BAYS * H::BAY, W = x1 - x0, cx = (x0 + x1) / 2, D = H::DOORS - H::BACK, cz = (H::DOORS + H::BACK) / 2;
     const double zf = H::DOORS, E = H::EAVES, rise = H::RIDGE - H::EAVES;
     const Paint wall = 0x9aa1a6, rib = 0x858c92, trim = 0x4a5259, door = 0xc4c9cb, slat = 0xaab0b3, glass = 0x2b3a47, pane = 0x6f8797, white = 0xf1f2ef,
                 yellow = 0xe8b21e, black = 0x26282a, concrete = 0x9d9a93, steel = 0x59626a, lamp = 0xfff1c4;

@@ -230,7 +230,10 @@ void NetSession::on_host_message(const net::Message& m) {
             break;
         }
         case net::reset:
-            if (p->machine >= 0 && size_t(p->machine) < w_.driven.size()) hud::reset_machine(w_.sim, w_.driven.at(size_t(p->machine)));
+            if (p->machine >= 0 && size_t(p->machine) < w_.driven.size()) {
+                if (r.u8() != 0) (void)w_.driven.to_hangar(size_t(p->machine), w_.sim.terrain());
+                else hud::reset_machine(w_.sim, w_.driven.at(size_t(p->machine)));
+            }
             break;
         default: break;
     }
@@ -424,8 +427,11 @@ bool NetSession::request(size_t i) {
     return true;
 }
 
-void NetSession::reset_mine() {
-    if (guest()) link_.send(net::reset, 0, {});
+void NetSession::reset_mine(bool hangar) {
+    if (!guest()) return;
+    Writer w;
+    w.u8(hangar ? 1 : 0);
+    link_.send(net::reset, 0, span_of(w.out));
 }
 
 void NetSession::send(double dt) {

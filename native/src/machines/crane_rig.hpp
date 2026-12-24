@@ -130,6 +130,22 @@ struct CraneRig {
     CraneGeometry::Spec spec;
     double boom_rest = 0, hook_top = 0, hook_throat = 0, stroke = 0, kingpin_x = 0, scale = 1, out_stroke = 0;
 
+    double ram_more = 0;  // how much farther the jacks go down than the browser's
+
+    /// The game's MC-60 for rough ground: wheels `k` times as tall and `kw` as wide, their axles `drop` lower under the
+    /// carrier, which so stands `drop` and the wheels' growth higher; the jacks reach down as much farther.
+    void bigger_wheels(double k, double kw, double drop) {
+        const double was = wheels[0].radius;
+        for (auto& w : wheels) {
+            rig.at(w.steer >= 0 ? w.steer : w.obj).position.y -= drop;
+            for (int m : rig.at(w.obj).children) rig.at(m).scale.set(kw, k, k);
+            w.centre.y -= drop;
+            w.radius *= k;
+            w.width *= kw;
+        }
+        ram_more = drop + wheels[0].radius - was;
+    }
+
     void pose(const CranePose& p) {
         for (const auto& w : wheels)
             if (w.steer >= 0) rig.set_rotation_y(w.steer, w.left ? p.steer_l : p.steer_r);

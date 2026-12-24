@@ -33,6 +33,7 @@ struct Options {
     bool mission = false;       // --mission: the mission in a smoke run too (it is on in play on the highland map)
     bool map_open = false;      // --map: the full map open from the start (for its picture in a smoke run)
     double look_dist = 0;       // --look-dist D: with --look, the camera D m away (a landscape view: no machines asked for)
+    std::optional<double> look_yaw, look_pitch;  // --look-from: degrees
     std::string machine;        // --machine NAME: the machine the player starts with (Driven's names, "trencher"...)
     bool drive = false;         // --drive: the first machine drives itself (full throttle, a gentle turn), the camera on it
     bool garage = false;        // --garage: in a smoke run, the loading screen and the garage as at a normal start

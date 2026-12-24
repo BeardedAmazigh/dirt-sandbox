@@ -98,7 +98,7 @@ public:
     Mat4 hook_world;
 
     TruckCrane(sim::World& world, CraneRig& r, double x, double z, double yaw = 0)
-        : Chassis(world, crane_detail::spec_for(r.spec), r.kingpin_x, x, world.terrain().height_at(x, z) + r.wheels[0].radius + 0.2, z, yaw),
+        : Chassis(world, crane_detail::spec_for(r.spec), r.kingpin_x, x, world.terrain().height_at(x, z) + r.wheels[0].radius - r.wheels[0].centre.y + 0.2, z, yaw),
           rig(r) {
         using namespace crane_detail;
         // The carrier's fixed solids (frame, deck, cab...), shaped for its approach and departure.
@@ -244,9 +244,17 @@ public:
     void state(StateIo& io) override {
         Chassis::state(io);
         for (auto& l : legs) io(l.ram, l.reach, l.hit);
-        io(slew, slew_vel, luff, luff_vel, hoist, hoist_vel, beam, delivered_, set_up_);
+        io(slew, slew_vel, luff, luff_vel, hoist, hoist_vel, beam);
+        io.tally(delivered_);
+        io(set_up_);
     }
     std::vector<DirtBody> moving_bodies() const override { return {body, hook}; }
+    void let_go() override {
+        grab(0);
+        grab(1);
+        grab(0);
+        reset_contacts();
+    }
     void restored() override {
         update_visual();
         update_wheel_colliders();
@@ -473,7 +481,7 @@ private:
                 bool ext = !touching || loaded || gap < OUTRIGGER.clear * cmd;
                 if (touching && ys[i] > mean + 0.01) ext = false;  // high corner waits
                 if (touching && ys[i] < mean - 0.01) ext = true;   // low corner comes up
-                if (ext) l.ram = three::jmin(OUTRIGGER.ram_max, l.ram + step);
+                if (ext) l.ram = three::jmin(OUTRIGGER.ram_max + rig.ram_more, l.ram + step);
             }
         } else if (cmd < 0) {
             if (any_ram)

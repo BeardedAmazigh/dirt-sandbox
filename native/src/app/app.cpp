@@ -439,7 +439,8 @@ std::expected<void, std::string> App::init_world() {
     // the boulders surface after each physics step.
     if (const auto shapes = renderer_->rock_shapes(); !shapes.empty()) {
         try {
-            boulders_ = std::make_unique<scenery::Boulders>(sim_->physics(), sim_->terrain(), shapes);
+            boulders_ = std::make_unique<scenery::Boulders>(sim_->physics(), sim_->terrain(), shapes, false,
+                                                             mapgen::highland() ? scenery::Boulders::GAME_MAX : scenery::Boulders::DUG_MAX);
             boulders_->dug_groups = scenery::Boulders::DUG_DEBRIS;
             rocks_ = std::make_unique<scenery::Rocks>(sim_->physics(), sim_->terrain(), shapes);
         } catch (const std::exception& e) {
@@ -480,6 +481,22 @@ std::expected<void, std::string> App::init_world() {
     if (driven_)
         for (const auto& e : driven_->entries()) e.machine->traces = &traces_;
     if (auto r = renderer_->set_traces(*load_ring_, traces_); !r) return std::unexpected("prints: " + err(r.error()));
+    // The rock breaker's blows.
+    bedded_gone_ = 0;
+    chips_.clear();
+    if (driven_ && boulders_) {
+        breaking_ = std::make_unique<scenery::Breaking>(sim_->physics(), *boulders_, rocks_.get());
+        breaking_->on_break = [this](const three::Vec3& at, double volume) { throw_chips(at, volume); };
+        for (const auto& e : driven_->entries())
+            if (auto* x = e.excavator; x && x->spec.hammer)
+                x->on_blow = [this, x](const three::Vec3& p, const three::Vec3& way) {
+                    const double before = breaking_->broken;
+                    const bool hit = breaking_->strike(sim_->terrain(), p, way);
+                    x->moved += breaking_->broken - before;
+                    return hit;
+                };
+        if (opt_.drive && opt_.machine == "breaker") driven_->put("breaker", -187, -235, 0, sim_->terrain());  // before a wall of rock
+    }
     // The stones the machines turn up come out as boulders; the grains report the native soil buckets cut.
     if (driven_ && boulders_) {
         driven_->stones().spawn_boulder = [this](double x, double y, double z, double s, double vx, double vy, double vz) {
@@ -647,6 +664,8 @@ std::expected<void, std::string> App::finish_world() {
     // The camera starts on the demo's trench, as the browser's starts on the excavator (--look: elsewhere, from
     // farther away).
     if (opt_.look) cam_.dist = opt_.look_dist > 0 ? opt_.look_dist : 28;
+    if (opt_.look_yaw) cam_.yaw = *opt_.look_yaw * std::numbers::pi / 180;
+    if (opt_.look_pitch) cam_.pitch = *opt_.look_pitch * std::numbers::pi / 180;
     {
         const auto [ax, az] = look_at_xz();
         cam_.target = {ax, sim_->terrain().height_at(ax, az) + 2.2, az};
@@ -794,7 +813,7 @@ int App::run() {
                         const auto sc = e.key.scancode;
                         if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_4) g.gear = int(sc - SDL_SCANCODE_1) + 1;
                         else if (sc == SDL_SCANCODE_F) g.cruise = !g.cruise;
-                        else if (sc == SDL_SCANCODE_R) reset_mine();
+                        else if (sc == SDL_SCANCODE_R) (e.key.mod & SDL_KMOD_SHIFT) ? hangar_mine() : reset_mine();
                         else if (sc == SDL_SCANCODE_H) help_ = !help_;
                         else if (sc == SDL_SCANCODE_P && map_) map_->full = !map_->full;
                         else if (sc == SDL_SCANCODE_M) {
@@ -899,6 +918,21 @@ void App::read_controls() {
     hud::apply_gear(driven_->active(), gears_[driven_->active_index()], controls_);
 }
 
+/// Splinters flying off where the chisel strikes.
+void App::throw_chips(const three::Vec3& at, double volume) {
+    auto r = [this] { return std::uniform_real_distribution<double>(0, 1)(random_); };
+    const int n = std::min(14, 3 + int(volume * 60));
+    for (int k = 0; k < n && chips_.size() < 160; ++k) {
+        const double a = r() * 6.2832, out = 0.8 + r() * 2.2;
+        chips_.push_back({{at.x + std::cos(a) * 0.15, at.y + 0.25, at.z + std::sin(a) * 0.15},
+                          {std::cos(a) * out, 1.5 + r() * 2.8, std::sin(a) * out},
+                          scenery::quat_from_euler(r() * 3, r() * 3, r() * 3),
+                          0.02 + 0.05 * r() * r(),
+                          0,
+                          uint32_t(r() * 3.99)});
+    }
+}
+
 void App::read_keys() {
     if (bench_) return;  // the benchmark's controls, set each step
     if (opt_.drive && driven_->active().trencher) {  // it digs: the boom down, then backing away
@@ -915,6 +949,16 @@ void App::read_keys() {
         controls_.boom = lever(POSES[p][0], x.boom_j.angle);
         controls_.stick = lever(POSES[p][1], x.stick_j.angle);
         controls_.bucket = lever(POSES[p][2], x.bucket_j.angle);
+        return;
+    }
+    if (opt_.drive && driven_->active().name == "breaker") {  // it works: the hammer on, the chisel down on the rock, along it
+        const auto& x = *driven_->active().excavator;
+        controls_.aux1 = frames_ > 30 && !x.hammering ? 1 : 0;
+        const int turn = int(frames_) % 178;
+        const bool back = int(frames_) / 178 % 2;
+        controls_.boom = turn < 100 ? -0.6 : turn < 136 ? 0.8 : 0;
+        controls_.swing = turn < 136 ? 0 : back ? -0.6 : 0.6;
+        controls_.stick = turn >= 136 && back ? 0.5 : 0;
         return;
     }
     if (opt_.drive && driven_->active().name == "dozer BZ-72") {  // it works: ripper and blade into the ground, then ahead
@@ -1018,7 +1062,30 @@ gpu::Result<> App::frame(double dt) {
         traces_.update(std::min(0.1, dt));  // per frame, as main.ts (its frame time, at most 0.1 s)
         if (boulders_ && fr->steps > 0) {
             try {
-                renderer_->set_boulders(boulders_->items, boulders_->read_poses());
+                if (rocks_) {
+                    const size_t gone = size_t(std::count(rocks_->gone.begin(), rocks_->gone.end(), uint8_t(1)));
+                    if (gone != bedded_gone_) renderer_->set_bedded_gone(rocks_->gone);
+                    bedded_gone_ = gone;
+                }
+                if (chips_.empty()) renderer_->set_boulders(boulders_->items, boulders_->read_poses());
+                else {
+                    auto items = boulders_->items;
+                    auto poses = boulders_->read_poses();
+                    const double by = std::min(0.1, dt);
+                    for (auto& c : chips_) {
+                        c.age += by;
+                        c.v.y -= 9.81 * by;
+                        c.at.add(three::Vec3{c.v.x * by, c.v.y * by, c.v.z * by});
+                        scenery::Boulders::Item it{};
+                        it.variant = c.variant;
+                        it.size = c.size * std::min(1.0, (1.6 - c.age) * 4);
+                        it.colour = {1, 1, 1};
+                        items.push_back(it);
+                        for (double k : {c.at.x, c.at.y, c.at.z, c.q.x, c.q.y, c.q.z, c.q.w}) poses.push_back(float(k));
+                    }
+                    std::erase_if(chips_, [this](const Chip& c) { return c.age > 1.5 || c.at.y < sim_->terrain().height_at(c.at.x, c.at.z) - 0.1; });
+                    renderer_->set_boulders(items, poses);
+                }
             } catch (const std::exception& e) {
                 return std::unexpected(gpu::Error{E_FAIL, std::string("boulders: ") + e.what()});
             }
@@ -1169,7 +1236,7 @@ static render::Vec3 clear_of_hangar(const render::Vec3& target, const render::Ve
     double y0 = 0;
     for (const auto& p : mapgen::pads())
         if (p.kind == mapgen::Pad::Hangar) y0 = p.y;
-    const double x0 = H::X0 - 0.8, x1 = H::X0 + 17 * H::BAY + 0.8;
+    const double x0 = H::X0 - 0.8, x1 = H::X0 + H::BAYS * H::BAY + 0.8;
     const double boxes[2][6] = {{x0, y0 - 5, H::BACK - 0.8, x1, y0 + H::RIDGE + 0.8, H::DOORS + 0.6},
                                 {x0, y0 + 7.4, H::DOORS, x1, y0 + 9.2, H::DOORS + 5.7}};
     const render::Vec3 d = eye - target;
@@ -1560,13 +1627,17 @@ void App::smoke_checks() {
     }
     // --drive: the first machine drove off under its own power, and the camera went with it.
     if (opt_.drive && !net_run) {
-        expect(driven_ && driven_->size() == (mapgen::highland() ? 16u : 18u), std::format("{} driving machines", driven_ ? driven_->size() : 0));
+        expect(driven_ && driven_->size() == (mapgen::highland() ? 17u : 19u), std::format("{} driving machines", driven_ ? driven_->size() : 0));
         if (driven_) {
             const double d = machines::Driven::travelled(driven_->active());
             if (const auto* x = driven_->active().trencher)
                 expect(d > 0.5 && x->moved > 1 && x->depth > 0.8, std::format("the trencher went {:.1f} m, {:.2f} m deep, {:.1f} m3 dug", d, x->depth, x->moved));
             else if (driven_->active().name == "excavator90")
                 expect(driven_->active().excavator->load() > 2, std::format("the heavy excavator lifted {:.2f} m3", driven_->active().excavator->load()));
+            else if (driven_->active().name == "breaker")
+                expect(driven_->active().excavator->blows > 20 && breaking_ && breaking_->broken > 0.3 && breaking_->pieces > 2,
+                       std::format("the rock breaker struck {} blows, broke {:.2f} m3 into {} pieces", driven_->active().excavator->blows, breaking_ ? breaking_->broken : 0.0,
+                                   breaking_ ? breaking_->pieces : 0));
             else if (driven_->active().name == "dozer BZ-72") {
                 const auto& z = *driven_->active().dozer;
                 expect(d > 4 && z.moved > 2 && z.ripped > 1, std::format("the heavy bulldozer went {:.1f} m, cut {:.1f} m3, ripped {:.1f} m3", d, z.moved, z.ripped));
@@ -1667,7 +1738,7 @@ void App::smoke_checks() {
     expect(rs.boulders >= (mapgen::highland() ? 180u : 190u) && rs.rocks == 85 && (landscape || opt_.look || opt_.drive || opt_.garage || !opt_.load.empty() || (rs.rocks_drawn > 0 && capture_.rock_pixels > 50)),
            std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));
     expect(rs.far_triangles == 180000, std::format("far terrain: {} triangles", rs.far_triangles));
-    expect(rs.machines == (mapgen::highland() ? 16u : 18u) && rs.machine_instances > 300 && rs.machine_meshes > 200,
+    expect(rs.machines == (mapgen::highland() ? 17u : 19u) && rs.machine_instances > 300 && rs.machine_meshes > 200,
            std::format("{} machines, {} meshes, {} placed", rs.machines, rs.machine_meshes, rs.machine_instances));
     expect(!opt_.look || landscape || (rs.machine_draws > 0 && rs.machine_shadow_draws > 0 && capture_.machine_pixels > 2000),
            std::format("looking at the machines: {} draws, {} into the shadow map, {} machine pixels", rs.machine_draws,
@@ -1979,6 +2050,12 @@ void App::reset_mine() {
     else hud::reset_machine(*sim_, driven_->active());
 }
 
+void App::hangar_mine() {
+    follow_ = true;
+    if (guest()) net_->reset_mine(true);
+    else if (!driven_->to_hangar(driven_->active_index(), sim_->terrain())) tell("No room before the hangar: move a machine away first");
+}
+
 hud::Info App::info(size_t i) {
     hud::Info in = hud::info_of(driven_->at(i));
     if (guest())
@@ -2250,6 +2327,10 @@ void App::draw_screens() {
             garage_.selected = driven_->active_index();
             garage_.scroll = true;
         } else if (act == screens::Action::resume) menu_.open = false;
+        else if (act == screens::Action::hangar) {
+            hangar_mine();
+            menu_.open = false;
+        }
         else if (act == screens::Action::reset) {
             reset_mine();
             menu_.open = false;

@@ -355,12 +355,12 @@ float3 asphalt(float2 p, float foot, out float wet, out float2 bump) {
     col *= 1.0 - 0.6 * (1.0 - smoothstep(0.002, 0.006 + foot * 0.05, crack)) * smoothstep(0.45, 0.6, mid) * near;
     // The paint: white along each bay, yellow hatching before the doors, a crossing, a dashed lane.
     float bx = (p.x - AP_X0) / AP_BAY, line_at = round(bx), dx = (bx - line_at) * AP_BAY, z = p.y - AP_DOORS;
-    float white = band(dx, 0.075, soft) * step(-0.5, line_at) * step(line_at, 17.5) * step(0.5, abs(line_at - AP_WIDE)) * band(z - 13.5, 10.5, soft);
-    float inside = band(p.x - (AP_X0 + 8.5 * AP_BAY), 59.5, soft);
+    float white = band(dx, 0.075, soft) * step(-0.5, line_at) * step(line_at, 18.5) * step(0.5, abs(line_at - AP_WIDE)) * band(z - 13.5, 10.5, soft);
+    float inside = band(p.x - (AP_X0 + 9.0 * AP_BAY), 63.0, soft);
     white = max(white, band(z - 24.0, 0.075, soft) * inside);
-    float cross_x = band(p.x - 56.0, 1.7, soft), cross_z = band(z - 32.0, 5.6, soft);
+    float cross_x = band(p.x - 59.5, 1.7, soft), cross_z = band(z - 32.0, 5.6, soft);
     white = max(white, cross_x * cross_z * band(frac(z / 1.1) - 0.5, 0.27, soft / 1.1));
-    white = max(white, band(z - 32.0, 0.075, soft) * step(0.45, frac(p.x / 5.0)) * inside * step(3.2, abs(p.x - 56.0)));
+    white = max(white, band(z - 32.0, 0.075, soft) * step(0.45, frac(p.x / 5.0)) * inside * step(3.2, abs(p.x - 59.5)));
     float strip = band(z - 1.95, 0.75, soft) * inside;
     float hatch = band(frac((p.x + p.y) / 1.3) - 0.5, 0.2, soft / 0.92);
     float yellow = max(strip * hatch, max(band(z - 1.2, 0.06, soft), band(z - 2.7, 0.06, soft)) * inside);
@@ -409,8 +409,8 @@ float3 lit_standard(float3 albedo, float3 n, float roughness, float3 world, floa
 Targets ground_ps(GroundOut i) {
     float3 colour = i.colour;
     float vRocky = i.rocky_loose_bare.x, vLoose = i.rocky_loose_bare.y, vBare = i.rocky_loose_bare.z;
-    // The game's map marks its asphalt where the browser's marks bare rock (which the game's has none of).
-    const bool paved = asphalt_on > 0.5 && kind != 3;
+    // The game's map marks its asphalt as the bare rock is marked: on the hangar's pad (mapgen::HangarSite), where no rock is.
+    const bool paved = asphalt_on > 0.5 && kind != 3 && abs(i.world.x - 59.5) < 67.0 && abs(i.world.z - 24.0) < 31.5;
     if (paved) vRocky = 0;
     float3 wp = i.world;
     float dn = vn(wp.xz * 2.7) * 0.6 + vn(wp.xz * 9.0) * 0.4;
@@ -464,6 +464,19 @@ Targets ground_ps(GroundOut i) {
     rc *= lerp(0.96 + beds * 0.08, rtone, steep);
     float lichen = smoothstep(0.62, 0.88, vn(wp.xz * 0.7 + face.y * 0.3)) * (0.35 + 0.65 * (1.0 - steep));
     rc = lerp(rc, float3(0.16, 0.19, 0.1), lichen * 0.4);
+    if (asphalt_on > 0.5 && rk > 0.0) {
+        // The game's rock stands in blocks: each face flat, one tone a face, edges worn pale, deep joints dark; nearer the
+        // ground a warmer, earthy foot, moss on the ledges. Far away its smooth normal takes over (no shimmer).
+        float3 facet = normalize(cross(ddy(wp), ddx(wp)));
+        if (dot(facet, n) < 0) facet = -facet;
+        float near_ = 1.0 - smoothstep(0.12, 0.5, foot);
+        n = normalize(lerp(n, facet, rk * 0.8 * near_));
+        float tone = vn(facet.xz * 5.0 + floor(wp.xz * 0.35) * 0.37);
+        rc *= 1.12 * (0.86 + 0.26 * tone);
+        rc = lerp(rc, rc * float3(1.12, 0.98, 0.82), smoothstep(0.35, 0.8, vn(wp.xz * 0.11 + 4.0)) * 0.7);
+        float ledge = smoothstep(0.72, 0.92, n.y);
+        rc = lerp(rc, float3(0.15, 0.2, 0.075), ledge * smoothstep(0.4, 0.62, vn(wp.xz * 0.8 + 9.0)) * 0.75);
+    }
     colour = lerp(colour, rc * (0.93 + dn * 0.1), rk);
     // Ground the free water ran over: darker and glossier, drying from the edges in.
     float gWet = max(smoothstep(0.05, 0.6, wet_at(wp.xz) + (dn - 0.5) * 0.25), aWet * 0.9);
@@ -474,7 +487,7 @@ Targets ground_ps(GroundOut i) {
         float major = contour_line(wp.y, contour_step * 5.0, 2.2);
         float fade = 1.0 - smoothstep(220.0, 380.0, length(wp - eye));
         float ink = max(minor * 0.55, major * 0.85) * fade;
-        float bareK = saturate(max(gDirt, vBare)) * (1.0 - vRocky);
+        float bareK = asphalt_on > 0.5 ? saturate(max(max(gDirt, vBare), rk)) : saturate(max(gDirt, vBare)) * (1.0 - vRocky);
         float3 inkC = lerp(float3(0.16, 0.1, 0.06), float3(0.86, 0.75, 0.56), bareK);
         // On the game's map they stop at the turf's edge: bare earth keeps its own look (the browser's map draws them pale).
         colour = lerp(colour, inkC, ink * (1.0 - bareK * (asphalt_on > 0.5 ? 1.0 : 0.4)));
@@ -635,6 +648,48 @@ Targets water_ps(WaterOut i) {
     o.colour = float4(fogged(col, wp), saturate(alpha));
     o.what = 2;
     o.normal = 0;  // not written: the water pipeline masks this target
+    return o;
+}
+
+// The waterfall (scenery/waterfall.hpp; far_vs carries its vertices): c = across -1..1, metres along, steepness (+2 the foam
+// where it lands: c.x from its middle to its rim; +4 the veil of spray before it); rocky = its speed, or the disc's radius.
+[RootSignature(RS)]
+Targets fall_ps(GroundOut i) {
+    float3 wp = i.world;
+    float u = i.colour.x, s = i.colour.y, what = i.colour.z, speed = i.rocky_loose_bare.x;
+    float3 albedo = float3(0.9, 0.96, 0.96), n = normalize(i.normal);
+    float alpha, rough = 0.6;
+    if (what > 3.5) {  // the veil: thin wandering wisps, thickest near the bottom of the drop
+        float a = vn(float2(u * 3.0 + 7.0, s * 0.5 - time * 3.2)) * 0.6 + vn(float2(u * 7.0, s * 1.1 - time * 4.6)) * 0.4;
+        alpha = smoothstep(0.5, 0.85, a) * 0.32 * (1.0 - u * u);
+    } else if (what > 1.5) {  // foam: rings running outwards, breaking up
+        float a = vn(wp.xz * 1.6 + time * float2(0.35, -0.2)) * 0.6 + vn(wp.xz * 4.5 - time * float2(0.6, 0.3)) * 0.4;
+        float ring = 0.5 + 0.5 * sin((s - time * 1.1) * 4.2 + a * 5.0);
+        float k = 1.0 - u;
+        alpha = saturate(smoothstep(0.75, 0.2, u) * smoothstep(0.25, 0.6, a + k * 0.55) + ring * k * k * 0.5 * a) * 0.92 * smoothstep(1.0, 0.8, u);
+        rough = 0.9;
+    } else {
+        float st = saturate(what), across = u * 2.4;
+        // Strands drawn out along the fall, two sets at their own speeds; the stream shows its bed and only flecks of foam.
+        float t1 = vn(float2(across * 2.6, s * lerp(1.3, 0.28, st) - time * speed * lerp(1.0, 0.34, st)));
+        float t2 = vn(float2(across * 6.5 + 3.0, s * lerp(2.1, 0.55, st) - time * speed * lerp(1.3, 0.62, st)));
+        float strand = t1 * 0.6 + t2 * 0.4;
+        float white = lerp(smoothstep(0.66, 0.84, strand), 0.35 + 0.65 * smoothstep(0.28, 0.62, strand), st);
+        albedo = lerp(lerp(float3(0.1, 0.33, 0.33), float3(0.2, 0.5, 0.52), st), float3(0.9, 0.96, 0.97), white);
+        // Torn edges.
+        float rim = 1.0 - smoothstep(0.62, 0.98, abs(u) + (vn(float2(s * 0.9 - time * speed * 0.3, u * 2.0)) - 0.5) * 0.5);
+        alpha = rim * lerp(lerp(0.72, 0.95, white), lerp(0.8, 1.0, white), st);
+        rough = lerp(0.15, 0.55, st);
+        n = normalize(n + float3(t2 - 0.5, 0, t1 - 0.5) * lerp(0.25, 0.6, st));
+    }
+    if (alpha < 0.01) discard;
+    if (dot(n, eye - wp) < 0) n = -n;
+    float3 col = lit_standard(albedo, n, rough, wp, sun_shadow(wp, n));
+    if (what < 1.0) col += sky_mirrored(n, wp, 0.04, 0.3) * (1.0 - saturate(what)) * 0.7;
+    Targets o;
+    o.colour = float4(fogged(col, wp), saturate(alpha));
+    o.what = 2;
+    o.normal = 0;
     return o;
 }
 

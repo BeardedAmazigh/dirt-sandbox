@@ -250,7 +250,7 @@ public:
         cmd_ = 0;
     }
 
-    void state(StateIo& io) override { io(steer, steer_vel, j, jv, moved, ripped); }
+    void state(StateIo& io) override { io(steer, steer_vel, j, jv); io.tally(moved, ripped); }
     void restored() override {
         update_visual();
         update_colliders();

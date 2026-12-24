@@ -48,6 +48,7 @@ GrainParams grain::params() {
 
 BucketShape::BucketShape(const std::vector<double>& tris, bool open_, bool covered) : open(open_) {
     const size_t nv = tris.size() / 3;
+    if (!nv) { half_w = 0; return; }  // a tool that holds no earth (the rock breaker's)
     double x0 = INF, x1 = -INF;
     for (size_t i = 0; i < nv; ++i) { x0 = jmin(x0, tris[i * 3]); x1 = jmax(x1, tris[i * 3]); }
     cx = (x0 + x1) / 2;

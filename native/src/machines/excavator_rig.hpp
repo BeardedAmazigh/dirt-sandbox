@@ -56,6 +56,19 @@ struct ExcavatorRig {
     std::vector<double> cum;
     double loop_len = 0, pitch = 0, half_span = 0;
     int n_shoes = 0, chain = -1;
+    /// A hydraulic breaker in the bucket's place (breaker_rig.hpp): its chisel, a part of its own that is driven `stroke` up
+    /// into the housing and struck down again, and the two hoses from the stick, laid as they hang between their ends.
+    struct Breaker {
+        int chisel = -1;
+        Vec3 chisel_at;           // in the tool's frame, struck out
+        double stroke = 0, up = 0;  // m; how far up it is now, 0..1
+        struct Hose { Vec3 a, b; std::vector<int> pieces; };  // ends: on the stick, on the tool
+        std::array<Hose, 2> hoses;
+        Vec3 leave, arrive;       // the ways they leave the stick and reach the tool, each in its frame
+        double slack = 0;
+        std::array<double, 2> throb{0, 0};  // how far each is kicked out by the oil's pulse (m)
+    };
+    std::optional<Breaker> breaker;
     bool links = false;  // the shoes are chain links, each from pin to pin with its outside up (else centred on the loop, outside down)
 
     static double pitch_of(const Vec3& v) { return js::atan2(v.y, v.z); }
@@ -98,6 +111,7 @@ struct ExcavatorRig {
             Vec3 jb = j;
             rig.set_rotation_x(hlink, -(pitch_of(jb.sub(bS)) - link_ang0));
         }
+        if (breaker) lay_breaker();
         rig.update_world();
         for (const auto& cy : cyls) {
             Vec3 t = cy.end_local;
@@ -116,6 +130,45 @@ struct ExcavatorRig {
                 rig.at(cy.rod).quaternion = o.quaternion;
             } else {
                 o.scale.set(1, 1, len / cy.len0);
+            }
+        }
+    }
+    void lay_breaker() {
+        Breaker& b = *breaker;
+        rig.at(b.chisel).position = b.chisel_at;
+        rig.at(b.chisel).position.y += b.stroke * b.up;
+        const Quat turn = Quat{}.set_from_axis_angle(Vec3{1, 0, 0}, rig.at(bucket).euler.x);
+        Vec3 da = b.leave, db = b.arrive;
+        da.normalize();
+        db.apply_quaternion(turn).normalize();
+        for (size_t s = 0; s < 2; ++s) {
+            const Breaker::Hose& h = b.hoses[s];
+            Vec3 end = h.b;
+            end.apply_quaternion(turn).add(pS);
+            const double d = end.distance_to(h.a), k = three::jmax(0.45 * d, b.slack - 0.35 * d);
+            Vec3 c1 = h.a, c2 = end;
+            c1.add_scaled(da, k * 0.9);
+            c2.add_scaled(db, -k * 0.75);
+            const size_t n = h.pieces.size();
+            auto at = [&](size_t i) {
+                const double t = double(i) / double(n), u = 1 - t;
+                Vec3 p{0, 0, 0};
+                p.add_scaled(h.a, u * u * u).add_scaled(c1, 3 * t * u * u).add_scaled(c2, 3 * t * t * u).add_scaled(end, t * t * t);
+                p.x += b.throb[s] * 4 * t * u;
+                return p;
+            };
+            Vec3 from = at(0);
+            for (size_t i = 0; i < n; ++i) {
+                const Vec3 to = at(i + 1);
+                Vec3 way = to;
+                way.sub(from);
+                const double len = way.length();
+                Node& o = rig.at(h.pieces[i]);
+                o.position = from;
+                o.position.add(to).multiply_scalar(0.5);
+                o.quaternion.set_from_unit_vectors(Vec3{0, 1, 0}, way.divide_scalar(three::jmax(len, 1e-6)));
+                o.scale.set(1, len * 1.06, 1);
+                from = to;
             }
         }
     }

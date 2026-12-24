@@ -188,7 +188,7 @@ public:
         hold_ref_.reset();
     }
 
-    void state(StateIo& io) override { io(j, jv, rip_j, rip_v, moved, ripped, stones); }
+    void state(StateIo& io) override { io(j, jv, rip_j, rip_v); io.tally(moved, ripped, stones); }
     void restored() override {
         update_visual();
         place_tool(phys_, blade_body, blade_world());

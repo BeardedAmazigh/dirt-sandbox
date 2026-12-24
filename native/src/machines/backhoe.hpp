@@ -73,6 +73,7 @@ class BackhoeLoader;
 /// One bucket and what it meets: the ground (digging), loose things and other machines (through its rams).
 class BackhoeTool {
 public:
+    std::vector<DirtCollider> plates;  // BackhoeLoader::hollow
     sim::Bucket* h = nullptr;
     DirtBody body = DIRT_NONE;
     DirtCollider collider = DIRT_NONE;
@@ -173,6 +174,13 @@ public:
     double speed() const override { return js::hypot({vel_[0], vel_[2]}); }
     double top_speed() const { return backhoe_detail::DRIVE.max_speed; }
     double tilt() const { return bucket_f - arm; }
+    /// The game's: boulders and pieces of rock lie in its buckets (hollow_bucket).
+    void hollow() {
+        for (BackhoeTool* t : {&loader, &hoe}) {
+            t->plates = hollow_bucket(phys_, t->body, *t->h, t->collider);
+            t->shape = {PushShape{"bucket", {DIRT_QUERY_COLLIDER_SHAPE, {0, 0}, t->collider, {}, {}}, {}, {}}};
+        }
+    }
     const BackhoeTool& tool_in_use() const { return seat == Seat::loader ? loader : hoe; }
     double load() const { return tool_in_use().h->load; }
     double bucket_capacity() const {
@@ -210,7 +218,8 @@ public:
     void state(StateIo& io) override {
         bool back = seat == Seat::backhoe;
         io(back, steer, steer_vel, arm, arm_vel, bucket_f, bucket_f_vel, swing, swing_vel, boom, boom_vel, dipper, dipper_vel, bucket, bucket_vel);
-        io(stab, stab_vel, moved);
+        io(stab, stab_vel);
+        io.tally(moved);
         seat = back ? Seat::backhoe : Seat::loader;
     }
     void restored() override {
@@ -794,7 +803,7 @@ inline void BackhoeLoader::weights(double dt) {
 /// Loose things and other machines the bucket meets push back on the machine; true when the rams stall.
 inline bool BackhoeLoader::tool_react(BackhoeTool& t, double dt) {
     bool stall = false;
-    PropPush p = prop_push(phys_, t.collider);
+    PropPush p = t.plates.empty() ? prop_push(phys_, t.collider) : prop_push(phys_, t.plates);
     if (p.imp.length_sq() > 1e-6) stall = ram_reaction(p.imp.divide_scalar(three::jmax(dt, 1e-4)), p.at, dt, t.force) || stall;
     const Mat4& m = rig.rig.at(t.group).world;
     t.shape[0].pos = world_pos(m);

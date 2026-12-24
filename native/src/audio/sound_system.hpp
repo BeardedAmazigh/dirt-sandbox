@@ -51,6 +51,8 @@ struct MachineState {
     double tip_vel = 0;
     std::array<double, 2> belts{0, 0};
     double shoe_pitch = 1;
+    int blows = 0;                    // the rock breaker's, so far, and
+    bool on_rock = false;             // whether they strike rock
     std::vector<uint8_t> feet_planted;  // a walking machine's feet
 };
 

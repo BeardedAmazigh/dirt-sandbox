@@ -65,6 +65,7 @@ foreach(e sky ground water grains trees rocks machines prints)
   dirt_shader(scene.hlsl ${e}_ps ps_6_0 g_scene_${e}_ps)
 endforeach()
 dirt_shader(scene.hlsl far_vs vs_6_0 g_scene_far_vs)
+dirt_shader(scene.hlsl fall_ps ps_6_0 g_scene_fall_ps)
 dirt_shader(composite.hlsl main cs_6_0 g_composite_cs)
 foreach(e ao glow fxaa)
   dirt_shader(post.hlsl ${e}_cs cs_6_0 g_post_${e}_cs)
@@ -111,9 +112,10 @@ target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models 
 set(DIRT_MODEL_FILES vegetation.glb rocks.glb excavator.glb loader.glb grader.glb truck.glb truck2.glb car.glb wagon.glb crane.glb
     crane2.glb backhoe.glb dozer.glb crawler.glb recovery.glb transporter.glb walker.glb CREDITS.txt)
 list(TRANSFORM DIRT_MODEL_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/../public/models/)
-# The native game's own machines (made in art/trencher, art/HeavyExcavator_90T and art/HeavyBulldozer).
+# The native game's own machines (made in art/trencher, art/HeavyExcavator_90T, art/HeavyBulldozer and
+# art/HydraulicBreakerExcavator).
 list(APPEND DIRT_MODEL_FILES ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/trencher.glb ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/excavator90.glb
-     ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/dozer72.glb)
+     ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/dozer72.glb ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/breaker.glb)
 add_custom_command(TARGET dirt_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:dirt_native>/models
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DIRT_MODEL_FILES} $<TARGET_FILE_DIR:dirt_native>/models)
@@ -174,6 +176,8 @@ add_test(NAME app_smoke_drive COMMAND dirt_native --smoke 300 --warp --drive --r
 add_test(NAME app_smoke_trencher COMMAND dirt_native --smoke 600 --warp --size 800 450 --drive --machine trencher --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_trencher.json)
 # The heavy excavator filling its bucket by itself, lifted out full in the picture.
 add_test(NAME app_smoke_excavator90 COMMAND dirt_native --smoke 660 --warp --size 800 450 --drive --machine excavator90 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_excavator90.json)
+# The rock breaker at work on bare rock by itself, the broken pieces in the picture.
+add_test(NAME app_smoke_breaker COMMAND dirt_native --smoke 600 --warp --size 800 450 --drive --machine breaker --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_breaker.json)
 # The heavy bulldozer ripping by itself, then pushing what it broke loose, its blade full in the picture.
 add_test(NAME app_smoke_dozer72 COMMAND dirt_native --smoke 660 --warp --size 800 450 --drive --machine "dozer BZ-72" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_dozer72.json)
 # Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.
@@ -202,6 +206,8 @@ add_test(NAME app_smoke_save COMMAND dirt_native --smoke 300 --warp --size 800 4
 add_test(NAME app_smoke_map COMMAND dirt_native --smoke 120 --warp --map --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_map.json)
 # The highland lake (docs/NATIVE_MISSION.md) from afar: its water held up in the basin, the ridge and the slope to
 # the river, drawn.
+add_test(NAME app_smoke_fall COMMAND dirt_native --smoke 150 --warp --look -185 -207 --look-dist 38 --look-from 8 14 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_fall.json)
+add_test(NAME app_smoke_cliffs COMMAND dirt_native --smoke 150 --warp --look -190 -225 --look-dist 120 --look-from 35 16 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_cliffs.json)
 add_test(NAME app_smoke_lake COMMAND dirt_native --smoke 150 --warp --look -150 -95 --look-dist 140 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_lake.json)
 # Phase 7.2: the benchmark's nine scenarios, shortened (their scripts run and the report is written; WARP timings
 # mean nothing).

@@ -552,6 +552,16 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         r->stats_.far_triangles = r->far_indices_ / 3;
     }
 
+    // ---- The waterfall (the game's map).
+    if (mapgen::highland()) {
+        static_assert(sizeof(scenery::FallVertex) == sizeof(FarVertex));
+        const auto fall = scenery::waterfall_mesh();
+        auto vb = static_buffer(d, ring, fall.data(), fall.size() * sizeof(FarVertex), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, L"waterfall");
+        if (!vb) return std::unexpected(vb.error());
+        r->fall_vb_ = std::move(*vb);
+        r->fall_vertices_ = uint32_t(fall.size());
+    }
+
     // ---- Pipelines: one root signature (read from the sky's vertex shader) for every scene pass.
     on(LoadStage::shaders);
     {
@@ -648,6 +658,11 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         auto water = gpu::graphics_pipeline(dv, g, L"water");
         if (!water) return std::unexpected(water.error());
         r->water_ = std::move(*water);
+        g.vs = gpu::shaders::scene_far_vs();
+        g.ps = gpu::shaders::scene_fall_ps();
+        auto fall = gpu::graphics_pipeline(dv, g, L"waterfall");
+        if (!fall) return std::unexpected(fall.error());
+        r->fall_ = std::move(*fall);
         // Into the shadow map: depth only, nearer wins (not reversed), no pixel shader.
         gpu::GraphicsDesc s;
         s.root = g.root;
@@ -755,6 +770,21 @@ void Renderer::set_boulders(const std::vector<scenery::Boulders::Item>& items, c
         add_rock(boulders_cpu_, boulders_inst_cpu_, b.variant, b.size, p[0], p[1], p[2], scenery::Quat{p[3], p[4], p[5], p[6]}, b.colour);
     }
     stats_.boulders = uint32_t(boulders_cpu_.size());
+    combine_rocks();
+}
+
+void Renderer::set_bedded_gone(const std::vector<uint8_t>& gone) {
+    if (bedded_all_.empty()) { bedded_all_ = bedded_cpu_; bedded_all_inst_ = bedded_inst_cpu_; }
+    if (gone.size() != bedded_all_.size()) return;
+    bedded_cpu_.clear();
+    bedded_inst_cpu_.clear();
+    for (size_t k = 0; k < gone.size(); ++k) {
+        if (gone[k]) continue;
+        bedded_cpu_.push_back(bedded_all_[k]);
+        const auto from = bedded_all_inst_.begin() + std::ptrdiff_t(k * kRockFloats);
+        bedded_inst_cpu_.insert(bedded_inst_cpu_.end(), from, from + std::ptrdiff_t(kRockFloats));
+    }
+    stats_.rocks = uint32_t(bedded_cpu_.size());
     combine_rocks();
 }
 
@@ -1421,6 +1451,13 @@ gpu::Result<> Renderer::record(ID3D12GraphicsCommandList* cl, uint32_t slot, gpu
     }
     draw_machines(false, true);
     chunks(water_, 2, first, stats_.chunks);
+    if (fall_vertices_) {
+        cl->SetPipelineState(fall_.pso.Get());
+        const DrawConstants dc{0, 1, 1, 2};
+        cl->SetGraphicsRoot32BitConstants(kDraw, 4, &dc, 0);
+        cl->SetGraphicsRootShaderResourceView(kFar, fall_vb_.res->GetGPUVirtualAddress());
+        cl->DrawInstanced(fall_vertices_, 1, 0, 0);
+    }
     for (int k = 0; k < 6; ++k) reads[k]->transition(cl, was[k]);
     timer.end(cl, slot);
 
@@ -1691,7 +1728,7 @@ uint64_t Renderer::bytes() const {
         return dev_->raw()->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
     };
     uint64_t b = alloc(colours_) + alloc(hdr_) + alloc(what_) + alloc(depth_) + alloc(shadow_) + alloc(normals_) + alloc(frame_buf_) + alloc(model_vb_) + alloc(tree_inst_) + alloc(machine_inst_) +
-                 alloc(rock_inst_) + alloc(far_vb_) + alloc(far_ib_) + alloc(props_vb_) + alloc(props_set_.buf) + alloc(crops_set_.buf) + alloc(cover_set_.buf) + alloc(prints_vb_) + alloc(tread_texels_);
+                 alloc(rock_inst_) + alloc(far_vb_) + alloc(fall_vb_) + alloc(far_ib_) + alloc(props_vb_) + alloc(props_set_.buf) + alloc(crops_set_.buf) + alloc(cover_set_.buf) + alloc(prints_vb_) + alloc(tread_texels_);
     for (const auto& i : index_) b += alloc(i);
     for (auto s : up_size_) b += s;
     return b;

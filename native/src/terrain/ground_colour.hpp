@@ -136,7 +136,8 @@ VertexColour ground_colour(const T& t, colour::NoiseCache& cache, int ix, int iz
     if (cover < 0.06) {
         // Exposed rock: the shader draws the stone; the vertex colour is the moss and grit between.
         out = P.moss;
-        out.lerp(P.topsoil, 0.35 + n * 0.3);
+        if (mapgen::highland()) out = Rgb{0.36131 * 0.9, 0.34 * 0.9, 0.29614 * 0.9}.scale(0.85 + n * 0.3);  // the map view has no shader to draw stone
+        else out.lerp(P.topsoil, 0.35 + n * 0.3);
         if (h > 30) out.lerp(P.rock_high, smoothstep(h, 30, 60) * 0.4);
         return done(1, 0);
     }
@@ -170,7 +171,7 @@ VertexColour ground_colour(const T& t, colour::NoiseCache& cache, int ix, int iz
     const double ao = js::clamp(1 + (h - sum / cnt) * 0.55, 0.55, 1.15);
 
     double d = smoothstep(double(t.disturbed(i)), 40, 230) + (double(t.loose(i)) > 0.03 ? 1 : 0);
-    // The game's map has no bare rock: where it is too steep for turf, the ground shows as earth.
+    // The game's map: where it is too steep for turf and no rock stands, the ground shows as earth.
     if (mapgen::highland()) d = std::fmax(d, smoothstep(slope, 1.0, 1.4));
     const double bare = std::fmin(1.0, d);
     if (d >= 1) {
@@ -181,7 +182,7 @@ VertexColour ground_colour(const T& t, colour::NoiseCache& cache, int ix, int iz
 
     const uint8_t made = t.paved(i);
     if (made == mapgen::PAVED_ASPHALT) {
-        // The hangar's apron (the game's map alone, which has no bare rock): the shader draws the asphalt and its
+        // The hangar's apron (the game's map alone): the shader draws the asphalt and its
         // markings where `rocky` is set, over the dirt showing where the surface is broken.
         out = P.asphalt;
         out.scale(0.85 + n * 0.3).lerp(dirt, d).scale(ao);

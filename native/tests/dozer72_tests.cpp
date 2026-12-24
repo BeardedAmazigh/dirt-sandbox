@@ -202,12 +202,18 @@ int main(int argc, char** argv) {
                             m.ripped, std::acos(std::clamp(e[5], -1.0, 1.0)) / DEG, m.cutting ? " cutting" : "");
         }
     };
-    run(3, {}, {}, "settle");
+    run(2, {}, {}, "settle");
     const double ride = m.root.e[13] - T.height_at(m.root.e[12], m.root.e[14]);
     expect(ride > 0.3 && ride < 0.6, "it stands on its tracks (its frame above the ground, m)", ride);
-    float v[6];
-    (void)W.physics().read_velocities(std::span(&m.body, 1), v);
-    expect(std::hypot(v[0], v[2]) < 0.01 && std::hypot(v[3], v[5]) / DEG < 0.2, "it stands still, no trembling (deg/s)", std::hypot(v[3], v[5]) / DEG);
+    double drift = 0, shake = 0;  // over a second: the ground under it is refreshed now and then, and it stirs a little then
+    for (int k = 0; k < int(hz); ++k) {
+        run(sim::World::STEP, {}, {}, "stand");
+        float v[6];
+        (void)W.physics().read_velocities(std::span(&m.body, 1), v);
+        drift += std::hypot(v[0], v[2]) / hz;
+        shake += std::hypot(v[3], v[5]) / DEG / hz;
+    }
+    expect(drift < 0.01 && shake < 0.2, "it stands still, no trembling (deg/s)", shake);
     // Both push: the blade lowered to the ground, then on into it as they set off (standing, a wide blade hardly sinks), 8 s ahead.
     const double from[2] = {m.root.e[12], m.root.e[14]};
     for (int k = 0; k < 16; ++k) {

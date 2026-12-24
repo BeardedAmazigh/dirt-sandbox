@@ -16,6 +16,7 @@
 // `random`, which tests seed as the reference seeds Math.random.
 #pragma once
 
+#include "machines/breaker_rig.hpp"
 #include "machines/excavator_rig.hpp"
 #include "machines/legs.hpp"
 #include "machines/walker_rig.hpp"
@@ -64,9 +65,21 @@ struct ExcavatorSpec {
     /// Travel and turning speed (and the ramp and power that reach them) over the browser's: 1 in the parity
     /// tests; the native game's excavator runs at 1.3 (a tuning the player asked for).
     double travel_scale = 1;
+    double reverse_scale = 0;  // the same, backing up: 0: as forwards
+    /// The game's own: the bucket always comes up out of the ground. The browser slows the boom by how full the bucket is,
+    /// counting all the earth over it: deep down that is several bucketfuls, the speed turns negative and the arm sinks when
+    /// told up; and whatever stalls the arm holds it down too.
+    bool comes_up = false;
     ExcavatorBuild build{};
     struct Reach { double min, max, speed, accel; };  // deg, deg/s, deg/s²
     std::optional<std::array<Reach, 4>> joints{};     // swing (its reach unused), boom, stick, bucket
+    std::optional<std::array<double, 3>> start{};     // boom, stick, bucket when new (deg), where not the EX-22's
+    /// A hydraulic breaker in the bucket's place (ExcavatorRig::breaker): T starts it, G stops it.
+    struct Hammer {
+        double blows = 6;      // a second
+        double in_soil = 0.35;  // how deep its point goes into firm ground by the arm's weight alone (m)
+    };
+    std::optional<Hammer> hammer{};
 };
 
 namespace excavator_detail {
@@ -91,7 +104,10 @@ class Excavator : public Machine {
 
 public:
     double swing_speed() const override { return swing.vel; }
-    std::vector<sim::Bucket*> tools() override { return {&bucket_h}; }
+    std::vector<sim::Bucket*> tools() override {
+        if (spec.hammer) return {};
+        return {&bucket_h};
+    }
     using Terrain = sim::World::Terrain;
     using Grains = sim::GranularSim<Terrain>;
     struct Joint { double angle, vel, min, max, speed, accel; };
@@ -110,12 +126,21 @@ public:
     double moved = 0;  // m³ dug
     bool cutting = false;
     double relief = 0;
+    /// What held the arm this step: 1 rock or firm ground, 2 boulders and props, 4 another machine, 8 more earth than it can shove.
+    int stalled_by = 0;
+    Vec3 reaction{};  // the last the arm pushed its machine with (N)
     std::array<double, 2> belt_travel{0, 0}, belt{0, 0}, slip{0, 0};
     double total_mass = 0;
     /// Math.random for the soil a spinning track throws (tests seed it as the reference does).
     std::function<double()> random;
     DirtBody bucket_body = DIRT_NONE;
     DirtCollider bucket_collider = DIRT_NONE, house_collider = DIRT_NONE;
+    /// The breaker: running, and what its blows do to what the chisel stands on (scenery::Breaking), from its point, which
+    /// way it points; true when it struck something hard. `blows` counts them, `striking` is above 0 while it works on rock.
+    bool hammering = false;
+    std::function<bool(const Vec3& point, const Vec3& way)> on_blow;
+    int blows = 0;
+    double striking = 0;
     /// The walking excavator's legs (none on tracks).
     std::optional<Legs> legs;
 
@@ -156,6 +181,8 @@ private:
             house_collider = must(phys_.add_collider(body, hc));
             legs.emplace(phys_, terrain_, body, *walker, spec.mass);
             tip_base_ = legs->tip_base;
+            legs->forward_scale = spec.travel_scale;
+            legs->back_scale = spec.reverse_scale > 0 ? spec.reverse_scale : spec.travel_scale;
         }
         const double half_span = r.half_span, shoe_w = r.shoe_width;
         const auto idl = r.idler, spr = r.sprocket;
@@ -223,9 +250,14 @@ private:
                 *all[k] = k == 0 ? joint(at, -1e9, 1e9, r.speed, r.accel) : joint(at, r.min, r.max, r.speed, r.accel);
             }
         }
+        if (spec.start) {
+            Joint* arm[3] = {&boom_j, &stick_j, &bucket_j};
+            for (size_t k = 0; k < 3; ++k) arm[k]->angle = (*spec.start)[k] * DEG;
+        }
         if (spec.bucket_open) bucket_j.max = *spec.bucket_open * DEG;
         // Boulders and logs meet the bucket's whole shell, not just a ball at its back.
-        if (const auto hull = bucket_h.hull_points(); !hull.empty()) {
+        const auto hull = spec.hammer ? breaker_hull() : bucket_h.hull_points();
+        if (!hull.empty()) {
             must(phys_.remove_collider(bucket_collider, false));
             DirtColliderDesc hd{DIRT_SHAPE_CONVEX_HULL, {}, {0, 0, 0}, {0, 0, 0, 1}, 1, 0.5f, 0, DIRT_MASS_FROM_DENSITY, 0, 1, groups::tool,
                                 hull.data(), uint32_t(hull.size() / 3), 0};
@@ -250,10 +282,10 @@ public:
     void step(double dt, const Input& in) override {
         using namespace excavator_detail;
         must(read_body());
-        const double load_frac = load() / bucket_capacity();
+        const double load_frac = spec.comes_up ? three::jmin(1, load() / bucket_capacity()) : load() / bucket_capacity();
         relief = three::jmax(0, relief - dt);
         const double resist = cut_resist_;
-        const std::array<double, 4> saved{swing.angle, boom_j.angle, stick_j.angle, bucket_j.angle};
+        std::array<double, 4> saved{swing.angle, boom_j.angle, stick_j.angle, bucket_j.angle};
         drive_joint(swing, in.swing, dt, 1);
         drive_joint(boom_j, in.boom, dt, resist * (in.boom > 0 ? 1 - 0.3 * load_frac : 1));
         drive_joint(stick_j, in.stick, dt, resist);
@@ -270,11 +302,18 @@ public:
         if (legs) legs->step(dt, in.throttle, travel_steer(in), machine_com());
         else tracks(dt, in);
         arm_forces(dt);
+        rising_ = spec.comes_up && in.boom > 0.05;
         const bool prop_stall = prop_reaction(dt);
         const bool machine_stall = machine_reaction(dt);
-        if (dig(dt, saved) || prop_stall || machine_stall) {
+        rising_ = rising_ && !machine_stall;
+        if (rising_) saved[1] = boom_j.angle;  // whatever stops the other joints, the boom goes up
+        const bool ground_stall = spec.hammer ? pick(dt, in) : dig(dt, saved);
+        stalled_by = (ground_stall ? 1 : 0) | (prop_stall ? 2 : 0) | (machine_stall ? 4 : 0) | (bearing_ >= 1 ? 8 : 0);
+        if (ground_stall || prop_stall || machine_stall) {
             // Hydraulic stall: the arm stops rather than driving through what it cannot cut.
+            const double up = boom_j.vel;
             restore(saved, 0.3);
+            if (rising_) boom_j.vel = up;
             relief = 0.15;
         }
         // The kinematic bucket follows the bucket.
@@ -291,9 +330,16 @@ public:
         must(read_body());
         sync_visual();
         if (legs) legs->update_visual(rig.rig, root);
+        if (rig.breaker) pose_breaker();
         rig.update();
         if (!legs) rig.tracks(belt_travel[0], belt_travel[1]);
         rig.rig.update_world(&root);
+    }
+
+    /// The game's: boulders and pieces of rock lie in the bucket (hollow_bucket).
+    void hollow() {
+        if (!spec.hammer) bucket_plates_ = hollow_bucket(phys_, bucket_body, bucket_h, bucket_collider);
+        push_shapes_.clear();
     }
 
     /// resetContacts: forget the track contacts' history and the drive (after a teleport or reset).
@@ -305,7 +351,8 @@ public:
 
     void state(StateIo& io) override {
         for (Joint* k : {&swing, &boom_j, &stick_j, &bucket_j}) io(k->angle, k->vel);
-        io(moved);
+        if (spec.hammer) io(hammering);
+        io.tally(moved);
     }
     void restored() override {
         must(read_body());
@@ -369,6 +416,7 @@ private:
     static sim::Bucket& attach(Grains& grains, ExcavatorRig& r) {
         const Mat4 id;
         r.rig.update_world(&id);
+        if (r.breaker) return grains.attach_bucket(r.rig.at(r.bucket).world, {});  // a tool that holds no earth
         if (!r.bucket_shell.empty()) return grains.attach_bucket(r.rig.at(r.bucket).world, r.bucket_shell, false, true);
         Mat4 inv = r.rig.at(r.bucket).world;
         inv.invert();
@@ -533,6 +581,24 @@ private:
     bool prop_reaction(double dt);
     bool machine_reaction(double dt);
     bool dig(double dt, const std::array<double, 4>& saved);
+    bool pick(double dt, const Input& in);
+    /// The breaker as boulders and logs meet it: its housing, and the chisel down to its point.
+    static std::vector<float> breaker_hull() {
+        std::vector<float> o;
+        for (const auto& [y, r] : {std::pair{0.05, 0.24}, {-0.5, 0.28}, {rock_breaker::HOUSING_END, 0.26}, {rock_breaker::POINT + 0.12, 0.07}, {rock_breaker::POINT, 0.03}})
+            for (double x : {-r, r})
+                for (double z : {-r, r}) o.insert(o.end(), {float(x), float(y), float(z)});
+        return o;
+    }
+    /// The chisel in its stroke (drawn up by the piston, struck down), and the hoses kicking with the oil.
+    void pose_breaker() {
+        ExcavatorRig::Breaker& b = *rig.breaker;
+        const double f = beat_ - std::floor(beat_);
+        b.up = f < 0.7 ? f / 0.7 : (1 - f) / 0.3;
+        if (!hammering && beat_ == 0) b.up = 0;
+        const double k = hammering ? 0.012 : 0;
+        b.throb = {k * js::sin(beat_ * 2 * excavator_detail::PI), -k * js::sin(beat_ * 2 * excavator_detail::PI + 0.6)};
+    }
 
     WalkerRig* walker_ = nullptr;
     Vec3 house_off_{0, 1.0, -0.4};
@@ -541,19 +607,22 @@ private:
     Terrain& terrain_;
     Grains& grains_;
     Vec3 tip_local_, mouth_local_, opening_local_;
-    double tip_base_ = 1.45, car_w_ = 0.9, shoe_width_ = 0.6, seg_len_ = 0.4, dig_scale_ = 1, cut_resist_ = 1, prev_pen_ = 0;
+    double tip_base_ = 1.45, car_w_ = 0.9, shoe_width_ = 0.6, seg_len_ = 0.4, dig_scale_ = 1, cut_resist_ = 1, prev_pen_ = 0, bearing_ = 0;
     std::array<double, 2> belt_cmd_{0, 0}, belt_target_{0, 0}, pl_{0, 0}, belt_hold_{0, 0};
     std::vector<Contact> contacts_;
     Vec3 prev_tip_;
+    bool rising_ = false;
+    double beat_ = 0;  // the hammer's stroke: whole numbers are blows
     double pose_[7] = {0, 0, 0, 0, 0, 0, 1};
     double vel_[6] = {0, 0, 0, 0, 0, 0};
     std::optional<ToolPush> push_;
     std::vector<PushShape> push_shapes_;
+    std::vector<DirtCollider> bucket_plates_;  // hollow()
 };
 
 inline void Excavator::tracks(double dt, const Input& in) {
     using namespace excavator_detail;
-    const double travel_k = spec.travel_scale;
+    const double travel_k = in.throttle < 0 && spec.reverse_scale > 0 ? spec.reverse_scale : spec.travel_scale;
     const auto& target = belt_targets(in, TRAVEL.max_speed * travel_k, TRAVEL.turn_speed * travel_k, belt_target_);
     const bool travelling = std::fabs(in.throttle) > 0.02 || std::fabs(in.steer) > 0.02;
     ramp_belts(target, belt_cmd_, belt, TRAVEL.ramp * travel_k, TRAVEL.decel, dt);
@@ -807,6 +876,13 @@ inline bool Excavator::arm_reaction(Vec3 force, const Vec3& at, double dt) {
         stall = true;
     }
     force.multiply_scalar(liftable() * dt);
+    // Coming up, what lies on the bucket weighs on the machine but does not throw it over.
+    if (rising_) {
+        const double most = 0.15 * total_mass * 9.81 * dt, l = force.length();
+        if (l > most) force.multiply_scalar(most / l);
+    }
+    reaction = force;
+    reaction.divide_scalar(dt);
     const float imp[6] = {float(force.x), float(force.y), float(force.z), float(at.x), float(at.y), float(at.z)};
     must(phys_.apply_impulses(std::span(&body, 1), imp, true));
     return stall;
@@ -829,7 +905,15 @@ inline double Excavator::liftable() {
 /// rams give, the arm stalls.
 inline bool Excavator::prop_reaction(double dt) {
     Vec3 imp, at, one;
-    const auto& cs = tool_contacts(phys_, bucket_collider);
+    std::vector<DirtContactPoint> all;
+    if (!bucket_plates_.empty()) {
+        for (DirtCollider c : bucket_plates_) {
+            const auto& some = tool_contacts(phys_, c);
+            all.insert(all.end(), some.begin(), some.end());
+        }
+        std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.other < b.other; });
+    }
+    const auto& cs = bucket_plates_.empty() ? tool_contacts(phys_, bucket_collider) : all;
     for (size_t k = 0; k < cs.size();) {
         const DirtCollider other = cs[k].other;
         one = Vec3{0, 0, 0};
@@ -924,9 +1008,12 @@ inline bool Excavator::dig(double dt, const std::array<double, 4>& saved) {
     double bearing = 0;
     const double push_limit = PUSH_LIMIT * dig_scale_;
     if (push_rate > 2 * push_limit) bearing = three::jmin(1, (push_rate - 2 * push_limit) / push_limit);
+    bearing_ = lifting_out ? 0 : bearing;
     if (bearing >= 1 && !lifting_out) {
         // Three times the limit: the arm can't shove that, it stalls and bears on the ground.
+        const double up = boom_j.vel;
         restore(saved, 0.2);
+        if (rising_) boom_j.vel = up;
         const Vec3 at = world_pos(rig.bucket);
         const double f = total_mass * 9.81 * 0.45;
         if (speed > 1e-3) arm_reaction(Vec3{-dir.x * f, -dir.y * f, -dir.z * f}, at, dt);
@@ -952,6 +1039,66 @@ inline bool Excavator::dig(double dt, const std::array<double, 4>& saved) {
         arm_reaction(n.multiply_scalar(f), tip, dt);
         cutting = true;
         stall = pen > 0.08 && pen > prev_pen_ + 1e-4;
+    }
+    prev_pen_ = three::jmax(pen, 0);
+    return stall;
+}
+
+/// The breaker's tool on the ground: the chisel's point goes a little way into earth and not into rock; what stands under it
+/// carries the machine's weight on the arm. Struck, rock gives way in pieces (on_blow) and firm earth is loosened.
+inline bool Excavator::pick(double dt, const Input& in) {
+    using namespace excavator_detail;
+    if (in.aux1 > 0.5) hammering = true;
+    if (in.aux1 < -0.5) hammering = false;
+    striking = three::jmax(0, striking - dt);
+    const Vec3 tip = tip_world();
+    Vec3 way = Vec3{0, rock_breaker::POINT, 0};
+    way.apply_matrix4(rig.rig.at(rig.bucket).world);
+    way.sub(world_pos(rig.bucket)).normalize();
+    prev_tip_ = tip;
+    prev_tip_.apply_matrix4(root.inverse());
+    const double ground = terrain_.height_at(tip.x, tip.z), rock_y = terrain_.rock_at(tip.x, tip.z);
+    const auto cell = cell_of(tip.x, tip.z);
+    const double firm = ground - (cell ? double(terrain_.loose(*cell)) : 0);
+    if (hammering) {
+        const double was = beat_;
+        beat_ += dt * spec.hammer->blows;
+        if (std::floor(beat_) > std::floor(was)) {
+            ++blows;
+            if (on_blow && on_blow(tip, way)) striking = 0.4;
+            // Earth under the point is broken up and gives way.
+            if (tip.y < firm + 0.05 && rock_y < tip.y - 0.05)
+                for (int k = 0; k < 9; ++k) {
+                    const double x = tip.x + (k % 3 - 1) * Terrain::CELL, z = tip.z + (k / 3 - 1) * Terrain::CELL;
+                    if (Terrain::in_bounds(x, z, 2)) (void)terrain_.loosen(x, z, tip.y - 0.12);
+                }
+        }
+    } else if (beat_ != 0) {
+        beat_ += dt * spec.hammer->blows;  // it finishes its stroke
+        if (std::floor(beat_) > std::floor(beat_ - dt * spec.hammer->blows)) beat_ = 0;
+    }
+    const double solid_y = three::jmax(rock_y, firm - spec.hammer->in_soil);
+    double pen = solid_y - tip.y;
+    Vec3 at = tip;
+    bool on_rock = rock_y > firm - spec.hammer->in_soil;
+    // The housing does not go into the ground after the chisel.
+    Vec3 foot{0, rock_breaker::HOUSING_END, 0};
+    foot.apply_matrix4(rig.rig.at(rig.bucket).world);
+    const double foot_pen = terrain_.height_at(foot.x, foot.z) - foot.y;
+    if (foot_pen > pen) { pen = foot_pen; at = foot; on_rock = false; }
+    cut_resist_ = tip.y < firm - 0.02 ? 0.6 : 1;
+    cutting = striking > 0;
+    bool stall = false;
+    if (pen > 0) {
+        Vec3 n{0, 1, 0};
+        if (on_rock) {
+            constexpr double e = 0.35;
+            const Terrain& T = terrain_;
+            n.set(T.rock_at(tip.x - e, tip.z) - T.rock_at(tip.x + e, tip.z), 2 * e, T.rock_at(tip.x, tip.z - e) - T.rock_at(tip.x, tip.z + e));
+            n.normalize();
+        }
+        arm_reaction(n.multiply_scalar(three::jmin(pen * 2000000, spec.arm_force)), at, dt);
+        stall = pen > 0.05 && pen > prev_pen_ + 1e-4;
     }
     prev_pen_ = three::jmax(pen, 0);
     return stall;

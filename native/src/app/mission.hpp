@@ -153,7 +153,8 @@ private:
             const int c = q[k], a = c % kC, b = c / kC;
             const size_t mi = m(a, b);
             if (double(dist_[mi]) < nearest) { nearest = dist_[mi]; front_ = {(a + 0.5) * 0.5 - 256, (b + 0.5) * 0.5 - 256}; }
-            if (lake_d_[mi] > 1.2f) canal = true;
+            // Not the pool under the waterfall: it reaches a little past the lake's own outline.
+            if (lake_d_[mi] > 1.2f && !(a < 2 * (256 - 165) && b < 2 * (256 - 182))) canal = true;
             if (river_[mi]) { joined = true; break; }  // the river's own water is not the lake's: stop here
             const int na[4] = {a + 1, a - 1, a, a}, nb[4] = {b, b, b + 1, b - 1};
             for (int j = 0; j < 4; ++j) {

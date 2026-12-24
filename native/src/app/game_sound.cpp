@@ -1,5 +1,7 @@
 #include "app/game_sound.hpp"
 
+#include "terrain/mapgen.hpp"
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -74,6 +76,7 @@ void GameSound::update(sim::World& world, const Listen& l) {
         if (auto* x = e.excavator) {
             s.cutting = x->cutting;
             s.relief = x->relief;
+            if (x->spec.hammer) { s.cutting = false; s.blows = x->blows; s.on_rock = x->striking > 0; }
             if (x->legs) {
                 // excavator.ts: on legs, the walking speed and the walker's shoe pitch (0.6 m at its 1.5 scale).
                 s.belts = {x->legs->speed, 0};
@@ -119,6 +122,11 @@ void GameSound::update(sim::World& world, const Listen& l) {
             if (hit) { water_near_ = r; break; }
         }
     }
+
+    // The waterfall roars as water close by does, from farther off.
+    if (mapgen::highland())
+        for (const auto& p : mapgen::waterfall())
+            water_near_ = std::min(water_near_, 0.4 * std::hypot(p.x - l.at[0], p.z - l.at[2]));
 
     // Earth breaking the water's surface (water.ts plop), for the splashes.
     auto& grains = world.grains();

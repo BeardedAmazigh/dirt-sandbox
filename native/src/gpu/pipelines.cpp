@@ -22,6 +22,7 @@
 #include "g_scene_prints_vs.h"
 #include "g_scene_prints_ps.h"
 #include "g_scene_far_vs.h"
+#include "g_scene_fall_ps.h"
 #include "g_composite_cs.h"
 #include "g_post_ao_cs.h"
 #include "g_post_glow_cs.h"
@@ -76,6 +77,7 @@ Bytecode scene_machines_ps() { return {g_scene_machines_ps, sizeof g_scene_machi
 Bytecode scene_prints_vs() { return {g_scene_prints_vs, sizeof g_scene_prints_vs}; }
 Bytecode scene_prints_ps() { return {g_scene_prints_ps, sizeof g_scene_prints_ps}; }
 Bytecode scene_far_vs() { return {g_scene_far_vs, sizeof g_scene_far_vs}; }
+Bytecode scene_fall_ps() { return {g_scene_fall_ps, sizeof g_scene_fall_ps}; }
 Bytecode composite_cs() { return {g_composite_cs, sizeof g_composite_cs}; }
 Bytecode post_ao_cs() { return {g_post_ao_cs, sizeof g_post_ao_cs}; }
 Bytecode post_glow_cs() { return {g_post_glow_cs, sizeof g_post_glow_cs}; }

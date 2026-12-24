@@ -87,6 +87,15 @@ public:
         return took * CELL * CELL;
     }
 
+    /// The rock breaker's: rock at a vertex broken out `depth` deep (m), what lies on it coming down with it. Volume (m³).
+    double crumble(int ix, int iz, double depth) {
+        if (ix < 2 || iz < 2 || ix > N - 2 || iz > N - 2 || depth <= 0) return 0;
+        const size_t i = index(ix, iz);
+        rock_[i] = float(rock_[i] - depth);
+        mark_dirty(ix, iz);
+        return depth * CELL * CELL;
+    }
+
     /// The vertex rectangle changed since the last call (for GPU copies of the heights); clears it.
     std::optional<std::array<int, 4>> take_gpu_rect() {
         if (g_[2] < 0) return std::nullopt;

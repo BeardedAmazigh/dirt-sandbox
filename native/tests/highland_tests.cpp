@@ -122,32 +122,57 @@ int main(int argc, char** argv) {
         check(!reached_river && !reached_edge, "until a canal is cut, the lake's water stays in its basin");
         check(end >= 0 && cut >= 60, "a canal needs at least 60 m of cutting");
         check(vol > 400 && vol < 6000, "the cheapest canal is 400 to 6000 m3 of digging");
-        // Every vertex of the map can be dug deep, wherever it is (the browser's leaves bare rock on ridges and steep
-        // slopes), and a former rock wall gives way to a cut.
+        // Hard rock (mapgen build_map): bare on a good part of the steep ground and none of the country a canal goes through,
+        // buried ever deeper beside it, never dug, only broken.
         terrain::Terrain t{terrain::PlainStore{mapgen::build_map()}};
         using T = terrain::Terrain;
-        size_t shallow = 0, was_rock = 0, on_pad = 0, uneven = 0;
+        size_t rock = 0, steep = 0, steep_rock = 0, shallow = 0, level_ground = 0, made = 0, on_pad = 0, uneven = 0;
         int wall = -1;
-        for (int iz = 0; iz < T::V; ++iz)
-            for (int ix = 0; ix < T::V; ++ix) {
+        for (int iz = 4; iz < T::V - 4; ++iz)
+            for (int ix = 4; ix < T::V - 4; ++ix) {
                 const size_t i = t.index(ix, iz);
-                if (t.soil(i) < 100) ++shallow;
-                if (t.height(i) - t.bed(i) < 0.05) {
-                    ++was_rock;
-                    if (ix > 400 && ix < 1600 && iz > 400 && iz < 1600 && std::fabs(t.height(i + 1) - t.height(i)) > 0.4) wall = int(i);
-                }
+                const bool bare = t.soil(i) < 0.01f;
+                const double s = std::hypot(t.height(i + 4) - t.height(i - 4), t.height(i + 4 * T::V) - t.height(i - 4 * T::V)) / 2;
+                rock += bare;
+                if (s > 0.8) { ++steep; steep_rock += bare; }
+                if (s < 0.3) { ++level_ground; shallow += t.soil(i) < 5; }
+                if (t.paved(i) && bare) ++made;
+                if (bare && s > 1) wall = int(i);
                 if (t.paved(i) == mapgen::PAVED_ASPHALT) {
                     ++on_pad;
                     if (std::fabs(t.height(i) - t.height(t.index(int(T::to_grid(56)), int(T::to_grid(24))))) > 0.08) ++uneven;
                 }
             }
-        std::printf("%zu vertices were rock; %zu of asphalt, %zu uneven\n", was_rock, on_pad, uneven);
-        check(shallow == 0, "the ground can be dug over 100 m deep everywhere");
-        check(was_rock > 10000 && wall >= 0, "the map still knows where the rock was");
+        std::printf("%.1f%% of the map is bare rock, %.0f%% of its steep ground; %.1f%% of the level ground has rock less than 5 m down; %zu of asphalt, %zu uneven\n",
+                    100.0 * double(rock) / double(T::V) / T::V, 100.0 * double(steep_rock) / double(steep), 100.0 * double(shallow) / double(level_ground), on_pad, uneven);
+        check(steep_rock > steep * 2 / 5 && steep_rock < steep * 17 / 20, "steep ground is part rock, part earth");
+        check(shallow < level_ground / 12, "nearly all of the level ground can be dug deep");
+        check(made == 0, "no rock on made ground");
+        {
+            bool clear = true;
+            for (int i = end; i >= 0; i = from[i]) {
+                const size_t k = t.index(int(T::to_grid(cx(i % G))), int(T::to_grid(cx(i / G))));
+                clear = clear && t.rock(k) < h[i] - 6;
+            }
+            check(clear, "and none within 6 m under the canal's way");
+        }
+        check(wall >= 0 && t.take(wall % T::V, wall / T::V, 0.5) == 0, "no machine digs a rock wall");
         if (wall >= 0) {
             const double before = t.height(size_t(wall));
-            for (int k = 0; k < 40; ++k) (void)t.take(wall % T::V, wall / T::V, 0.1);
-            check(t.height(size_t(wall)) < before - 3.9, "a wall that was rock is dug 4 m down");
+            check(t.crumble(wall % T::V, wall / T::V, 0.3) > 0 && std::fabs(before - 0.3 - t.height(size_t(wall))) < 1e-4, "the rock breaker breaks it down");
+        }
+        // The waterfall: its water stands over its bed all the way, and falls into the lake.
+        {
+            const auto& P = mapgen::waterfall();
+            bool wet_bed = true;
+            for (size_t k = 0; k + 1 < P.size(); ++k)
+                for (double u = 0; u < 1; u += 0.2) {
+                    const double y = P[k].y + (P[k + 1].y - P[k].y) * u;
+                    const double g = t.height_at(P[k].x + (P[k + 1].x - P[k].x) * u, P[k].z + (P[k + 1].z - P[k].z) * u);
+                    if (g > y - 0.05) { wet_bed = false; std::printf("    %zu %.1f: water %.2f, ground %.2f\n", k, u, y, g); }
+                }
+            check(wet_bed, "the waterfall's water stands over its bed");
+            check(t.height_at(P.back().x, P.back().z + 2) < level - 0.5 && t.height_at(P.back().x, P.back().z + 12) < level - 0.2, "and its cove opens on the lake");
         }
         check(on_pad > 100000 && uneven == 0, "the hangar's apron is asphalt and level");
         std::printf("%d checks, %d failed\n", checks, failures);

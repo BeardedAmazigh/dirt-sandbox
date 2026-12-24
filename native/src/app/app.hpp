@@ -25,6 +25,7 @@
 #include "gpu/world_gpu.hpp"
 #include "machines/driven.hpp"
 #include "save/save_game.hpp"
+#include "scenery/breaking.hpp"
 #include "scenery/crops.hpp"
 #include "scenery/ground_cover.hpp"
 #include "scenery/props.hpp"
@@ -126,6 +127,11 @@ private:
     gpu::GpuGrains* gpu_grains_ = nullptr;  // owned by the world's grains, when on the GPU
     sim::RiverbankDemo demo_;
     std::unique_ptr<Renderer> renderer_;  // the 3D view (Phase 6)
+    std::unique_ptr<scenery::Breaking> breaking_;  // what the rock breaker's blows do
+    struct Chip { three::Vec3 at, v; scenery::Quat q; double size, age; uint32_t variant; };
+    std::vector<Chip> chips_;  // thrown up by its blows: seen only
+    void throw_chips(const three::Vec3& at, double volume);
+    size_t bedded_gone_ = 0;
     std::unique_ptr<mission::Mission> mission_;  // the first mission (M3): on the highland map, in play
     MissionUi mission_ui_;
     render::Camera view_cam_;  // the 3D view's camera, last frame (the mission's markers)
@@ -176,6 +182,7 @@ private:
     bool take_machine(size_t i);     // drive machine i, if no other player does
     void next_machine();             // V / Tab: the next one free
     void reset_mine();               // R: this player's machine
+    void hangar_mine();              // Shift+R: the same, back at the hangar as new
     hud::Info info(size_t i);        // the HUD's figures (a guest's from the host)
     std::array<double, 3> machine_pos(size_t i) const;  // where machine i is (a guest's as the host has it)
     hud::Fonts fonts_;
@@ -186,7 +193,7 @@ private:
     save::Info loaded_;             // --load: what the save says of the camera, the gears and the mission
     double played_s_ = 0;           // time spent in this game, over all its saves
     static std::string slot_file(int i) { return Settings::folder("save" + std::to_string(i + 1) + ".dirtsave"); }
-    save::Parts parts() { return {*sim_, driven_.get(), boulders_.get(), forest_.get(), props_.get()}; }
+    save::Parts parts() { return {*sim_, driven_.get(), boulders_.get(), forest_.get(), props_.get(), rocks_.get()}; }
     void read_slots();
     save::Result save_game(const std::string& file);
     save::Result load_game_file(const std::string& file);  // checks it, then asks for the reload

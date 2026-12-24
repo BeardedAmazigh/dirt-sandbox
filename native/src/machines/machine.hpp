@@ -7,6 +7,7 @@
 #include "ffi/dirt.hpp"
 #include "machines/rig.hpp"
 #include "machines/traces.hpp"
+#include "sim/granular.hpp"
 #include "sim/three_math.hpp"
 
 #include <array>
@@ -78,6 +79,64 @@ inline PropPush prop_push(dirt::Physics& phys, DirtCollider c) {
         r.imp.y -= double(k.normal[1]) * j * sgn;
         r.imp.z -= double(k.normal[2]) * j * sgn;
         r.at = three::Vec3{k.point[0], k.point[1], k.point[2]};
+    }
+    return r;
+}
+
+/// A convex solid through `pts` (3 floats a point) on a body, without weight.
+inline DirtCollider add_plate(dirt::Physics& phys, DirtBody body, const std::vector<float>& pts, uint32_t grp, float friction = 0.55f) {
+    DirtColliderDesc d{DIRT_SHAPE_CONVEX_HULL, {}, {0, 0, 0}, {0, 0, 0, 1}, 1, friction, 0, DIRT_MASS_FROM_DENSITY, 0, 1, grp, pts.data(), uint32_t(pts.size() / 3), 0};
+    auto c = phys.add_collider(body, d);
+    if (!c) throw std::runtime_error("plate: " + c.error().message);
+    return *c;
+}
+/// The game's buckets are hollow to boulders and pieces of rock: a plate along each side of the shell but its mouth, and the
+/// two side plates, in place of the browser's one solid hull, off which a rock rolls instead of lying in the bucket.
+/// `solid`, the hull, is made again to meet nothing by itself (the arm's queries against other machines still use it).
+inline std::vector<DirtCollider> hollow_bucket(dirt::Physics& phys, DirtBody body, const sim::Bucket& bucket, DirtCollider& solid) {
+    const auto& S = bucket.shape;
+    const auto hull = bucket.hull_points();
+    if (hull.empty()) return {};
+    if (auto r = phys.remove_collider(solid, false); !r) throw std::runtime_error("bucket: " + r.error().message);
+    solid = add_plate(phys, body, hull, groups::g(groups::TOOL, 0));
+    // The outline from one lip round to the other, in steps of a hand's length at least.
+    const size_t n = S.hull.size();
+    std::vector<three::Vec2> line;
+    for (size_t k = 0; k < n; ++k) {
+        const three::Vec2& p = S.hull[(size_t(S.mouth_edge) + 1 + k) % n];
+        if (line.empty() || k + 1 == n || line.back().distance_to(p) > 0.22) line.push_back(p);
+    }
+    three::Vec2 mid{0, 0};
+    for (const auto& p : line) mid.add(p);
+    mid.divide_scalar(double(line.size()));
+    const double w = S.half_w + sim::grain::PLATE;
+    std::vector<DirtCollider> out;
+    for (size_t k = 0; k + 1 < line.size(); ++k) {
+        const three::Vec2 a = line[k], b = line[k + 1];
+        three::Vec2 in{-(b.y - a.y), b.x - a.x};
+        in.normalize();
+        if (in.x * (mid.x - a.x) + in.y * (mid.y - a.y) < 0) in.multiply_scalar(-1);
+        std::vector<float> pts;
+        for (double x : {S.cx - w, S.cx + w})
+            for (const auto& p : {a, b})
+                for (double t : {-0.02, 0.07}) pts.insert(pts.end(), {float(x), float(p.x + in.x * t), float(p.y + in.y * t)});
+        out.push_back(add_plate(phys, body, pts, groups::tool));
+    }
+    for (double s : {-1.0, 1.0}) {
+        std::vector<float> pts;
+        for (double x : {S.cx + s * w, S.cx + s * (w - 0.07)})
+            for (const auto& p : line) pts.insert(pts.end(), {float(x), float(p.x), float(p.y)});
+        out.push_back(add_plate(phys, body, pts, groups::tool));
+    }
+    return out;
+}
+inline PropPush prop_push(dirt::Physics& phys, const std::vector<DirtCollider>& cs) {
+    PropPush r;
+    for (DirtCollider c : cs) {
+        const PropPush p = prop_push(phys, c);
+        if (p.imp.length_sq() == 0) continue;
+        r.imp.add(p.imp);
+        r.at = p.at;
     }
     return r;
 }
@@ -210,6 +269,18 @@ public:
     template <class A, class B, class... More>
     void operator()(A& a, B& b, More&... more) { (*this)(a); (*this)(b, more...); }
     bool done() const { return ok && at_ == v.size(); }
+    /// What a machine has done or carries (earth moved, metres driven, a truck's load): kept when a machine is put back as
+    /// it began (`fresh`), saved and loaded as the rest.
+    bool fresh = false;
+    template <class T>
+    void tally(T& x) {
+        if (!loading || !fresh) return (*this)(x);
+        T was = x;
+        (*this)(x);
+        x = was;
+    }
+    template <class A, class B, class... More>
+    void tally(A& a, B& b, More&... more) { tally(a); tally(b, more...); }
 
 private:
     double take(double was) {
@@ -255,6 +326,8 @@ public:
     virtual void state(StateIo&) {}
     virtual std::vector<DirtBody> moving_bodies() const { return {body}; }
     virtual void restored() { update_visual(); }
+    /// Lets go of what hangs from its hooks, and forgets the ground it stood on: before it is put elsewhere.
+    virtual void let_go() {}
 
     DirtBody body = DIRT_NONE;
     Mat4 root;  // the machine's frame in the world (the browser's root group), from the body's pose

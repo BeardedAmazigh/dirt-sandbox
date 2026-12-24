@@ -235,6 +235,7 @@ Voice voice_of(const std::string& n) {
     if (n == "dozer BZ-72") return {"idle_deep", 25, true, false, false, false, 1.25};
     if (n == "dozer CZ-7") return {"idle", 38, true, false, false, false, 0.9};
     if (n == "excavator90") return {"idle_deep", 28, true, false, false, false, 1.2};
+    if (n == "breaker") return {"idle", 38, true, false, false, false, 1.1};
     if (n == "trencher") return {"idle_deep", 33, true, false, false, false, 1.1};
     if (n == "truck") return {"truck_idle", 40, false, false, false, true, 1.05};
     if (n == "hauler") return {"truck_idle", 34, false, false, false, true, 1.15};
@@ -280,6 +281,7 @@ struct MachineVoice {
     double rpm = 0, load = 0, dig_level = 0, next_bite = 0, moved_for = 0, speed_prev = 0;
     bool was_cutting = false;
     std::array<double, 2> clank{0, 0};
+    int blows = -1;
     std::vector<int8_t> planted;  // -1: not seen yet
 };
 
@@ -373,6 +375,13 @@ struct SoundSystem::Impl {
             mv.next_bite = t + 0.5 + rnd() * 0.9;
         }
         mv.was_cutting = m.cutting;
+        // The rock breaker: a hard crack with each blow on rock, a dull knock otherwise.
+        if (m.blows > mv.blows && mv.blows >= 0) {
+            shot("clank" + std::to_string(pick(6)), vi, nullptr, m.on_rock ? 1.3 : 0.7, (m.on_rock ? 1.0 : 0.7) + rnd() * 0.12, m.on_rock ? 6000 : 1800);
+            shot(m.on_rock ? "stone" + std::to_string(pick(4)) : "clod", vi, nullptr, 0.9, 0.7 + rnd() * 0.25, 0);
+            shot("slam", vi, nullptr, 0.35, 1.15 + rnd() * 0.1, 1500);
+        }
+        mv.blows = m.blows;
 
         // Tracks: a shoe clanks each time one rolls over a sprocket.
         if (v.tracks)

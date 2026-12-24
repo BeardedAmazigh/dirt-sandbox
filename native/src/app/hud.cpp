@@ -27,8 +27,14 @@ Info info_of(Driven::Entry& e) {
         i.special = bool(x->legs);
         i.load = x->load();
         i.capacity = x->bucket_capacity();
+        if (x->spec.hammer) {
+            i.load_label = "HAMMER";
+            i.load_unit = "/s";
+            i.capacity = x->spec.hammer->blows;
+            i.load = x->hammering ? i.capacity : 0;
+        }
         i.moved = x->moved;
-        i.top_speed = x->legs ? machines::Legs::top_speed() : machines::excavator_detail::TRAVEL.max_speed * x->spec.travel_scale;
+        i.top_speed = x->legs ? machines::Legs::top_speed() * x->legs->forward_scale : machines::excavator_detail::TRAVEL.max_speed * x->spec.travel_scale;
     } else if (auto* x = e.loader) {
         i.name = "WHEEL LOADER";
         i.model = "WL-19";
@@ -159,17 +165,7 @@ void reset_machine(sim::World& world, Driven::Entry& e) {
     (void)phys.set_poses(std::span(&m.body, 1), pose, true);
     (void)phys.set_velocities(std::span(&m.body, 1), zero, true);
     if (e.transporter) e.transporter->bring_trailer();
-    // m.resetContacts(): each machine's own.
-    if (e.transporter) e.transporter->reset_contacts();
-    else if (e.crane) e.crane->reset_contacts();
-    else if (e.chassis) e.chassis->reset_contacts();
-    else if (e.excavator) e.excavator->reset_contacts();
-    else if (e.dozer) e.dozer->reset_contacts();
-    else if (e.trencher) e.trencher->reset_contacts();
-    else if (e.recovery) e.recovery->reset_contacts();
-    else if (e.loader) e.loader->reset_contacts();
-    else if (e.backhoe) e.backhoe->reset_contacts();
-    else if (e.grader) e.grader->reset_contacts();
+    Driven::reset_contacts(e);
 }
 
 // ---------------------------------------------------------------------------------------------- help (hud.ts HELP)
@@ -212,6 +208,13 @@ constexpr HelpRow HEAVY_DOZER[] = {{"WS", "drive forward / reverse"},
                                    {"QE", "tilt blade (left / right end up)"},
                                    {"BN", "ripper up / down"},
                                    {"JL", "ripper teeth back / forward"}};
+constexpr HelpRow BREAKER[] = {{"WS", "drive forward / reverse"},
+                               {"AD", "turn"},
+                               {"QE", "swing the house"},
+                               {"IK", "boom up / down"},
+                               {"JL", "stick in / out"},
+                               {"UO", "tilt the breaker"},
+                               {"TG", "start / stop the hammer"}};
 constexpr HelpRow TRENCHER[] = {{"K", "lower the boom (the chain starts)"},
                                 {"S", "dig: back away from the boom"},
                                 {"I", "raise the boom out of the trench"},
@@ -236,7 +239,7 @@ constexpr HelpRow TRANSPORTER[] = {{"WS", "drive forward / reverse"}, {"AD", "st
 constexpr HelpRow COMMON[] = {{"14", "gear 1\xE2\x80\x93" "4 (slow \xE2\x80\xA6 full speed)"},
                               {"F", "cruise control on / off ({S} stops)"},
                               {"V", "switch machine (or click its name at the top)"},
-                              {"R", "reset machine"},
+                              {"R", "reset machine ({Shift}+{R}: back to the hangar)"},
                               {"M", "mute"},
                               {"X", "contour lines on / off"},
                               {"\x02", "full screen on / off (or {Alt}+{Enter})"},
@@ -252,7 +255,7 @@ std::span<const HelpRow> help_for(const std::string& name) {
         {"MOTOR GRADER", GRADER},     {"BULLDOZER", DOZER}, {"HEAVY BULLDOZER", HEAVY_DOZER},          {"CRAWLER DOZER", DOZER}, {"DUMP TRUCK", TRUCK},
         {"HAUL TRUCK", TRUCK},        {"SITE CAR", CAR},             {"CREW WAGON", CAR},      {"TRUCK CRANE", CRANE},
         {"MOBILE CRANE", CRANE},      {"RECOVERY CRANE", RECOVERY},  {"TRANSPORTER", TRANSPORTER},
-        {"CHAIN TRENCHER", TRENCHER}};
+        {"CHAIN TRENCHER", TRENCHER}, {"ROCK BREAKER", BREAKER}};
     const auto it = help.find(name);
     return it == help.end() ? std::span<const HelpRow>{} : it->second;
 }

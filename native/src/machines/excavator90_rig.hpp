@@ -16,33 +16,15 @@
 
 namespace machines {
 
-namespace excavator90 {
-constexpr double SWING[2] = {1.52, 0}, FOOT[2] = {2.10, 1.15}, STICK[2] = {3.62, 7.30}, BUCKET[2] = {1.72, 9.42};  // y, z
-constexpr double ROCKER[2] = {2.20, 9.22}, LINK_J[2] = {2.18, 10.07}, LINK_B[2] = {1.56, 9.98};
-constexpr double TIP[2] = {-1.665, -1.70}, MOUTH[2] = {-1.0139, -0.2052}, OPENING[2] = {0.6636, -0.7481};  // from the bucket's pin
-constexpr double TRACK_X = 1.70, SHOE_W = 0.78, WHEEL_Y = 0.64, WHEEL_Z = 2.72, WHEEL_R = 0.47, OUTER_R = 0.62;
-constexpr double ROLLER_Y = 0.345, ROLLER_R = 0.195, ROLLER_Z0 = -2.03, ROLLER_STEP = 0.58, CARRIER_Y = 1.025, CARRIER_R = 0.185, CARRIER_Z = 0.95;
-constexpr int SHOES = 54, ROLLERS = 8;
-
-/// The bucket's shell from its lip round the heel to the front of its top plate (y, z from its pin): what the grains meet.
-constexpr double SHELL[][2] = {{-1.64, -1.36}, {-1.64, -0.752}, {-1.64, -0.40}, {-1.642, -0.083}, {-1.638, 0.20}, {-1.625, 0.445}, {-1.595, 0.65}, {-1.535, 0.808},
-                               {-1.45, 0.93}, {-1.336, 1.026}, {-1.20, 1.09}, {-1.043, 1.119}, {-0.88, 1.11}, {-0.724, 1.061}, {-0.58, 0.97}, {-0.456, 0.835}, {-0.36, 0.66},
-                               {-0.309, 0.434}, {-0.29, 0.20}, {-0.299, 0.005}, {-0.32, -0.18}};
-
-/// The chain's pins' line: the tight outline of the wheels (z, y), backwards along the ground and forwards over the top.
-inline std::vector<Vec2> belt() {
+/// A chain's pins' line: the tight outline of its wheels (each z, y, radius), as (z, y), backwards along the ground and
+/// forwards over the top.
+inline std::vector<Vec2> belt_round(const std::vector<std::array<double, 3>>& wheels) {
     std::vector<Vec2> pts;
-    auto wheel = [&](double z, double y, double r) {
+    for (const auto& [z, y, r] : wheels)
         for (int k = 0; k < 180; ++k) {
             const double a = k * 3.141592653589793 / 90;
             pts.push_back(Vec2{z + r * js::cos(a), y + r * js::sin(a)});
         }
-    };
-    for (double s : {1.0, -1.0}) {
-        wheel(s * WHEEL_Z, WHEEL_Y, WHEEL_R);
-        wheel(s * CARRIER_Z, CARRIER_Y, CARRIER_R);
-    }
-    for (int k = 0; k < ROLLERS; ++k) wheel(ROLLER_Z0 + k * ROLLER_STEP, ROLLER_Y, ROLLER_R);
     std::sort(pts.begin(), pts.end(), [](const Vec2& a, const Vec2& b) { return a.x != b.x ? a.x < b.x : a.y < b.y; });
     auto half = [&](std::vector<Vec2>& h) {
         const size_t from = h.size();
@@ -61,6 +43,29 @@ inline std::vector<Vec2> belt() {
     std::reverse(pts.begin(), pts.end());
     half(out);
     return out;
+}
+
+namespace excavator90 {
+constexpr double SWING[2] = {1.52, 0}, FOOT[2] = {2.10, 1.15}, STICK[2] = {3.62, 7.30}, BUCKET[2] = {1.72, 9.42};  // y, z
+constexpr double ROCKER[2] = {2.20, 9.22}, LINK_J[2] = {2.18, 10.07}, LINK_B[2] = {1.56, 9.98};
+constexpr double TIP[2] = {-1.665, -1.70}, MOUTH[2] = {-1.0139, -0.2052}, OPENING[2] = {0.6636, -0.7481};  // from the bucket's pin
+constexpr double TRACK_X = 1.70, SHOE_W = 0.78, WHEEL_Y = 0.64, WHEEL_Z = 2.72, WHEEL_R = 0.47, OUTER_R = 0.62;
+constexpr double ROLLER_Y = 0.345, ROLLER_R = 0.195, ROLLER_Z0 = -2.03, ROLLER_STEP = 0.58, CARRIER_Y = 1.025, CARRIER_R = 0.185, CARRIER_Z = 0.95;
+constexpr int SHOES = 54, ROLLERS = 8;
+
+/// The bucket's shell from its lip round the heel to the front of its top plate (y, z from its pin): what the grains meet.
+constexpr double SHELL[][2] = {{-1.64, -1.36}, {-1.64, -0.752}, {-1.64, -0.40}, {-1.642, -0.083}, {-1.638, 0.20}, {-1.625, 0.445}, {-1.595, 0.65}, {-1.535, 0.808},
+                               {-1.45, 0.93}, {-1.336, 1.026}, {-1.20, 1.09}, {-1.043, 1.119}, {-0.88, 1.11}, {-0.724, 1.061}, {-0.58, 0.97}, {-0.456, 0.835}, {-0.36, 0.66},
+                               {-0.309, 0.434}, {-0.29, 0.20}, {-0.299, 0.005}, {-0.32, -0.18}};
+
+inline std::vector<Vec2> belt() {
+    std::vector<std::array<double, 3>> w;
+    for (double s : {1.0, -1.0}) {
+        w.push_back({s * WHEEL_Z, WHEEL_Y, WHEEL_R});
+        w.push_back({s * CARRIER_Z, CARRIER_Y, CARRIER_R});
+    }
+    for (int k = 0; k < ROLLERS; ++k) w.push_back({ROLLER_Z0 + k * ROLLER_STEP, ROLLER_Y, ROLLER_R});
+    return belt_round(w);
 }
 }  // namespace excavator90
 

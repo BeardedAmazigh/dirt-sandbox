@@ -74,8 +74,8 @@ public:
     void set_controls(const machines::Input& in, const hud::Gear& g);
     /// This player wants machine i (a guest asks the host; the host takes it if it is free).
     bool request(size_t i);
-    /// A guest: reset its machine (R).
-    void reset_mine();
+    /// A guest: reset its machine (R), or send it back to the hangar (Shift+R).
+    void reset_mine(bool hangar = false);
 
     Role role() const { return role_; }
     bool host() const { return role_ == Role::host; }

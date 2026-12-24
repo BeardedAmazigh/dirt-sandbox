@@ -29,6 +29,7 @@
 #include "render/model_pack.hpp"
 #include "render/view.hpp"
 #include "scenery/boulders.hpp"
+#include "scenery/waterfall.hpp"
 #include "scenery/forest.hpp"
 #include "scenery/rocks.hpp"
 #include "sim/world.hpp"
@@ -85,6 +86,8 @@ public:
     /// The boulders as their bodies hold them now (`poses`: 7 floats each, in `items`' order): the next record()
     /// draws them there (in place of where they were placed).
     void set_boulders(const std::vector<scenery::Boulders::Item>& items, const std::vector<float>& poses);
+    /// The bedded rocks but those broken up (`gone`, by their place in place_rocks' order).
+    void set_bedded_gone(const std::vector<uint8_t>& gone);
     /// The trees as placed (the forest's bodies are made on them) and the vegetation pack (null without it).
     const std::vector<scenery::Tree>& trees() const { return trees_cpu_; }
     const render::ModelPack* vegetation() const { return veg_pack_ ? &*veg_pack_ : nullptr; }
@@ -178,7 +181,7 @@ private:
     std::array<gpu::Resource, 4> index_;
     std::array<uint32_t, 4> index_count_{};
     gpu::Pipeline sky_, ground_, water_, grains_, composite_, ground_shadow_, grains_shadow_, trees_, trees_shadow_, rocks_,
-        rocks_shadow_, far_, machines_, machines_double_, glass_, glass_double_, machines_shadow_;
+        rocks_shadow_, far_, fall_, machines_, machines_double_, glass_, glass_double_, machines_shadow_;
     gpu::Resource hdr_, what_, depth_, shadow_, normals_;
     std::optional<gpu::DescriptorHeap> rtv_, dsv_;
     // The native view's own effects (post.hlsl): the obscurance at half the scene's size, two glow textures at an
@@ -219,13 +222,15 @@ private:
     // instances (20 floats each), each set on its own, and all of them as drawn (combine_rocks).
     std::vector<RockBound> rocks_cpu_, boulders_cpu_, bedded_cpu_, forest_cpu_;
     std::vector<float> rock_inst_cpu_, boulders_inst_cpu_, bedded_inst_cpu_, forest_inst_cpu_;
+    std::vector<RockBound> bedded_all_;   // every bedded rock as placed (set_bedded_gone)
+    std::vector<float> bedded_all_inst_;
     void combine_rocks();
     // After the rock pack's shapes in rock_meshes_: the trees' near models ([species][variant]), the end grain
     // (unit breakFace, 8 seeds) and a chip (Chips' box); UINT32_MAX without them.
     uint32_t tree_mesh_at_ = UINT32_MAX, cap_mesh_at_ = UINT32_MAX, chip_mesh_at_ = UINT32_MAX;
     std::vector<uint8_t> tree_gone_;      // per tree: fallen (its pieces drawn in its place)
     std::optional<render::ModelPack> veg_pack_;
-    static constexpr uint32_t kRockMax = 2048;  // instances a frame's region holds
+    static constexpr uint32_t kRockMax = 4096;  // instances a frame's region holds
     gpu::Resource rock_inst_;             // upload heap: a region per frame in flight, persistently mapped
     float* rock_map_ = nullptr;
     uint32_t rocks_moved_ = 0;            // regions still to rewrite
@@ -291,6 +296,8 @@ private:
     // The land beyond the map: vertices (position, colour, normal, rockiness) and 32-bit indices.
     gpu::Resource far_vb_, far_ib_;
     uint32_t far_indices_ = 0;
+    gpu::Resource fall_vb_;       // the waterfall (scenery/waterfall.hpp)
+    uint32_t fall_vertices_ = 0;
     Stats stats_;
 };
 

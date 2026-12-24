@@ -91,6 +91,7 @@ inline std::vector<float> scaled_hull(const std::vector<float>& pos, const std::
 
 class Boulders {
 public:
+    static constexpr int GAME_MAX = 480;  // the game's, whose rock breaker makes many
     static constexpr int DUG_MAX = 160;
     struct Item {
         DirtBody body = DIRT_NONE;
@@ -98,6 +99,7 @@ public:
         uint32_t variant = 0, slot = 0;
         double size = 0;
         bool dug = false;
+        int placed = -1;  // which of the map's own it is (-1: dug up or broken off)
         std::array<float, 3> colour{1, 1, 1};  // ROCK_PLAIN, or one of ROCK_DUG (linear)
     };
     /// Every boulder, in the browser's order (placed ones first, dug ones as they come; a reused one leaves its place).
@@ -114,7 +116,8 @@ public:
     /// The Boulders constructor, with the pack's rocks.
     template <class T>
     /// browser_seat: seat the boulders as the browser does (place_boulders), for the parity tests.
-    Boulders(dirt::Physics& phys, const T& terrain, std::vector<RockShape> shapes, bool browser_seat = false) : phys_(phys), shapes_(std::move(shapes)) {
+    Boulders(dirt::Physics& phys, const T& terrain, std::vector<RockShape> shapes, bool browser_seat = false, int dug_max = DUG_MAX)
+        : phys_(phys), shapes_(std::move(shapes)) {
         const size_t NV = shapes_.size();
         std::vector<const std::vector<float>*> pos;
         for (const auto& s : shapes_) {
@@ -129,9 +132,10 @@ public:
             make_body(it, b.x, b.y, b.z, b.q);
             must(phys_.sleep(std::span(&it.body, 1)));
             it.slot = per_var[b.variant]++;
+            it.placed = int(items.size());
             items.push_back(it);
         }
-        const uint32_t pool = uint32_t(std::ceil(double(DUG_MAX) / double(NV)));
+        const uint32_t pool = uint32_t(std::ceil(double(dug_max) / double(NV)));
         for (size_t v = 0; v < NV; ++v) {
             capacity.push_back(per_var[v] + pool);
             std::vector<uint32_t> f;
@@ -183,6 +187,34 @@ public:
         dug_.push_back(it.body);
         ++unearthed;
         return &items.back();
+    }
+
+    /// The rock breaker's: a piece of rock of its own size, turned as it comes and in rock's grey (spawn: past the
+    /// most there can be, the oldest dug one goes).
+    const Item* chip(double x, double y, double z, double size, double vx, double vy, double vz) {
+        const Item* it = spawn(x, y, z, size, vx, vy, vz);
+        if (!it) return nullptr;
+        items.back().colour = ROCK[size_t(std::floor(r_() * 4))];
+        return &items.back();
+    }
+    /// Takes a boulder away (broken up): one of the map's own is remembered in `gone`.
+    void remove(size_t i) {
+        const Item it = items[i];
+        must(phys_.remove_body(it.body));
+        if (it.placed >= 0) gone.push_back(it.placed);
+        else {
+            free_[it.variant].push_back(it.slot);
+            dug_.erase(std::find(dug_.begin(), dug_.end(), it.body));
+        }
+        items.erase(items.begin() + std::ptrdiff_t(i));
+    }
+    /// The map's own boulders that were broken up, by their first places in `items`.
+    std::vector<int> gone;
+    /// A saved game's: the map's own boulder `placed` taken away again.
+    bool restore_gone(int placed) {
+        for (size_t i = 0; i < items.size(); ++i)
+            if (items[i].placed == placed && placed >= 0) { remove(i); return true; }
+        return false;
     }
 
     /// Boulders.surface: after each physics step, a moving boulder ploughs through loose earth, and one the ground
@@ -249,6 +281,9 @@ private:
                                                                  {0.6939f, 0.3916f, 0.2051f},
                                                                  {0.6239f, 0.5271f, 0.4233f},
                                                                  {0.7681f, 0.5271f, 0.3231f}}};
+
+    /// Fresh rock's greys, over the stone's own colour.
+    static constexpr std::array<std::array<float, 3>, 4> ROCK = {{{1.f, 1.f, 1.f}, {0.86f, 0.85f, 0.84f}, {1.08f, 1.03f, 0.95f}, {0.74f, 0.76f, 0.8f}}};
 
     template <class R>
     static R must(dirt::Result<R> r) {
@@ -318,6 +353,15 @@ class Rocks {
 public:
     DirtBody body = DIRT_NONE;
     std::vector<DirtCollider> colliders;
+    std::vector<PlacedRock> placed;  // in the colliders' order
+    std::vector<uint8_t> gone;       // broken up
+    /// Takes a rock away (the rock breaker's).
+    bool remove(dirt::Physics& phys, size_t k) {
+        if (k >= colliders.size() || gone[k]) return false;
+        if (!phys.remove_collider(colliders[k], false)) return false;
+        gone[k] = 1;
+        return true;
+    }
 
     template <class T>
     Rocks(dirt::Physics& phys, const T& terrain, const std::vector<RockShape>& shapes) {
@@ -334,6 +378,8 @@ public:
             auto h = phys.add_collider(body, c);
             if (!h) throw std::runtime_error("rocks: " + h.error().message);
             colliders.push_back(*h);
+            placed.push_back(k);
+            gone.push_back(0);
         }
     }
 };

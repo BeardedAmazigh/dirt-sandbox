@@ -318,7 +318,7 @@ engine/        the Rust simulation core (Cargo workspace): dirt_core (the grain 
                build.sh builds it into src/sim/wasm, check/run.sh proves it matches grainSlab.ts bit for bit
 native/         the native Windows engine (C++23, SDL3, Direct3D 12, HLSL, Dear ImGui, Tracy), linking
                engine/dirt_ffi (Rapier and dirt_core behind a C ABI); audit: docs/NATIVE_ENGINE_AUDIT.md; foundation:
-               docs/NATIVE_PHASE2.md; the game on it (world, 3D view, 16 machines, among them a chain trencher, a 90-tonne excavator and a 72-tonne bulldozer of its own): docs/NATIVE_PHASE6.md; its hangar, digging everywhere and saved games: docs/NATIVE_SAVES.md; validation
+               docs/NATIVE_PHASE2.md; the game on it (world, 3D view, 17 machines, among them a rock breaker, a chain trencher, a 90-tonne excavator and a 72-tonne bulldozer of its own): docs/NATIVE_PHASE6.md; its hangar, digging everywhere and saved games: docs/NATIVE_SAVES.md; hard rock and the waterfall: docs/NATIVE_HARD_ROCK.md; validation
                (correctness suite, benchmark against this browser build, GPU checks, GRAPHICS presets, installer):
                docs/NATIVE_PHASE7.md. Builds, tests and the installer come from .github/workflows/native.yml
 tools/prep-crane.mjs  converts the source crane model into public/models/crane.glb

@@ -60,6 +60,7 @@ Bytecode scene_machines_ps();
 Bytecode scene_prints_vs();
 Bytecode scene_prints_ps();
 Bytecode scene_far_vs();
+Bytecode scene_fall_ps();
 Bytecode composite_cs();
 Bytecode post_ao_cs();
 Bytecode post_glow_cs();

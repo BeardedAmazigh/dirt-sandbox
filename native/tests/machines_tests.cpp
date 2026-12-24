@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
         for (const auto& p : fl->placed) low += p.root.e[13] < 2 && p.name.find("ropes") == std::string::npos;
         std::printf("fleet: %u machines, %zu rigs placed, %zu draws (%zu not finite, %zu rigs under the ground)\n", fl->machines, fl->placed.size(),
                     draws.size(), bad, low);
-        fails += int(!fl->errors.empty()) + (fl->machines != 18) + (fl->placed.size() != 26) + int(bad) + int(low) + draws.empty();
+        fails += int(!fl->errors.empty()) + (fl->machines != 19) + (fl->placed.size() != 27) + int(bad) + int(low) + draws.empty();
     }
     std::printf(fails ? "machines: %d FAILED\n" : "machines: all passed\n", fails);
     return fails ? 1 : 0;

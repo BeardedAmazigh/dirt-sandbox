@@ -65,6 +65,7 @@ public:
     };
 
     double speed = 0;
+    double forward_scale = 1, back_scale = 1;  // its walking speed over the browser's
     int footfalls = 0;
     double tip_base = 0;
     three::Vec3 dbg_sway;
@@ -145,7 +146,7 @@ public:
         Quat yaw_q;
         yaw_q.set_from_axis_angle(Vec3{0, 1, 0}, heading);
 
-        const double vT = three::clamp(throttle, -1, 1) * WALK.speed;
+        const double vT = three::clamp(throttle, -1, 1) * WALK.speed * (throttle < 0 ? back_scale : forward_scale);
         const double wT = -three::clamp(steer, -1, 1) * WALK.turn;
         cmd_v_ += three::clamp(vT - cmd_v_, -WALK.accel * dt, WALK.accel * dt);
         cmd_w_ += three::clamp(wT - cmd_w_, -WALK.turn_accel * dt, WALK.turn_accel * dt);

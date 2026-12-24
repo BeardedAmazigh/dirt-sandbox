@@ -262,6 +262,7 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
             if (item(F, "##resume", "RESUME", "Esc", true)) act = Action::resume;
             if (item(F, "##garage", "GARAGE", "pick another machine")) act = Action::garage;
             if (item(F, "##reset", "RESET MACHINE", "back on its wheels where it stands")) act = Action::reset;
+            if (item(F, "##hangar", "BACK TO THE HANGAR", "as new at its own door, or in a free bay")) act = Action::hangar;
             if (!net.active) {  // single player (in a room the world is everyone's)
                 auto open_slots = [&](Page p) {
                     m.page = p;
@@ -478,7 +479,7 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
                 static constexpr HelpRow every[] = {{"14", "gear 1\xE2\x80\x93" "4 (slow \xE2\x80\xA6 full speed)"},
                                                     {"F", "cruise control on / off ({S} stops)"},
                                                     {"V", "switch machine (or {Tab}, or click its name at the top)"},
-                                                    {"R", "reset machine"},
+                                                    {"R", "reset machine ({Shift}+{R}: back to the hangar)"},
                                                     {"H", "show / hide the key help"},
                                                     {"M", "mute"},
                                                     {"X", "contour lines on / off"},
@@ -516,6 +517,7 @@ const std::map<std::string, About>& about() {
         {"CRAWLER DOZER", {"PUSH", "A small, nimble dozer on narrow tracks, for tidy grading, trimming banks and tight corners."}},
         {"HEAVY BULLDOZER", {"PUSH \xC2\xB7 RIP", "Seventy-two tonnes. Its U-shaped blade carries more than twice the bulldozer's load without spilling it off the ends. Break hard ground with the three-toothed ripper at the back first, then push it away."}},
         {"HEAVY EXCAVATOR", {"DIG \xC2\xB7 HEAVY", "Ninety tonnes on wide tracks. Its bucket takes nearly twice the crawler excavator's and its arm pushes three times as hard, but it swings, digs and travels slower: for deep pits and for filling the big truck."}},
+        {"ROCK BREAKER", {"BREAK \xC2\xB7 ROCK", "A hydraulic hammer on a tracked excavator. Set its chisel on hard grey rock that no bucket can dig, start it and lean on it: cliffs, boulders and outcrops come apart in pieces, ready for the loader and the trucks."}},
         {"CHAIN TRENCHER", {"TRENCH", "A digging chain on a long boom. Lower it into the ground and back away: it cuts a narrow trench up to 1.9 m deep and lays the earth in a row on either side. The deeper it digs, the slower it goes."}},
         {"MOTOR GRADER", {"GRADE", "A long blade slung under the frame, to cut and level roads. Angle it, bank it, slide it sideways, and rip hard ground with the ripper at the back."}},
         {"DUMP TRUCK", {"HAUL", "A six-wheeled tipper. Get it loaded, drive the dirt to where it is needed and raise the body to dump it."}},
