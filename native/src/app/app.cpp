@@ -1040,7 +1040,9 @@ void App::read_keys() {
         controls_.stick = turn >= 136 && back ? 0.5 : 0;
         return;
     }
-    if (opt_.drive && driven_->active().name == "rock handler") {  // it works: over the rocks laid out before it, jaws shut, up and round
+    if (opt_.drive && driven_->active().name == "rock handler") {
+        help_ = false;  // (it would cover the grapple)
+        // It works: over the rocks laid out before it, jaws shut, up and round
         auto& x = *driven_->active().excavator;
         const bool sort = opt_.sorting;
         auto lever = [](double to, double rad) { return std::clamp((to - rad * 180 / std::numbers::pi) / 4, -1.0, 1.0); };

@@ -211,6 +211,7 @@ uint64_t Device::signal() {
 Result<> Device::wait(uint64_t value, uint32_t timeout_ms) {
     if (fence_->GetCompletedValue() >= value) return {};
     ZoneScopedN("GPU wait");
+    if (info_.software && timeout_ms <= 10000) timeout_ms *= 6;  // drawn by the processor, which others may keep busy
     // An event of this wait's own: another thread may be waiting for another value.
     HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!event) return std::unexpected(Error{HRESULT_FROM_WIN32(GetLastError()), "CreateEvent"});
