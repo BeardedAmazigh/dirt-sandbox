@@ -82,6 +82,7 @@ void GameSound::update(sim::World& world, const Listen& l) {
             s.cutting = x->cutting;
             s.relief = x->relief;
             if (x->spec.hammer) { s.cutting = false; s.blows = x->blows; s.on_rock = x->striking > 0; }
+            if (x->grip) { s.blows = x->grip->grips; s.on_rock = x->grip->load() > 200; }
             if (x->legs) {
                 // excavator.ts: on legs, the walking speed and the walker's shoe pitch (0.6 m at its 1.5 scale).
                 s.belts = {x->legs->speed, 0};

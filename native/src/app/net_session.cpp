@@ -234,7 +234,7 @@ void NetSession::on_host_message(const net::Message& m) {
         case net::controls: {
             const int machine = r.i16();
             machines::Input in;
-            double* f[8] = {&in.throttle, &in.steer, &in.swing, &in.boom, &in.stick, &in.bucket, &in.aux1, &in.aux2};
+            double* f[9] = {&in.throttle, &in.steer, &in.swing, &in.boom, &in.stick, &in.bucket, &in.aux1, &in.aux2, &in.aux3};
             for (double* v : f) *v = net::unstick(r.u8());
             const int gear = std::clamp(int(r.u8()), 1, 4);
             const bool cruise = r.u8() != 0;
@@ -453,6 +453,7 @@ void NetSession::on_guest_message(const net::Message& m) {
                 t.speed = r.f32();
                 t.load = r.f32();
                 t.moved = r.f32();
+                t.capacity = r.f32();
                 t.have = r.ok();
             }
             break;
@@ -610,6 +611,7 @@ void NetSession::send(double dt) {
                 w.f32(float(in.speed));
                 w.f32(float(in.load));
                 w.f32(float(in.moved));
+                w.f32(float(in.capacity));
             }
             link_.send(net::telemetry, net::kAll, span_of(w.out));
         }
@@ -651,7 +653,7 @@ void NetSession::send(double dt) {
     if (!mine || mine->machine < 0) return;
     Writer w;
     w.i16(int16_t(mine->machine));
-    for (double v : {controls_.throttle, controls_.steer, controls_.swing, controls_.boom, controls_.stick, controls_.bucket, controls_.aux1, controls_.aux2})
+    for (double v : {controls_.throttle, controls_.steer, controls_.swing, controls_.boom, controls_.stick, controls_.bucket, controls_.aux1, controls_.aux2, controls_.aux3})
         w.u8(net::stick(v));
     w.u8(uint8_t(gear_.gear));
     w.u8(gear_.cruise ? 1 : 0);

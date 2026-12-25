@@ -43,6 +43,7 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
             ok = i + 1 < argc;
             if (ok) o.machine = argv[++i];
         }
+        else if (a == "--sorting") o.sorting = true;
         else if (a == "--garage") o.garage = true;
         else if (a == "--size") ok = next(o.width) && next(o.height) && o.width > 0 && o.height > 0;
         else if (a == "--grains") ok = next(o.grains) && o.grains <= 200000;

@@ -217,6 +217,10 @@ private:
             const Spot at = spot("breaker", {BREAKER_SPOT[0], BREAKER_SPOT[1], BREAKER_SPOT[2]});
             add("breaker", std::make_unique<Excavator>(world, *fleet.breaker, at.x, at.z, at.yaw, breaker_spec()));
         }
+        if (fleet.rock_handler) {
+            const Spot at = spot("rock handler", {ROCK_HANDLER_SPOT[0], ROCK_HANDLER_SPOT[1], ROCK_HANDLER_SPOT[2]});
+            add("rock handler", std::make_unique<Excavator>(world, *fleet.rock_handler, at.x, at.z, at.yaw, rock_handler_spec()));
+        }
         // The game's buckets and beds carry pieces of rock.
         if (mapgen::highland())
             for (size_t i = first; i < list_.size(); ++i) {
@@ -261,13 +265,15 @@ public:
             hold_ground(phys_, *list_[i].machine, dt);
         }
     }
-    /// What hangs from the cranes' hooks now.
+    /// What hangs from the cranes' hooks and in the grapples now.
     void hanging(std::vector<DirtBody>& out) const {
         out.clear();
         for (const auto& e : list_) {
             if (e.crane && e.crane->load_body != DIRT_NONE) out.push_back(e.crane->load_body);
             if (e.recovery)
                 for (const DirtBody b : e.recovery->loads()) out.push_back(b);
+            if (e.excavator && e.excavator->grip)
+                for (const auto& h : e.excavator->grip->held) out.push_back(h.body);
         }
     }
     /// Multiplayer (docs/NATIVE_MULTIPLAYER.md): machine i takes another player's controls from now on, in place of
@@ -453,6 +459,42 @@ public:
         b.stick_r = 0.28;
         b.belly_y = -0.01;
         b.belly_scale = 1.15;
+        return game_excavator(s);
+    }
+    /// The rock handler: 50 t with its arm (7.8 t) and a grapple (3.6 or 2.9 t), as far as its joints go nothing of the arm
+    /// touches (art/HeavyRockHandler50T checks it).
+    static ExcavatorSpec rock_handler_spec() {
+        ExcavatorSpec s;
+        s.name = "ROCK HANDLER";
+        s.model = "RH-50";
+        s.mass = 38600;
+        s.arm_mass = 7800;
+        s.arm_force = 420000;
+        s.swing_torque = 260000;
+        s.travel_scale = 1.1;
+        s.joints = {{{0, 0, 21, 18}, {-30, 52, 15, 26}, {-125, -32, 19, 34}, {-92, 20, 32, 60}}};
+        s.start = {{28, -62, -56}};
+        s.handler = ExcavatorSpec::Handler{};
+        ExcavatorBuild& b = s.build;
+        b.drive = 50.0 / 26;
+        b.grip_ease = 2.2;
+        b.frame_mass = 6200;
+        b.car_mass = 5200;
+        b.house_mass = 21000;
+        b.bucket_mass = 3600;
+        b.frame_r = 0.36;
+        b.car_y = 0.33;
+        b.car_half[0] = 0.23;
+        b.car_half[1] = 1.0;
+        b.house_half[0] = 1.55;
+        b.house_half[1] = 0.76;
+        b.house_half[2] = 2.6;
+        b.house_at[0] = 1.45;
+        b.house_at[1] = -1.1;
+        b.boom_r = 0.4;
+        b.stick_r = 0.32;
+        b.belly_y = 0.03;
+        b.belly_scale = 1.3;
         return game_excavator(s);
     }
 

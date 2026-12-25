@@ -9,6 +9,7 @@
 
 #include "machines/backhoe_rig.hpp"
 #include "machines/breaker_rig.hpp"
+#include "machines/rock_handler_rig.hpp"
 #include "machines/crane_rig.hpp"
 #include "machines/dozer_rig.hpp"
 #include "machines/dozer72_rig.hpp"
@@ -63,7 +64,8 @@ struct Fleet {
     std::optional<WalkerRig> walker;
     std::optional<DozerRig> dozer72;          // the heavy bulldozer,
     std::optional<ExcavatorRig> excavator90;  // the heavy excavator,
-    std::optional<ExcavatorRig> breaker;      // the rock breaker, and
+    std::optional<ExcavatorRig> breaker;      // the rock breaker,
+    std::optional<ExcavatorRig> rock_handler;  // the rock handler, and
     std::optional<TrencherRig> trencher;  // the native game's own (no such machine in the browser)
 
     std::vector<Placed> placed;
@@ -115,6 +117,7 @@ struct Fleet {
 inline constexpr double DOZER72_SPOT[3] = {48, 16, std::numbers::pi * 0.25};
 inline constexpr double EXCAVATOR90_SPOT[3] = {38, 27, std::numbers::pi * 0.75};
 inline constexpr double BREAKER_SPOT[3] = {52, 4, std::numbers::pi * 0.75};
+inline constexpr double ROCK_HANDLER_SPOT[3] = {62, 16, std::numbers::pi * 0.75};
 inline constexpr double TRENCHER_SPOT[3] = {40, -14, std::numbers::pi * 0.25};
 
 /// Where a machine starts: x, z, heading.
@@ -125,7 +128,7 @@ struct Parked { std::string_view name; double behind; };
 inline constexpr Parked HANGAR_LINE[mapgen::HangarSite::SPOTS] = {
     {"excavator", 2.7},  {"loader", 4.0},    {"backhoe", 4.1},     {"grader", 3.2}, {"truck", 2.8}, {"hauler", 3.0},
     {"crane TC-16", 3.7}, {"crane MC-60", 1.4}, {"recovery", 3.6}, {"transporter", 13.8}, {"car", 1.4}, {"wagon", 1.2},
-    {"walker", 5.0},     {"trencher", 2.9},  {"excavator90", 4.4}, {"dozer BZ-72", 5.2}, {"breaker", 3.4}};
+    {"walker", 5.0},     {"trencher", 2.9},  {"excavator90", 4.4}, {"dozer BZ-72", 5.2}, {"breaker", 3.4}, {"rock handler", 3.9}};
 /// On the game's map every machine starts before its own door of the hangar, facing out, all with their backs in one line;
 /// on the browser's (the parity tests, --browser-map) where the browser has it.
 inline Spot spot(std::string_view name, const Spot& browser) {
@@ -289,6 +292,11 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, 
         const auto [x, z, yaw] = spot("breaker", {BREAKER_SPOT[0], BREAKER_SPOT[1], BREAKER_SPOT[2]});
         place("breaker", f.breaker->rig, body(x, h(x, z) + 0.6 + 0.3, z, yaw));
     } else failed("breaker", err);
+    if (!want("rock handler")) {
+    } else if ((f.rock_handler = load_rock_handler_rig(own + "/rockhandler.glb", &err))) {
+        const auto [x, z, yaw] = spot("rock handler", {ROCK_HANDLER_SPOT[0], ROCK_HANDLER_SPOT[1], ROCK_HANDLER_SPOT[2]});
+        place("rock handler", f.rock_handler->rig, body(x, h(x, z) + 0.6 + 0.3, z, yaw));
+    } else failed("rock handler", err);
     if (!want("dozer BZ-72")) {
     } else if ((f.dozer72 = load_dozer72_rig(own + "/dozer72.glb", &err))) {
         const auto [x, z, yaw] = spot("dozer BZ-72", {DOZER72_SPOT[0], DOZER72_SPOT[1], DOZER72_SPOT[2]});

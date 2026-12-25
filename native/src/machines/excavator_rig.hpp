@@ -57,18 +57,52 @@ struct ExcavatorRig {
     double loop_len = 0, pitch = 0, half_span = 0;
     int n_shoes = 0, chain = -1;
     /// A hydraulic breaker in the bucket's place (breaker_rig.hpp): its chisel, a part of its own that is driven `stroke` up
-    /// into the housing and struck down again, and the two hoses from the stick, laid as they hang between their ends.
+    /// into the housing and struck down again; and a tool's two hoses from the stick, laid as they hang between their ends.
     struct Breaker {
         int chisel = -1;
         Vec3 chisel_at;           // in the tool's frame, struck out
         double stroke = 0, up = 0;  // m; how far up it is now, 0..1
+    };
+    std::optional<Breaker> breaker;
+    struct Hoses {
         struct Hose { Vec3 a, b; std::vector<int> pieces; };  // ends: on the stick, on the tool
         std::array<Hose, 2> hoses;
         Vec3 leave, arrive;       // the ways they leave the stick and reach the tool, each in its frame
         double slack = 0;
         std::array<double, 2> throb{0, 0};  // how far each is kicked out by the oil's pulse (m)
     };
-    std::optional<Breaker> breaker;
+    std::optional<Hoses> hoses;
+    /// A mount for one of two grapples in the bucket's place (rock_handler_rig.hpp): the rock grapple, the sorting grapple.
+    struct Grapple {
+        struct Tool {
+            int root = -1, rotor = -1;  // the coupling; what the rotator turns, with
+            std::array<int, 2> jaw{-1, -1};  // its jaws: the forward one and the one towards the cab, at rotation 0 closed,
+            std::array<Vec3, 2> hinge;       // each at its hinge (the rotor's frame)
+            Vec3 tip;            // the forward jaw's points, from its hinge
+            double open = 0;     // rad: as far as a jaw opens
+            double half_w = 0;
+            std::vector<std::vector<float>> housing;                // convex solids, in the rotor's frame, and
+            std::array<std::vector<std::vector<float>>, 2> solids;  // each jaw's, in its own
+        };
+        std::array<Tool, 2> tools;
+        int on = 0;        // the one it carries
+        double turn = 0;   // the rotator
+        std::array<double, 2> open{0.45, 0.45};  // how far each jaw is open (rad)
+        const Tool& tool() const { return tools[size_t(on)]; }
+    };
+    std::optional<Grapple> grapple;
+    /// The part the tool's body in the physics follows.
+    int tool_node() const { return grapple ? grapple->tool().rotor : bucket; }
+    void pose_grapple() {
+        if (!grapple) return;
+        for (int k = 0; k < 2; ++k) {
+            const auto& t = grapple->tools[size_t(k)];
+            rig.at(t.root).visible = k == grapple->on;
+            rig.set_rotation_y(t.rotor, grapple->turn);
+            rig.set_rotation_x(t.jaw[0], -three::jmin(grapple->open[0], t.open));
+            rig.set_rotation_x(t.jaw[1], three::jmin(grapple->open[1], t.open));
+        }
+    }
     bool links = false;  // the shoes are chain links, each from pin to pin with its outside up (else centred on the loop, outside down)
 
     static double pitch_of(const Vec3& v) { return js::atan2(v.y, v.z); }
@@ -111,7 +145,12 @@ struct ExcavatorRig {
             Vec3 jb = j;
             rig.set_rotation_x(hlink, -(pitch_of(jb.sub(bS)) - link_ang0));
         }
-        if (breaker) lay_breaker();
+        if (breaker) {
+            rig.at(breaker->chisel).position = breaker->chisel_at;
+            rig.at(breaker->chisel).position.y += breaker->stroke * breaker->up;
+        }
+        if (hoses) lay_hoses();
+        pose_grapple();
         rig.update_world();
         for (const auto& cy : cyls) {
             Vec3 t = cy.end_local;
@@ -133,16 +172,14 @@ struct ExcavatorRig {
             }
         }
     }
-    void lay_breaker() {
-        Breaker& b = *breaker;
-        rig.at(b.chisel).position = b.chisel_at;
-        rig.at(b.chisel).position.y += b.stroke * b.up;
+    void lay_hoses() {
+        Hoses& b = *hoses;
         const Quat turn = Quat{}.set_from_axis_angle(Vec3{1, 0, 0}, rig.at(bucket).euler.x);
         Vec3 da = b.leave, db = b.arrive;
         da.normalize();
         db.apply_quaternion(turn).normalize();
         for (size_t s = 0; s < 2; ++s) {
-            const Breaker::Hose& h = b.hoses[s];
+            const Hoses::Hose& h = b.hoses[s];
             Vec3 end = h.b;
             end.apply_quaternion(turn).add(pS);
             const double d = end.distance_to(h.a), k = three::jmax(0.45 * d, b.slack - 0.35 * d);

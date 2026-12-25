@@ -845,8 +845,12 @@ int App::run() {
                         settings_.contours = !settings_.contours;
                         settings_changed();
                     }
-                    else if (e.key.scancode == SDL_SCANCODE_C && driven_ && driven_->active().backhoe)
-                        driven_->active().backhoe->toggle_seat();  // input.ts: KeyC turns the seat round
+                    else if (e.key.scancode == SDL_SCANCODE_C && driven_ && (driven_->active().backhoe || driven_->active().excavator) && !e.key.repeat) {
+                        // input.ts: KeyC turns the backhoe's seat round; the rock handler changes its grapple. A control like the
+                        // others (Input::aux3), held long enough to reach a host; a guest's own copy only shows the seat.
+                        change_until_ = SDL_GetTicks() + 250;
+                        if (guest() && driven_->active().backhoe) driven_->active().backhoe->toggle_seat();
+                    }
                     else if (driven_ && !e.key.repeat) {
                         // input.ts: Digit1-4 gears, KeyF cruise, KeyR reset, KeyH help, KeyM mute (by key position).
                         auto& g = gears_[driven_->active_index()];
@@ -928,6 +932,14 @@ int App::run() {
                             else if (blows) break;
                         }
                     }
+        }
+        if (opt_.smoke_frames && opt_.drive && opt_.machine == "rock handler" && boulders_ && frames_ >= 120 && frames_ < 134) {  // what it is to take
+            const auto& x = *driven_->active().excavator;
+            const auto& at = x.rig.rig.at(x.rig.tool_node()).world;
+            const double gx = at.e[12], gz = at.e[14], y = sim_->terrain().height_at(gx, gz);
+            const int k = int(frames_) - 120;
+            if (opt_.sorting) (void)boulders_->chip(gx + ((k * 7) % 5 - 2) * 0.22, y + 0.3 + 0.12 * k, gz + ((k * 3) % 5 - 2) * 0.22, 0.12 + 0.03 * (k % 6), 0, 0, 0);
+            else if (k == 0) (void)boulders_->spawn(gx, y + 0.9, gz, 1.05);
         }
         if (!garage_.open && !loading()) played_s_ += dt;
         const double ms = double(SDL_GetPerformanceCounter() - now) * 1000.0 / freq;
@@ -1028,6 +1040,27 @@ void App::read_keys() {
         controls_.stick = turn >= 136 && back ? 0.5 : 0;
         return;
     }
+    if (opt_.drive && driven_->active().name == "rock handler") {  // it works: over the rocks laid out before it, jaws shut, up and round
+        auto& x = *driven_->active().excavator;
+        const bool sort = opt_.sorting;
+        auto lever = [](double to, double rad) { return std::clamp((to - rad * 180 / std::numbers::pi) / 4, -1.0, 1.0); };
+        const auto& at = x.rig.rig.at(x.rig.tool_node()).world;
+        const double over = at.e[13] - sim_->terrain().height_at(at.e[12], at.e[14]);
+        controls_ = {};
+        controls_.aux3 = sort && frames_ < 20 ? 1 : 0;
+        const bool have = !x.grip->held.empty();
+        if (have || frames_ < 200) {
+            controls_.boom = lever(50, x.boom_j.angle);
+            controls_.stick = lever(have ? -62 : -80, x.stick_j.angle);
+            controls_.aux1 = have ? 0 : -1;
+            controls_.swing = have && over > 3.4 ? std::clamp((0.7 - x.swing.angle) * 2, -1.0, 1.0) : 0;
+        } else if (over > (sort ? 2.0 : 2.2) && !handling_) controls_.boom = -std::clamp(over - 2, 0.2, 1.0);
+        else {
+            handling_ = true;
+            controls_.aux1 = 1;
+        }
+        return;
+    }
     if (opt_.drive && driven_->active().name == "dozer BZ-72") {  // it works: ripper and blade into the ground, then ahead
         const auto& x = *driven_->active().dozer;
         controls_.aux2 = x.rip_depth < 0.5 && frames_ < 300 ? -1 : 0;
@@ -1051,6 +1084,7 @@ void App::read_keys() {
     controls_.bucket = axis(SDL_SCANCODE_U, SDL_SCANCODE_O);
     controls_.aux1 = axis(SDL_SCANCODE_G, SDL_SCANCODE_T);  // input.ts: blade push, stabilisers
     controls_.aux2 = axis(SDL_SCANCODE_N, SDL_SCANCODE_B);  // input.ts: ripper
+    controls_.aux3 = SDL_GetTicks() < change_until_ ? 1 : 0;
     if (controls_.throttle != 0 || controls_.steer != 0 || controls_.swing != 0 || controls_.boom != 0 || controls_.stick != 0 ||
         controls_.bucket != 0 || controls_.aux1 != 0 || controls_.aux2 != 0)
         follow_ = true;
@@ -1697,7 +1731,7 @@ void App::smoke_checks() {
     }
     // --drive: the first machine drove off under its own power, and the camera went with it.
     if (opt_.drive && !net_run) {
-        expect(driven_ && driven_->size() == (mapgen::highland() ? 17u : 19u), std::format("{} driving machines", driven_ ? driven_->size() : 0));
+        expect(driven_ && driven_->size() == (mapgen::highland() ? 18u : 20u), std::format("{} driving machines", driven_ ? driven_->size() : 0));
         if (driven_) {
             const double d = machines::Driven::travelled(driven_->active());
             if (const auto* x = driven_->active().trencher)
@@ -1709,6 +1743,10 @@ void App::smoke_checks() {
                        std::format("the rock breaker struck {} blows, broke {:.2f} m3 into {} pieces", driven_->active().excavator->blows, breaking_ ? breaking_->broken : 0.0,
                                    breaking_ ? breaking_->pieces : 0));
                 expect(renderer_->stats().cut_rocks >= 4, std::format("{} cut rocks in the picture", renderer_->stats().cut_rocks));
+            } else if (driven_->active().name == "rock handler") {
+                const auto& x = *driven_->active().excavator;
+                expect(x.grip->load() > (opt_.sorting ? 200 : 3000) && x.grip->held.size() >= (opt_.sorting ? 4u : 1u),
+                       std::format("the rock handler holds {} rocks, {:.2f} t", x.grip->held.size(), x.grip->load() / 1000));
             } else if (driven_->active().name == "dozer BZ-72") {
                 const auto& z = *driven_->active().dozer;
                 expect(d > 4 && z.moved > 2 && z.ripped > 1, std::format("the heavy bulldozer went {:.1f} m, cut {:.1f} m3, ripped {:.1f} m3", d, z.moved, z.ripped));
@@ -1809,7 +1847,7 @@ void App::smoke_checks() {
     expect(rs.boulders >= (mapgen::highland() ? 180u : 190u) && rs.rocks == 85 && (landscape || opt_.look || opt_.drive || opt_.garage || !opt_.load.empty() || (rs.rocks_drawn > 0 && capture_.rock_pixels > 50)),
            std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));
     expect(rs.far_triangles == 180000, std::format("far terrain: {} triangles", rs.far_triangles));
-    expect(rs.machines == (mapgen::highland() ? 17u : 19u) && rs.machine_instances > 300 && rs.machine_meshes > 200,
+    expect(rs.machines == (mapgen::highland() ? 18u : 20u) && rs.machine_instances > 300 && rs.machine_meshes > 200,
            std::format("{} machines, {} meshes, {} placed", rs.machines, rs.machine_meshes, rs.machine_instances));
     expect(!opt_.look || landscape || (rs.machine_draws > 0 && rs.machine_shadow_draws > 0 && capture_.machine_pixels > 2000),
            std::format("looking at the machines: {} draws, {} into the shadow map, {} machine pixels", rs.machine_draws,
@@ -2154,6 +2192,7 @@ hud::Info App::info(size_t i) {
             in.speed = t.speed;
             in.load = t.load;
             in.moved = t.moved;
+            if (driven_->at(i).excavator && driven_->at(i).excavator->grip) in.capacity = t.capacity;  // (it depends on its reach)
         }
     return in;
 }

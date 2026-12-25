@@ -189,6 +189,7 @@ public:
     }
     bool cutting() const { return loader.cutting || hoe.cutting; }
     /// Turn the seat round (C).
+    bool seat_prev_ = false;
     void toggle_seat() { seat = seat == Seat::loader ? Seat::backhoe : Seat::loader; }
 
     void step(double dt, const Input& in) override;
@@ -423,6 +424,8 @@ private:
 inline void BackhoeLoader::step(double dt, const Input& in) {
     using namespace backhoe_detail;
     must(read_body());
+    if (in.aux3 > 0.5 && !seat_prev_) toggle_seat();
+    seat_prev_ = in.aux3 > 0.5;
     const bool loader_seat = seat == Seat::loader;
     const double s_arm = arm, s_bucket_f = bucket_f, s_swing = swing, s_boom = boom, s_dipper = dipper, s_bucket = bucket;
     auto r = actuate(steer, steer_vel, loader_seat ? -in.steer * STEER.max : steer, STEER.speed, STEER.accel, dt, -STEER.max, STEER.max);

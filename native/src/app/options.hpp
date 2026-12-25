@@ -36,6 +36,7 @@ struct Options {
     double look_dist = 0;       // --look-dist D: with --look, the camera D m away (a landscape view: no machines asked for)
     std::optional<double> look_yaw, look_pitch;  // --look-from: degrees
     std::string machine;        // --machine NAME: the machine the player starts with (Driven's names, "trencher"...)
+    bool sorting = false;       // --sorting: the rock handler drives itself with its sorting grapple on
     bool drive = false;         // --drive: the first machine drives itself (full throttle, a gentle turn), the camera on it
     bool garage = false;        // --garage: in a smoke run, the loading screen and the garage as at a normal start
     std::string graphics;       // --graphics auto|low|medium|high: this GRAPHICS level, whatever is saved

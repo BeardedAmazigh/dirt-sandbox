@@ -74,19 +74,20 @@ inline std::optional<ExcavatorRig> load_breaker_rig(const std::string& path, std
     b.chisel_at = at(CHISEL, TOOL);
     b.chisel = group(x.bucket, b.chisel_at);
     mesh(b.chisel, "chisel", CHISEL[0]);
-    b.slack = HOSE_SLACK;
-    b.leave = at(TOOL, STICK);
-    b.leave.normalize();
-    b.leave.y += 0.35;
-    b.arrive = Vec3{0, 0.25, -1};
+    X::Hoses o;
+    o.slack = HOSE_SLACK;
+    o.leave = at(TOOL, STICK);
+    o.leave.normalize();
+    o.leave.y += 0.35;
+    o.arrive = Vec3{0, 0.25, -1};
     for (size_t s = 0; s < 2; ++s) {
         const double side = s ? -1 : 1;
-        b.hoses[s].a = Vec3{side * HOSE_A[0], HOSE_A[1], HOSE_A[2]};
-        b.hoses[s].b = Vec3{side * HOSE_B[0], HOSE_B[1], HOSE_B[2]};
+        o.hoses[s].a = Vec3{side * HOSE_A[0], HOSE_A[1], HOSE_A[2]};
+        o.hoses[s].b = Vec3{side * HOSE_B[0], HOSE_B[1], HOSE_B[2]};
         for (int k = 0; k < HOSE_PIECES; ++k) {
             const int n = group(x.stick, Vec3{0, 0, 0});
             mesh(n, "hose", STICK[0]);
-            b.hoses[s].pieces.push_back(n);
+            o.hoses[s].pieces.push_back(n);
         }
     }
 
@@ -165,6 +166,7 @@ inline std::optional<ExcavatorRig> load_breaker_rig(const std::string& path, std
     x.chain = mesh(x.under, "trackShoe", 0.1);
     r.meshes.back().instances.assign(size_t(SHOES) * 2, std::array<float, 16>{});
     x.breaker = std::move(b);
+    x.hoses = std::move(o);
     x.tracks(0, 0);
     x.update();
     return x;

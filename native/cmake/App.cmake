@@ -178,6 +178,9 @@ add_test(NAME app_smoke_trencher COMMAND dirt_native --smoke 600 --warp --size 8
 add_test(NAME app_smoke_excavator90 COMMAND dirt_native --smoke 660 --warp --size 800 450 --drive --machine excavator90 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_excavator90.json)
 # The rock breaker at work on bare rock by itself, the broken pieces in the picture.
 add_test(NAME app_smoke_breaker COMMAND dirt_native --smoke 420 --warp --size 800 450 --drive --machine breaker --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_breaker.json)
+# The rock handler taking a boulder with its rock grapple, and rubble with its sorting grapple, lifted in the picture.
+add_test(NAME app_smoke_handler COMMAND dirt_native --smoke 720 --warp --size 800 450 --drive --machine "rock handler" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_handler.json)
+add_test(NAME app_smoke_sorting COMMAND dirt_native --smoke 720 --warp --size 800 450 --drive --machine "rock handler" --sorting --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_sorting.json)
 # The heavy bulldozer ripping by itself, then pushing what it broke loose, its blade full in the picture.
 add_test(NAME app_smoke_dozer72 COMMAND dirt_native --smoke 660 --warp --size 800 450 --drive --machine "dozer BZ-72" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_dozer72.json)
 # Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.

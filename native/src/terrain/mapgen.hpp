@@ -65,11 +65,11 @@ const std::vector<Field>& fields();
 /// doors facing +z over an asphalt apron. Every machine starts before a door of its own, facing out; the walking
 /// excavator's bay is two wide. Bays count from the -x end: from the apron, left to right.
 struct HangarSite {
-    static constexpr double CX = 59.5, CZ = 24, HX = 65.5, HZ = 30;   // the pad
-    static constexpr double BAY = 7, BAYS = 18, X0 = CX - BAYS / 2 * BAY;  // so many bays wide, from X0
+    static constexpr double CX = 63, CZ = 24, HX = 69, HZ = 30;   // the pad
+    static constexpr double BAY = 7, BAYS = 19, X0 = CX - BAYS / 2 * BAY;  // so many bays wide, from X0
     static constexpr double BACK = -5, DOORS = 15;                 // the building's back and front walls (z)
     static constexpr double EAVES = 10.5, RIDGE = 13;               // m above the pad
-    static constexpr int SPOTS = 17, WIDE = 12;                    // the wide bay is spot WIDE (counting from 0)
+    static constexpr int SPOTS = 18, WIDE = 12;                    // the wide bay is spot WIDE (counting from 0)
     static constexpr double width(int spot) { return spot == WIDE ? 2 * BAY : BAY; }
     static constexpr double x(int spot) { return X0 + BAY * (spot + 0.5) + (spot == WIDE ? BAY / 2 : spot > WIDE ? BAY : 0); }
 };

@@ -254,6 +254,8 @@ private:
     // Timing and state.
     double accumulator_ = 0;
     uint64_t frames_ = 0, steps_ = 0;
+    uint64_t change_until_ = 0;  // SDL_GetTicks: C was pressed (Input::aux3) till then
+    bool handling_ = false;      // --drive with the rock handler: it is down on its load
     double frame_ms_ = 0, cpu_frame_ms_ = 0, world_ms_ = 0;  // smoothed
     double gpu_ms_ = 0;
     double ui_scale_ = 1;  // INTERFACE SIZE in use: the UI laid out in a window this many times smaller, drawn up

@@ -1,4 +1,4 @@
-# Hard rock, the rock breaker and the waterfall (native game only)
+# Hard rock, the rock breaker, the rock handler and the waterfall (native game only)
 
 ## The rock
 
@@ -37,6 +37,23 @@ What its blows do is `scenery::Breaking`. Rock breaks where the chisel touches i
 The pieces are bodies like the boulders: machines push them, the buckets (hollow to rocks) scoop them up, trucks carry and tip
 them. At most 880 boulders and pieces stand on the map, 700 of them cut; then the oldest pieces are used again.
 
+## The rock handler, RH-50
+
+The eighteenth machine: a 50 t tracked excavator with a mount for one of two grapples in place of its bucket. Model:
+`art/HeavyRockHandler50T` (scripts, three Blender files and `.glb`s, metadata, textures, pictures). Rig:
+`native/src/machines/rock_handler_rig.hpp`; grip: `native/src/machines/grapple.hpp`. It is the same `Excavator` as the others.
+
+- **Keys** (QWERTY; the help panel shows your layout's): as the excavator, and T closes the jaws, G opens them, B/N turn the
+  grapple without end, U/O tilt it, C changes the rock grapple for the sorting grapple, once it is empty. The grapple hangs
+  straight down by itself as the arm moves.
+- **Gripping.** Each jaw closes till it meets something; the one that meets it first pushes it over to the other. What both
+  press on, or lies between them, is then held as it lies till the jaws open. Rock still bedded in the ground is not lifted.
+- **Rock grapple:** things from 110 kg, up to 5 at a time and 22 t. **Sorting grapple:** pieces from 7 kg, up to 40 and 6 t;
+  smaller ones fall through.
+- **Load:** the panel shows it in tonnes beside what the arm lifts at that reach (162 t m over the reach). With more than that
+  the bar is red and the arm only sets the load down: bring it closer, or take less. A load slows the arm.
+- The points go 0.35 m into earth, not into rock; closing on hard ground lifts the arm a little.
+
 ## The waterfall
 
 `mapgen::waterfall()` is its course: a stream off the mountain, two drops, a cove open to the lake. The water is a mesh
@@ -52,9 +69,9 @@ in the browser game.
 ## Limits
 
 - Multiplayer: every player sees the same rocks and pieces (docs/NATIVE_MULTIPLAYER.md). All need the same download.
-- Saved games of earlier versions do not load: they do not know the rocks' cut shapes (file version 4).
+- Saved games of earlier versions do not load: they do not know the rocks' cut shapes, nor the rock handler (file version 5).
 
 ## Checks
 
-`rock_breaker`, `rock_chisel`, `rock_slew`, `rock_scoop`, `rock_haul`, `rock_hangar`, `lake_level`, `highland`, `arms_ex22`, `arms_ex90`, `save` (ctest);
-`app_smoke_breaker`, `app_smoke_fall`, `app_smoke_cliffs` (the game itself, on the software GPU).
+`rock_breaker`, `rock_chisel`, `rock_slew`, `rock_scoop`, `rock_haul`, `rock_hangar`, `rock_grapple`, `rock_sorting`, `lake_level`, `highland`, `arms_ex22`, `arms_ex90`, `save` (ctest);
+`app_smoke_breaker`, `app_smoke_handler`, `app_smoke_sorting`, `app_smoke_fall`, `app_smoke_cliffs` (the game itself, on the software GPU).

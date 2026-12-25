@@ -14,7 +14,7 @@
 namespace net {
 
 /// Bumped whenever a message changes: a guest on another version is told to update.
-constexpr uint8_t kVersion = 8;  // 2: the chain trencher joined the machines; 3: the heavy excavator; 4: the heavy bulldozer, the score board; 5: the hangar, the two older bulldozers gone; 6: the rock breaker, hard rock; 7: rock across the canal; 8: the loose things, rocks and trees shared, several machines of a type
+constexpr uint8_t kVersion = 9;  // 2: the chain trencher joined the machines; 3: the heavy excavator; 4: the heavy bulldozer, the score board; 5: the hangar, the two older bulldozers gone; 6: the rock breaker, hard rock; 7: rock across the canal; 8: the loose things, rocks and trees shared, several machines of a type; 9: the rock handler
 constexpr uint8_t kAll = 255;
 constexpr uint8_t kNobody = 255;
 

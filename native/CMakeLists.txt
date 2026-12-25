@@ -354,7 +354,7 @@ endforeach()
 # Hard rock: broken by the rock breaker, scooped up, carried and tipped; and the machines' way back to the hangar.
 add_executable(dirt_rock_tests tests/rock_tests.cpp)
 target_link_libraries(dirt_rock_tests PRIVATE dirt_sim dirt_models)
-foreach(part breaker chisel ridge scoop slew haul hangar)  # one test each, so they run side by side
+foreach(part breaker chisel ridge scoop slew haul hangar grapple sorting)  # one test each, so they run side by side
   add_test(NAME rock_${part} COMMAND dirt_rock_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --only ${part})
 endforeach()
 add_executable(dirt_excavator90_tests tests/excavator90_tests.cpp)
@@ -473,11 +473,11 @@ set(_dirt_labels
   "water_init:parity" "ground_colour:parity" "forest:parity" "js_pow:parity" "js_math:parity" "machines:parity"
   "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
   "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"
-  "walker:parity" "dozer:parity" "dozer_ride_trench:invariants" "dozer_ride_work:invariants" "dozer_ride_pit:invariants" "trencher:invariants" "excavator90:invariants" "arms_ex22:invariants" "arms_ex90:invariants" "rock_breaker:invariants" "rock_ridge:invariants" "rock_scoop:invariants" "rock_haul:invariants" "rock_hangar:invariants" "dozer72:invariants" "loader:parity|invariants" "grader:parity" "backhoe:parity" "crane:parity"
+  "walker:parity" "dozer:parity" "dozer_ride_trench:invariants" "dozer_ride_work:invariants" "dozer_ride_pit:invariants" "trencher:invariants" "excavator90:invariants" "arms_ex22:invariants" "arms_ex90:invariants" "rock_breaker:invariants" "rock_ridge:invariants" "rock_scoop:invariants" "rock_haul:invariants" "rock_hangar:invariants" "rock_grapple:invariants" "rock_sorting:invariants" "dozer72:invariants" "loader:parity|invariants" "grader:parity" "backhoe:parity" "crane:parity"
   "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit" "gpu_requirements:unit" "quality:unit" "loading:unit"
   "gpu:gpu|unit" "gpu_slump:gpu|invariants" "gpu_water:gpu|parity|invariants" "gpu_grains:gpu|parity|invariants"
   "gpu_world:gpu|invariants" "water_bench:bench|gpu" "slump_bench:bench|gpu" "app_smoke:app" "app_smoke_machines:app"
-  "app_smoke_drive:app" "app_smoke_trencher:app" "app_smoke_excavator90:app" "app_smoke_breaker:app" "app_smoke_dozer72:app" "app_smoke_garage:app" "app_smoke_ui_scale:app" "app_smoke_fullscreen:app" "app_smoke_low:app|gpu" "app_smoke_lake:app|gpu" "app_smoke_fall:app" "app_smoke_ridge:app" "app_smoke_cliffs:app" "app_smoke_map:app" "app_smoke_save:app" "app_smoke_mission:app" "app_smoke_net:app|net" "app_smoke_diag:app" "app_bench:app|bench")
+  "app_smoke_drive:app" "app_smoke_trencher:app" "app_smoke_excavator90:app" "app_smoke_breaker:app" "app_smoke_handler:app" "app_smoke_sorting:app" "app_smoke_dozer72:app" "app_smoke_garage:app" "app_smoke_ui_scale:app" "app_smoke_fullscreen:app" "app_smoke_low:app|gpu" "app_smoke_lake:app|gpu" "app_smoke_fall:app" "app_smoke_ridge:app" "app_smoke_cliffs:app" "app_smoke_map:app" "app_smoke_save:app" "app_smoke_mission:app" "app_smoke_net:app|net" "app_smoke_diag:app" "app_bench:app|bench")
 foreach(_entry IN LISTS _dirt_labels)
   string(REPLACE ":" ";" _parts "${_entry}")
   list(GET _parts 0 _name)

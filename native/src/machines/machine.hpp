@@ -32,7 +32,7 @@ using three::Vec3;
 
 /// The driver's controls (ExcavatorInput): throttle W/S, steer A/D (+ right), boom I/K (a truck's tipping).
 struct Input {
-    double throttle = 0, steer = 0, swing = 0, boom = 0, stick = 0, bucket = 0, aux1 = 0, aux2 = 0;
+    double throttle = 0, steer = 0, swing = 0, boom = 0, stick = 0, bucket = 0, aux1 = 0, aux2 = 0, aux3 = 0;
 };
 
 /// Rapier collision groups (src/groups.ts): memberships << 16 | filter.

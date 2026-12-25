@@ -1,6 +1,6 @@
 // Hard rock in the game (scenery/breaking.hpp): no machine digs it, the rock breaker breaks it into pieces of every size,
 // buckets scoop them up and trucks carry and tip them; and each machine goes back to the hangar (Driven::to_hangar).
-// Usage: dirt_rock_tests <the game's own models' dir> <the other models' dir> [--verbose] [--only breaker|chisel|ridge|scoop|slew|haul|hangar]
+// Usage: dirt_rock_tests <the game's own models' dir> <the other models' dir> [--verbose] [--only breaker|chisel|ridge|scoop|slew|haul|hangar|grapple|sorting]
 #include "core/jobs.hpp"
 #include "machines/driven.hpp"
 #include "machines/fleet.hpp"
@@ -563,7 +563,7 @@ void hangar(Game& g) {
     expect(homes == int(g.driven->size()), "machines back in their own bays", homes);
     expect(sunk < 0.4, "standing as they first stood (m)", sunk);
     // The bays taken: each in turn finds its place taken by another, and gets a free one.
-    for (const std::string name : {"excavator", "crane MC-60", "transporter", "walker", "truck", "breaker"}) {
+    for (const std::string name : {"excavator", "crane MC-60", "transporter", "walker", "truck", "breaker", "rock handler"}) {
         const size_t i = g.find(name), other = g.find("car");
         const std::array<double, 3> home{g.driven->at(i).home.x, 0, g.driven->at(i).home.z};
         // (The transporter goes as a whole: its trailer, left behind, would be dragged through the others.)
@@ -588,6 +588,200 @@ void hangar(Game& g) {
         g.run(0.3);
     }
 }
+
+/// The rock handler's driver: arms by angle, the grapple by height over the ground.
+struct Handler {
+    Game& g;
+    machines::Excavator& m;
+    size_t i;
+    static constexpr double D = 57.29578;
+    Handler(Game& game, double x, double z) : g(game), m(*game.driven->at(game.find("rock handler")).excavator), i(game.find("rock handler")) {
+        g.driven->select(i);
+        g.put("rock handler", x, z, 0);
+        g.run(1);
+    }
+    static double lever(double to, double now) { return std::clamp((to - now) / 4, -1.0, 1.0); }
+    void arm(double boom, double stick, double seconds, double aux1 = 0) {
+        for (int k = 0; k < int(seconds * 10); ++k) g.run(0.1, {.boom = lever(boom, m.boom_j.angle * D), .stick = lever(stick, m.stick_j.angle * D), .aux1 = aux1});
+    }
+    machines::Vec3 at() { const auto& w = m.rig.rig.at(m.rig.tool_node()).world; machines::Vec3 v; return v.apply_matrix4(w); }
+    /// Off straight down (degrees).
+    double lean() { const auto& w = m.rig.rig.at(m.rig.tool_node()).world; return std::acos(std::clamp(w.e[5], -1.0, 1.0)) * D; }
+    /// Boom down till the grapple's middle is `h` over the ground (or it stands on something).
+    void down(double h, double limit = 12) {
+        for (int k = 0; k < int(limit * 10); ++k) {
+            const auto p = at();
+            const double over = p.y - g.world->terrain().height_at(p.x, p.z) - h;
+            if (over < 0.03) break;
+            g.run(0.1, {.boom = -std::clamp(over, 0.15, 1.0)});
+        }
+    }
+    void grip() { for (int k = 0; k < 40 && !m.grip->holding; ++k) g.run(0.1, {.aux1 = 1}); }
+    void open() { g.run(2, {.aux1 = -1}); }
+};
+
+void grapple(Game& g) {
+    std::printf("the rock handler's rock grapple\n");
+    Handler h(g, 30, 40);
+    auto& m = h.m;
+    auto& ph = g.world->physics();
+    double lean = 0;
+    for (const auto& [b, s] : {std::pair{45.0, -100.0}, {10.0, -62.0}, {25.0, -80.0}}) { h.arm(b, s, 5); lean = std::max(lean, h.lean()); }
+    expect(lean < 1.5, "the grapple hangs straight as the arm moves (degrees off)", lean);
+    const double turned = m.rig.grapple->turn;
+    g.run(3, {.aux2 = 1});
+    g.run(1);
+    expect(m.rig.grapple->turn - turned > 2.5, "N turns it (rad in 3 s)", m.rig.grapple->turn - turned);
+    g.run(3, {.aux2 = -1});
+    h.open();
+    expect(std::fabs(m.rig.grapple->open[0] - m.rig.grapple->tool().open) < 1e-6, "G opens the jaws (degrees)", m.rig.grapple->open[0] * h.D);
+    struct Try { double size, dx, dz; };
+    for (const Try t : {Try{0.45, 0, 0}, {0.7, 0.2, 0.2}, {1.0, 0, 0}, {1.0, 0.3, -0.3}, {1.3, 0, 0.1}}) {
+        h.arm(50, -80, 5, -1);
+        const auto over = h.at();
+        const double floor = g.world->terrain().height_at(over.x, over.z);
+        const auto* made = g.boulders->spawn(over.x + t.dx, floor + t.size, over.z + t.dz, t.size);
+        if (!made) { expect(false, "a boulder to take", t.size); continue; }
+        const DirtBody rock = made->body;
+        const double mass = (*ph.read_mass_props(rock))[0];
+        g.run(3);
+        {  // (rolled aside as it came to rest: back under the grapple)
+            float c[3], p[7];
+            (void)ph.read_world_com(std::span(&rock, 1), c);
+            (void)ph.read_poses(std::span(&rock, 1), p);
+            p[0] += float(over.x + t.dx - c[0]); p[2] += float(over.z + t.dz - c[2]);
+            const float still[6] = {};
+            (void)ph.set_poses(std::span(&rock, 1), p, true);
+            (void)ph.set_velocities(std::span(&rock, 1), still, true);
+        }
+        g.run(0.3);
+        auto com = [&] { float c[3]; (void)ph.read_world_com(std::span(&rock, 1), c); return machines::Vec3{c[0], c[1], c[2]}; };
+        h.down(2.2);
+        g.run(0.3);
+        h.grip();
+        char what[160];
+        const bool got = !m.grip->held.empty();
+        if (verbose) { const auto p = h.at(); const auto c = com(); std::printf("    grapple %.2f %.2f %.2f rock %.2f %.2f %.2f open %.1f %.1f over %.2f\n", p.x, p.y, p.z, c.x, c.y, c.z, m.rig.grapple->open[0] * h.D, m.rig.grapple->open[1] * h.D, p.y - floor); }
+        std::snprintf(what, sizeof what, "a boulder of %.1f t, %.2f m off: gripped (jaws %.0f and %.0f degrees open)", mass / 1000, std::hypot(t.dx, t.dz), m.rig.grapple->open[0] * h.D, m.rig.grapple->open[1] * h.D);
+        expect(got, what, m.lift_capacity() / 1000);
+        if (!got) continue;
+        machines::Vec3 rel = com();
+        rel.apply_matrix4(m.rig.rig.at(m.rig.tool_node()).world.inverse());
+        const double y0 = floor + 0.1 + t.size * 0.5;  // (as it lies)
+        h.arm(50, -70, 4);
+        const double up = com().y - y0;
+        const double yaw = m.swing.angle;
+        double slip = 0;
+        for (int k = 0; k < 30; ++k) {
+            g.run(0.1, {.swing = 1});
+            machines::Vec3 now = com();
+            now.apply_matrix4(m.rig.rig.at(m.rig.tool_node()).world.inverse());
+            slip = std::max(slip, now.distance_to(rel));
+        }
+        const double slewed = std::fabs(m.swing.angle - yaw);
+        g.run(1.5);
+        const bool heavy = mass > m.lift_capacity();
+        expect(heavy ? up < 0.6 : up > 1.2, heavy ? "  too heavy: it stays down (m up)" : "  lifted (m up)", up);
+        if (!heavy) {
+            expect(slewed > 0.55, "  slews with it (rad in 3 s)", slewed);
+            expect(slip < 0.12, "  held fast (m of slip)", slip);
+            expect(g.upright(h.i) > 0.985, "  the machine stands", g.upright(h.i));
+        }
+        for (int k = 0; k < 40 && std::fabs(m.swing.angle) > 0.05; ++k) g.run(0.1, {.swing = std::clamp(-m.swing.angle * 3, -1.0, 1.0)});
+        h.down(3.2, 5);
+        g.run(2, {.aux1 = -1});
+        g.run(1);
+        expect(m.grip->held.empty() && com().y - g.world->terrain().height_at(com().x, com().z) < t.size * 1.6, "  let go, it lies on the ground (m up)", com().y - g.world->terrain().height_at(com().x, com().z));
+        for (size_t k = 0; k < g.boulders->items.size(); ++k)
+            if (g.boulders->items[k].body == rock) { g.boulders->remove(k); break; }
+        g.run(1);
+    }
+    // A saved game's grip: taken hold of again.
+    h.arm(50, -80, 4, -1);
+    {
+        const auto over = h.at();
+        const float floor = float(g.world->terrain().height_at(over.x, over.z));
+        if (const auto* made = g.boulders->spawn(over.x, floor + 0.8, over.z, 0.8)) {
+            const DirtBody rock = made->body;
+            g.run(1);
+            h.down(2.2);
+            h.grip();
+            h.arm(50, -70, 3);
+            const bool had = m.grip->held.size() == 1;
+            m.grip->release();
+            m.grip->holding = true;
+            g.run(2);
+            expect(had && m.grip->held.size() == 1 && m.grip->held[0].body == rock, "a loaded game: the grapple still holds its boulder", double(m.grip->held.size()));
+            (void)g.driven->to_hangar(h.i, g.world->terrain());
+            g.run(1.5);
+            float c[3];
+            (void)ph.read_world_com(std::span(&rock, 1), c);
+            expect(m.grip->held.empty() && c[1] - g.world->terrain().height_at(c[0], c[2]) < 1.2, "back to the hangar: it leaves the boulder there (m up)", c[1] - g.world->terrain().height_at(c[0], c[2]));
+            g.put("rock handler", 30, 40, 0);
+            g.run(1);
+        }
+    }
+    // Into a truck's bed: the open jaws clear its sides.
+    {
+        h.arm(50, -45, 5, -1);
+        std::vector<machines::Vec3> feet;
+        m.grip->feet(feet);
+        double low = 1e9;
+        for (const auto& f : feet) low = std::min(low, f.y - g.world->terrain().height_at(f.x, f.z));
+        expect(low > 3.2, "arm up: the open grapple's lowest point (m up)", low);
+    }
+    // The points on hard ground do not push the machine over.
+    h.arm(25, -80, 6);
+    for (int k = 0; k < 60; ++k) g.run(0.1, {.boom = -1, .aux1 = k < 30 ? -1.0 : 1.0});
+    expect(g.upright(h.i) > 0.985, "pressed on the ground, jaws closing: the machine stands", g.upright(h.i));
+    g.run(3, {.boom = 1});
+    g.run(0.2, {.aux3 = 1});
+    g.run(0.2);
+    expect(m.rig.grapple->on == 1, "C changes the grapple", m.rig.grapple->on);
+    g.run(0.2, {.aux3 = 1});
+    expect(m.rig.grapple->on == 0, "and back", m.rig.grapple->on);
+}
+
+void sorting(Game& g) {
+    std::printf("the rock handler's sorting grapple\n");
+    Handler h(g, 90, 40);
+    auto& m = h.m;
+    auto& ph = g.world->physics();
+    g.run(0.2, {.aux3 = 1});
+    h.open();
+    h.arm(25, -80, 5);
+    const auto over = h.at();
+    std::vector<DirtBody> mine;
+    for (int k = 0; k < 14; ++k) {  // a heap of rubble
+        if (const auto* r = g.boulders->chip(over.x + ((k * 7) % 5 - 2) * 0.22, over.y - 2.3, over.z + ((k * 3) % 5 - 2) * 0.22, 0.12 + 0.03 * (k % 6), 0, -1, 0)) mine.push_back(r->body);
+        g.run(0.15);
+    }
+    g.run(1.5);
+    h.down(1.98);
+    h.grip();
+    const size_t n = m.grip->held.size();
+    if (verbose) std::printf("    %d of %d, %.0f kg, jaws %.1f %.1f\n", int(n), int(mine.size()), m.grip->load(), m.rig.grapple->open[0] * h.D, m.rig.grapple->open[1] * h.D);
+    expect(n >= 5, "a handful of rubble (pieces)", double(n));
+    h.arm(50, -70, 4);
+    g.run(3, {.swing = 1});
+    g.run(1);
+    int up = 0;
+    for (const DirtBody b : mine) {
+        float c[3];
+        if (ph.read_world_com(std::span(&b, 1), c)) up += c[1] - g.world->terrain().height_at(c[0], c[2]) > 1;
+    }
+    expect(up >= int(n), "lifted and carried round (pieces)", up);
+    g.run(0.2, {.aux3 = 1});
+    expect(m.rig.grapple->on == 1, "the grapple is not changed while it holds something", m.rig.grapple->on);
+    h.open();
+    g.run(2);
+    up = 0;
+    for (const DirtBody b : mine) {
+        float c[3];
+        if (ph.read_world_com(std::span(&b, 1), c)) up += c[1] - g.world->terrain().height_at(c[0], c[2]) > 1;
+    }
+    expect(up == 0, "let go, all of it falls (pieces still up)", up);
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -607,6 +801,8 @@ int main(int argc, char** argv) try {
     if (only.empty() || only == "slew") slew(g);
     if (only.empty() || only == "haul") haul(g);
     if (only.empty() || only == "hangar") hangar(g);
+    if (only.empty() || only == "grapple") grapple(g);
+    if (only.empty() || only == "sorting") sorting(g);
     std::printf("rock: %s\n", bad ? "FAILED" : "all passed");
     return bad ? 1 : 0;
 } catch (const std::exception& e) {

@@ -62,7 +62,7 @@ public:
     /// What a guest learns of each machine (the HUD's figures; the body, posed where the host has it).
     struct Telemetry {
         float pose[7] = {0, 0, 0, 0, 0, 0, 1};
-        float speed = 0, load = 0, moved = 0;
+        float speed = 0, load = 0, moved = 0, capacity = 0;
         bool have = false;
     };
 

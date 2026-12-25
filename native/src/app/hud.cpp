@@ -33,6 +33,14 @@ Info info_of(Driven::Entry& e) {
             i.capacity = x->spec.hammer->blows;
             i.load = x->hammering ? i.capacity : 0;
         }
+        if (x->grip) {
+            const bool sorting = x->rig.rig.at(x->rig.grapple->tools[1].root).visible;  // (as a guest sees it too)
+            i.model += sorting ? " \xC2\xB7 SORTING GRAPPLE" : " \xC2\xB7 ROCK GRAPPLE";
+            i.load_label = "GRAPPLE";
+            i.load_unit = "t";
+            i.load = x->grip->load() / 1000;
+            i.capacity = x->lift_capacity() / 1000;
+        }
         i.moved = x->moved;
         i.top_speed = x->legs ? machines::Legs::top_speed() * x->legs->forward_scale : machines::excavator_detail::TRAVEL.max_speed * x->spec.travel_scale;
     } else if (auto* x = e.loader) {
@@ -215,6 +223,15 @@ constexpr HelpRow BREAKER[] = {{"WS", "drive forward / reverse"},
                                {"JL", "stick in / out"},
                                {"UO", "tilt the breaker"},
                                {"TG", "start / stop the hammer"}};
+constexpr HelpRow HANDLER[] = {{"WS", "drive forward / reverse"},
+                               {"AD", "turn"},
+                               {"QE", "swing the house"},
+                               {"IK", "boom up / down"},
+                               {"JL", "stick in / out"},
+                               {"TG", "close / open the grapple"},
+                               {"BN", "turn the grapple"},
+                               {"UO", "tilt the grapple"},
+                               {"C", "rock grapple / sorting grapple"}};
 constexpr HelpRow TRENCHER[] = {{"K", "lower the boom (the chain starts)"},
                                 {"S", "dig: back away from the boom"},
                                 {"I", "raise the boom out of the trench"},
@@ -255,7 +272,7 @@ std::span<const HelpRow> help_for(const std::string& name) {
         {"MOTOR GRADER", GRADER},     {"BULLDOZER", DOZER}, {"HEAVY BULLDOZER", HEAVY_DOZER},          {"CRAWLER DOZER", DOZER}, {"DUMP TRUCK", TRUCK},
         {"HAUL TRUCK", TRUCK},        {"SITE CAR", CAR},             {"CREW WAGON", CAR},      {"TRUCK CRANE", CRANE},
         {"MOBILE CRANE", CRANE},      {"RECOVERY CRANE", RECOVERY},  {"TRANSPORTER", TRANSPORTER},
-        {"CHAIN TRENCHER", TRENCHER}, {"ROCK BREAKER", BREAKER}};
+        {"CHAIN TRENCHER", TRENCHER}, {"ROCK BREAKER", BREAKER}, {"ROCK HANDLER", HANDLER}};
     const auto it = help.find(name);
     return it == help.end() ? std::span<const HelpRow>{} : it->second;
 }
