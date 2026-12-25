@@ -1180,6 +1180,24 @@ pub unsafe extern "C" fn dirt_physics_body_colliders(w: *mut DirtPhysics, body: 
     })
 }
 
+/// Each collider's lowest point in the world, x, y, z (a shape without a support map: its box's bottom centre). (ABI 8)
+#[no_mangle]
+pub unsafe extern "C" fn dirt_physics_lowest_points(w: *mut DirtPhysics, colliders: *const u64, n: usize, out: *mut f32) -> DirtStatus {
+    with_world!(w, |s| {
+        let hs = slice(colliders, n, "colliders")?;
+        let o = slice_mut(out, n * 3, "out")?;
+        for (k, &h) in hs.iter().enumerate() {
+            let c = s.colliders.get(coll_handle(h)).ok_or_else(|| Fail(DirtStatus::ErrNotFound, format!("no collider {h:#x}")))?;
+            let p = match c.shape().as_support_map() {
+                Some(m) => m.support_point(c.position(), Vector::new(0.0, -1.0, 0.0)),
+                None => { let b = c.compute_aabb(); let m = b.center(); Vector::new(m.x, b.mins.y, m.z) }
+            };
+            o[k * 3..k * 3 + 3].copy_from_slice(&[p.x, p.y, p.z]);
+        }
+        Ok(())
+    })
+}
+
 /// Each body's kind: 0 dynamic, 1 fixed, 2 kinematic (position), 3 kinematic (velocity), 4 other. (ABI 8)
 #[no_mangle]
 pub unsafe extern "C" fn dirt_physics_read_body_kinds(w: *mut DirtPhysics, bodies: *const u64, n: usize, out: *mut u8) -> DirtStatus {

@@ -121,6 +121,8 @@ public:
     Result<> pairs_with(DirtCollider c, std::vector<DirtCollider>& out);
     Result<> contact_pair(DirtCollider c1, DirtCollider c2, std::vector<DirtPairContact>& out);
     Result<> body_colliders(DirtBody b, std::vector<DirtCollider>& out);
+    /// Each collider's lowest point in the world: 3 floats a collider. (ABI 8)
+    Result<> lowest_points(std::span<const DirtCollider> colliders, std::span<float> out);
     Result<> read_body_kinds(std::span<const DirtBody> bodies, std::span<uint8_t> out);
     Result<> set_damping(DirtBody b, float linear, float angular);
     Result<> set_sensor(DirtCollider c, bool sensor);

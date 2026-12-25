@@ -245,6 +245,11 @@ Result<> Physics::body_colliders(DirtBody b, std::vector<DirtCollider>& out) {
     return grow_read(out, [&](DirtCollider* d, size_t cap, size_t* n) { return ok(dirt_physics_body_colliders(raw(), b, d, cap, n)); });
 }
 
+Result<> Physics::lowest_points(std::span<const DirtCollider> colliders, std::span<float> out) {
+    if (out.size() < colliders.size() * 3) return std::unexpected(Error{DIRT_ERR_INVALID, "lowest_points: out too small"});
+    return ok(dirt_physics_lowest_points(raw(), colliders.data(), colliders.size(), out.data()));
+}
+
 Result<> Physics::read_body_kinds(std::span<const DirtBody> bodies, std::span<uint8_t> out) {
     if (out.size() < bodies.size()) return std::unexpected(Error{DIRT_ERR_INVALID, "read_body_kinds: out too small"});
     return ok(dirt_physics_read_body_kinds(raw(), bodies.data(), bodies.size(), out.data()));

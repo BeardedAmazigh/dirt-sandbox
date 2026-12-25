@@ -1300,13 +1300,17 @@ inline bool Excavator::touch_down(double dt) {
     grip->feet(feet);
     double pen = 0;
     Vec3 at;
-    for (const Vec3& p : feet) {
+    auto down_to = [&](const Vec3& p, double in_soil) {
         const double ground = terrain_.height_at(p.x, p.z), rock_y = terrain_.rock_at(p.x, p.z);
         const auto cell = cell_of(p.x, p.z);
         const double firm = ground - (cell ? double(terrain_.loose(*cell)) : 0);
-        const double in = three::jmax(rock_y, firm - spec.handler->in_soil) - p.y;
+        const double in = three::jmax(rock_y, firm - in_soil) - p.y;
         if (in > pen) { pen = in; at = p; }
-    }
+    };
+    for (const Vec3& p : feet) down_to(p, spec.handler->in_soil);
+    // Its load comes down on the ground, not into it.
+    grip->soles(feet);
+    for (const Vec3& p : feet) down_to(p, 0.05);
     raise_ = pen > 0.02;
     bool stall = false;
     if (pen > 0) {

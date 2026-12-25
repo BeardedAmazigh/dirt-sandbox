@@ -107,8 +107,17 @@ public:
             const Vec3 now = load_at();
             if (now.distance_to(from_) > 3) carried += load() / 2600;
         }
-        for (auto& h : held)
+        for (auto& h : held) {
             for (DirtJoint j : h.joints) (void)phys_.remove_joint(j, true);
+            Dropped d{h.body, std::move(h.colliders), {}, 0};
+            std::vector<DirtColliderInfo> info(d.colliders.size());
+            if (d.colliders.empty() || !phys_.collider_info(d.colliders, info)) continue;
+            for (size_t k = 0; k < info.size(); ++k) {
+                d.groups.push_back(info[k].groups);
+                (void)phys_.set_collider_groups(d.colliders[k], 0);  // (for a step: see fall_clear)
+            }
+            dropped_.push_back(std::move(d));
+        }
         held.clear();
         holding = false;
     }
@@ -116,6 +125,7 @@ public:
     /// The jaws and the rotator, one step (the arm is where it will be). close: above 0 closes, below 0 opens.
     void step(double dt, double close, double turn) {
         std::erase_if(held, [&](const Held& h) { return !phys_.read_mass_props(h.body); });  // (gone: broken up, cleared away)
+        fall_clear(dt);
         auto& r = g();
         const auto& t = r.tool();
         turn_vel += std::clamp(std::clamp(turn, -1.0, 1.0) * TURN - turn_vel, -TURN_ACCEL * dt, TURN_ACCEL * dt);
@@ -127,6 +137,8 @@ public:
             for (double& a : r.open) a = std::min(t.open, a + OPEN * dt);
             squeeze_ = 0;
         } else if (holding && held.empty()) {  // a saved game's, or it lost what it held
+            for (const auto& d : dropped_) meet_again(d);
+            dropped_.clear();
             touches(0, r.open[0] - 0.03);
             touches(1, r.open[1] - 0.03);
             take();
@@ -142,6 +154,8 @@ public:
             for (size_t j = 0; j < 2; ++j)
                 if (!met[j]) r.open[j] = to[j];
                 else if (!met[1 - j] && r.open[1 - j] > 0 && deep[j] < 0.07) r.open[j] = std::max(0.0, r.open[j] - 0.5 * CLOSE * dt);
+            for (const auto& m : met_)
+                for (DirtBody b : m) steady(b);
             const bool shut = r.open[0] <= 0 && r.open[1] <= 0;
             squeeze_ = shut || (met[0] && met[1]) || (met[0] && r.open[1] <= 0) || (met[1] && r.open[0] <= 0) ? squeeze_ + dt : 0;
             if (squeeze_ > 0.08) {
@@ -157,6 +171,20 @@ public:
         }
     }
     /// The lowest points of the grapple (world): each jaw's points and its outer side.
+    /// The lowest points of what it holds, or presses on with its jaws.
+    void soles(std::vector<Vec3>& out) const {
+        out.clear();
+        static thread_local std::vector<DirtCollider> all, one;
+        all.clear();
+        for (const auto& h : held) all.insert(all.end(), h.colliders.begin(), h.colliders.end());
+        if (held.empty())
+            for (const auto& m : met_)
+                for (DirtBody b : m)
+                    if (phys_.body_colliders(b, one)) all.insert(all.end(), one.begin(), one.end());
+        std::vector<float> p(all.size() * 3);
+        if (all.empty() || !phys_.lowest_points(all, p)) return;
+        for (size_t k = 0; k < all.size(); ++k) out.push_back(Vec3{p[k * 3], p[k * 3 + 1], p[k * 3 + 2]});
+    }
     void feet(std::vector<Vec3>& out) const {
         out.clear();
         const auto& t = g().tool();
@@ -172,6 +200,70 @@ public:
 
 private:
     struct Solids { std::vector<DirtCollider> housing; std::array<std::vector<DirtCollider>, 2> jaw; };
+    /// What it has just let go of. Held, a rock may sit a little inside the steel or the ground; the physics would throw it
+    /// out hard, all the harder for the force with which the arm pressed it on the ground, kept from step to step. So for a
+    /// step it meets nothing, which forgets that force; then it passes the grapple alone, till it is clear of it, and does
+    /// not jump up meanwhile.
+    struct Dropped { DirtBody body; std::vector<DirtCollider> colliders; std::vector<uint32_t> groups; double t; };
+    std::vector<Dropped> dropped_;
+    std::array<double, 2> opened_{};
+    /// The teeth bite: what a closing jaw touches does not roll out from between them.
+    void steady(DirtBody b) {
+        float v[6];
+        if (!phys_.read_velocities(std::span(&b, 1), v)) return;
+        const float n = std::hypot(v[0], v[2]), w = std::hypot(v[3], v[4], v[5]);
+        if (n <= 0.6f && w <= 0.5f) return;
+        const float k = n > 0.6f ? 0.6f / n : 1, kw = w > 0.5f ? 0.5f / w : 1;
+        v[0] *= k; v[2] *= k;
+        for (int i = 3; i < 6; ++i) v[i] *= kw;
+        (void)phys_.set_velocities(std::span(&b, 1), v, true);
+    }
+    void meet_again(const Dropped& d) {
+        for (size_t k = 0; k < d.colliders.size(); ++k) (void)phys_.set_collider_groups(d.colliders[k], d.groups[k]);
+    }
+    void fall_clear(double dt) {
+        if (dropped_.empty()) return;
+        std::erase_if(dropped_, [&](const Dropped& d) { return !phys_.read_mass_props(d.body); });
+        const bool opening = g().open != opened_;  // (the jaws would scoop it up)
+        opened_ = g().open;
+        std::vector<DirtBody> in;
+        const DirtBody mine[2] = {machine_, tool_};
+        const auto& t = g().tool();
+        const Mat4& w = rig_.rig.at(t.rotor).world;
+        auto look = [&](const std::vector<DirtCollider>& cs, const Vec3& at, const Quat& q) {
+            for (DirtCollider c : cs) {
+                const DirtQueryShape s{DIRT_QUERY_COLLIDER_SHAPE, {0, 0}, c, {float(at.x), float(at.y), float(at.z)}, {float(q.x), float(q.y), float(q.z), float(q.w)}};
+                if (const auto hits = phys_.shape_contacts(s, groups::g(0xffffu & ~groups::TOOL, groups::PROP | groups::DEBRIS), mine))
+                    for (const DirtShapeHit& h : *hits)
+                        if (h.distance < 0) in.push_back(h.body);
+            }
+        };
+        const Solids& s = solids_[size_t(g().on)];
+        look(s.housing, Vec3{}.apply_matrix4(w), world_quat(w));
+        for (size_t k = 0; k < 2; ++k) {
+            Vec3 at = t.hinge[k];
+            Quat q = world_quat(w);
+            look(s.jaw[k], at.apply_matrix4(w), q.multiply(jaw_turn(k, g().open[k])));
+        }
+        std::erase_if(dropped_, [&](Dropped& d) {
+            if (d.t > 0 && d.t < 1.5 * dt)
+                for (size_t k = 0; k < d.colliders.size(); ++k) (void)phys_.set_collider_groups(d.colliders[k], d.groups[k] & ~groups::TOOL);
+            d.t += dt;
+            float v[6];
+            if (phys_.read_velocities(std::span(&d.body, 1), v)) {
+                const float n = std::hypot(v[0], v[1], v[2]), w = std::hypot(v[3], v[4], v[5]);
+                if (v[1] > 0.4f || n > 8 || w > 2.5f) {
+                    const float k = n > 8 ? 8 / n : 1, kw = w > 2.5f ? 2.5f / w : 1;
+                    for (int i = 0; i < 3; ++i) { v[i] *= k; v[i + 3] *= kw; }
+                    v[1] = std::min(v[1], 0.4f);
+                    (void)phys_.set_velocities(std::span(&d.body, 1), v, true);
+                }
+            }
+            if (d.t < 4 && (d.t < 0.05 || opening || std::find(in.begin(), in.end(), d.body) != in.end())) return false;
+            meet_again(d);
+            return true;
+        });
+    }
     ExcavatorRig::Grapple& g() const { return *rig_.grapple; }
     static Quat jaw_turn(size_t j, double open) { return Quat{}.set_from_axis_angle(Vec3{1, 0, 0}, j ? open : -open); }
 
@@ -258,6 +350,7 @@ private:
         from_ = load_at();
     }
     void hold(DirtBody b, double mass, const Vec3& tool_at, const Quat& tool_q, const Vec3& mid) {
+        std::erase_if(dropped_, [&](const Dropped& d) { return d.body == b && (meet_again(d), true); });
         float p[7];
         if (!phys_.read_poses(std::span(&b, 1), p)) return;
         Held h{b, {}, mass, {}};

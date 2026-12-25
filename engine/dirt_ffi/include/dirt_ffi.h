@@ -229,6 +229,8 @@ typedef struct DirtPairContact {
 DirtStatus dirt_physics_contact_pair(DirtPhysics *w, DirtCollider c1, DirtCollider c2, DirtPairContact *out, size_t cap, size_t *n_out);
 /* A body's colliders in order (body.collider(i)). */
 DirtStatus dirt_physics_body_colliders(DirtPhysics *w, DirtBody body, DirtCollider *out, size_t cap, size_t *n_out);
+/* Each collider's lowest point in the world, x, y, z. */
+DirtStatus dirt_physics_lowest_points(DirtPhysics *w, const DirtCollider *colliders, size_t n, float *out);
 /* Each body's kind: 0 dynamic, 1 fixed, 2 kinematic (position), 3 kinematic (velocity), 4 other. */
 DirtStatus dirt_physics_read_body_kinds(DirtPhysics *w, const DirtBody *bodies, size_t n, uint8_t *out);
 /* body.setLinearDamping, body.setAngularDamping. */
