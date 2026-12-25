@@ -35,6 +35,9 @@ public:
     /// Non-zero: ranks in a cell given in a shuffled order, new each substep, from this seed. The GPU's atomic
     /// counters hand out ranks in whatever order threads arrive; this samples that spread on the CPU.
     uint64_t rank_seed = 0;
+    /// Non-zero: every division and square root up to 1 ULP off, as Direct3D allows a graphics card, from this seed.
+    /// The software renderer and the reference round to the nearest float; a card need not.
+    uint64_t round_seed = 0;
 
     struct F4 { float x, y, z, w; };
 

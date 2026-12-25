@@ -1301,7 +1301,7 @@ gpu::Result<> App::frame(double dt) {
         sound_->set_paused(menu_.open);
         GameSound::Listen l;
         l.dt = dt;
-        l.wall = wall_s_;
+        l.wall = opt_.smoke_frames ? std::max(wall_s_, kStep) : wall_s_;  // (a fast screen's 60 frames are a second of sound too)
         l.eye[0] = listen_eye_.x; l.eye[1] = listen_eye_.y; l.eye[2] = listen_eye_.z;
         l.at[0] = listen_at_.x; l.at[1] = listen_at_.y; l.at[2] = listen_at_.z;
         l.driving = !garage_.open && !loading();
@@ -1836,13 +1836,18 @@ void App::smoke_checks() {
     const auto& s = sim_->stats();
     // A multiplayer run plays fewer frames than asked when the other player leaves first.
     const uint64_t ran = net_run ? std::min<uint64_t>(frames_, opt_.smoke_frames) : opt_.smoke_frames;
-    expect(s.steps + 2 >= ran, std::format("only {} fixed steps", s.steps));
+    // Under a menu open from the first frame to the last (--room) the game must stand still instead, its water too.
+    const bool held = opt_.room;
+    if (held) expect(menu_.open && s.steps == 0 && wgpu_->stats().ticks == 0, std::format("{} fixed steps and {} water ticks under the open menu", s.steps, wgpu_->stats().ticks));
+    else expect(s.steps + 2 >= ran, std::format("only {} fixed steps", s.steps));
     expect(!opt_.load.empty() || s.steps < sim::RiverbankDemo::STEPS || demo_.spilled == sim::RiverbankDemo::GRAINS,
            std::format("{} grains poured", demo_.spilled));
-    expect(wgpu_->stats().ticks * 2 + 2 >= ran, std::format("{} water ticks", wgpu_->stats().ticks));
-    expect(wgpu_->stats().bands > 0, "no water bands read back");
-    const int64_t tiles = wgpu_->water().active_tiles();
-    expect(tiles > 0 && tiles < int64_t(gpu::GpuWater::kTiles), std::format("{} water tiles worked", tiles));
+    if (!held) {
+        expect(wgpu_->stats().ticks * 2 + 2 >= ran, std::format("{} water ticks", wgpu_->stats().ticks));
+        expect(wgpu_->stats().bands > 0, "no water bands read back");
+        const int64_t tiles = wgpu_->water().active_tiles();
+        expect(tiles > 0 && tiles < int64_t(gpu::GpuWater::kTiles), std::format("{} water tiles worked", tiles));
+    }
     expect(wgpu_->stats().uploads > 0, "the ground mirror was never updated");
     expect(s.tiles_rebuilt > 1024, std::format("{} collider tiles rebuilt", s.tiles_rebuilt));
     // The 3D view: mostly ground, some water in and by the trench, grains, and every pixel drawn by something.

@@ -11,7 +11,8 @@
 // counter, so the order in which its contacts are summed changes from run to run, and the last bit
 // with it. Grains are chaotic, so such differences grow: the reference's two runs differ by 1e-5 m
 // after 8 steps and by metres for some grains after a few hundred. So the checks are:
-//   - early steps (the KEEP steps up to 12): every grain within a tolerance of the browser's position;
+//   - early steps (the KEEP steps up to 12): every grain within a tolerance of the browser's position
+//     (on a graphics card, a grain beyond it must be one that the card's allowed rounding moves as far: Rounding);
 //   - the whole run: physical measures (mean position, speeds, height above the ground, grains in the
 //     ground...), which must differ from the browser's no more than the browser's two runs differ
 //     from each other (times a small factor);
@@ -35,6 +36,7 @@
 #include <cstring>
 #include <format>
 #include <functional>
+#include <future>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -125,8 +127,8 @@ struct Result {
     double seconds = 0;
     int bad_steps = 0;             // count, NaN or speed cap broken
     std::string first_bad;
-    std::vector<double> early;     // the largest position difference at each early KEEP step (up to 4)
-    struct One { int from; double largest, mean; };
+    std::vector<std::vector<float>> early;  // each grain's position difference at each early KEEP step (up to 4)
+    struct One { int from; std::vector<float> d; double mean; };  // d: each grain's difference (empty: a bad step)
     std::vector<One> one_step;     // one step from the browser's state
     double m[M] = {};         // mean |native - browser A| per measure, over the run
     double bias[M] = {};      // mean (native - browser A)
@@ -204,20 +206,22 @@ std::string sane(const std::optional<sim::Snapshot>& snap, int64_t seq, uint32_t
     return {};
 }
 
-double largest_diff(const sim::Snapshot& a, const std::vector<float>& b, uint32_t n) {
-    double d = 0;
+/// Each grain's largest coordinate difference.
+std::vector<float> diffs(const sim::Snapshot& a, const std::vector<float>& b, uint32_t n) {
+    std::vector<float> d(n);
     for (uint32_t i = 0; i < n; ++i)
-        for (int c = 0; c < 3; ++c) d = std::max(d, double(std::fabs(a.x[i * 4 + c] - b[i * 4 + c])));
+        for (int c = 0; c < 3; ++c) d[i] = std::max(d[i], std::fabs(a.x[i * 4 + c] - b[i * 4 + c]));
     return d;
 }
 
 /// Feeds the whole stream to a solver, step by step, waiting for each step's read-back.
-Result run(const std::vector<StepRec>& recs, const Ref& ref, const std::vector<float>& h0, const sim::GrainParams& prm, const Ops& ops) {
+/// `early_only`: no further than the early steps (and the single steps), without the measures over the run.
+Result run(const std::vector<StepRec>& recs, const Ref& ref, const std::vector<float>& h0, const sim::GrainParams& prm, const Ops& ops, bool early_only = false) {
     Result out;
     Ground g{h0, std::nullopt};
     std::unique_ptr<sim::GrainBackend> be = ops.make(g.source());
     const auto t0 = std::chrono::steady_clock::now();
-    for (int s = 0; s < ref.steps; ++s) {
+    for (int s = 0; s < (early_only ? std::min(5, ref.steps) : ref.steps); ++s) {
         const auto& rc = recs[size_t(s)];
         if (rc.has_shapes) be->set_shapes(rc.shapes);
         edit_ground(g, rc);
@@ -244,7 +248,7 @@ Result run(const std::vector<StepRec>& recs, const Ref& ref, const std::vector<f
             }
         }
         for (int k = 0; k < M; ++k) { out.m[k] += std::fabs(m[k] - r.a[k]) / ref.steps; out.bias[k] += (m[k] - r.a[k]) / ref.steps; }
-        if (!r.x.empty() && s <= 4) out.early.push_back(largest_diff(*snap, r.x, r.n));
+        if (!r.x.empty() && s <= 4) out.early.push_back(diffs(*snap, r.x, r.n));
         if (s == ref.steps - 1) out.last_x = snap->x;
     }
     out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -271,17 +275,17 @@ Result run(const std::vector<StepRec>& recs, const Ref& ref, const std::vector<f
         auto snap = b->take_snapshot();
         const auto& to = ref.s[size_t(s + 1)];
         if (const std::string bad = sane(snap, seq, to.n, prm); !bad.empty()) {
-            out.one_step.push_back({s, INFINITY, 0});
+            out.one_step.push_back({s, {}, 0});
             if (out.first_bad.empty()) out.first_bad = std::format("one step from {}: {}", s, bad);
             ++out.bad_steps;
             continue;
         }
         // Grains whose new index the step's edits gave a different grain are compared as they are:
         // the edits are the same, so the same grain lands at the same index.
-        double d = largest_diff(*snap, to.x, to.n), mean = 0;
+        double mean = 0;
         for (uint32_t i = 0; i < to.n; ++i)
             for (int c = 0; c < 3; ++c) mean += std::fabs(snap->x[i * 4 + c] - to.x[i * 4 + c]) / (3.0 * to.n);
-        out.one_step.push_back({s, d, mean});
+        out.one_step.push_back({s, diffs(*snap, to.x, to.n), mean});
     }
     return out;
 }
@@ -309,8 +313,31 @@ void print_low(const Result& r) {
     std::printf("      furthest from the browser:\n");
     for (size_t i = 0; i < std::min<size_t>(8, idx.size()); ++i) row(r.low[idx[i]]);
 }
-/// Prints and checks one solver's result against the browser.
-void judge(const char* who, const Result& r, const Ref& ref) {
+/// How far a graphics card's own rounding may move each grain: Direct3D allows a division or a square root to be 1 ULP
+/// off, and a grain at the edge of a contact (just touching or not, sticking or sliding) can turn that into far more than
+/// kOneStep. Per grain, the largest difference among mirrors with such rounding, so every other grain keeps the plain limit.
+struct Rounding { std::vector<std::vector<float>> early, one_step; };
+void widen(std::vector<float>& a, const std::vector<float>& b) {
+    a.resize(std::max(a.size(), b.size()));
+    for (size_t i = 0; i < b.size(); ++i) a[i] = std::max(a[i], b[i]);
+}
+/// One solver's differences against the limit, and against what rounding explains for the grains beyond it.
+struct Verdict { double largest = 0; uint32_t grain = 0, beyond = 0, unexplained = 0; };
+Verdict weigh(const std::vector<float>& d, double tol, const std::vector<float>* rounding) {
+    Verdict v;
+    if (d.empty()) { v.largest = INFINITY; v.unexplained = 1; }
+    for (uint32_t i = 0; i < d.size(); ++i) {
+        if (d[i] > v.largest) { v.largest = d[i]; v.grain = i; }
+        if (d[i] <= tol) continue;
+        ++v.beyond;
+        const float may = rounding && i < rounding->size() ? (*rounding)[i] : 0.f;
+        if (rounding) std::printf("    grain %u: %.2e m; a card's rounding alone moves it up to %.2e m\n", i, d[i], may);
+        if (!rounding || !(d[i] <= may + tol)) ++v.unexplained;  // (the seeds only sample the rounding: the plain limit on top)
+    }
+    return v;
+}
+/// Prints and checks one solver's result against the browser. `rounding`: for a graphics card (none: exact rounding).
+void judge(const char* who, const Result& r, const Ref& ref, const Rounding* rounding = nullptr) {
     std::printf("[%s] %d steps in %.1f s\n", who, ref.steps, r.seconds);
     CHECK(r.bad_steps == 0, "{} bad steps; first {}", r.bad_steps, r.first_bad);
     // Early steps: within 20 times the browser's own run-to-run difference there, and never less than
@@ -319,14 +346,16 @@ void judge(const char* who, const Result& r, const Ref& ref) {
     for (size_t k = 0; k < ref.keep.size() && ref.keep[k] <= 4; ++k, ++e) {
         const int s = ref.keep[k];
         const double ab = ref.s[size_t(s)].ab, tol = std::max(1e-5, 20 * ab);
-        const double d = e < r.early.size() ? r.early[e] : INFINITY;
-        std::printf("  step %2d: largest position difference from the browser %.2e m (browser's own runs: %.2e; allowed %.1e)\n", s, d, ab, tol);
-        CHECK(d <= tol, "step {}: {} > {}", s, d, tol);
+        const Verdict v = weigh(e < r.early.size() ? r.early[e] : std::vector<float>{}, tol, rounding ? &rounding->early.at(e) : nullptr);
+        std::printf("  step %2d: largest position difference from the browser %.2e m, grain %u (browser's own runs: %.2e; allowed %.1e)\n", s, v.largest, v.grain, ab, tol);
+        CHECK(v.unexplained == 0, "step {}: {} grains beyond {}, {} not explained by rounding; largest {}", s, v.beyond, tol, v.unexplained, v.largest);
     }
     // One step from the browser's state.
-    for (const auto& o : r.one_step) {
-        std::printf("  one step from the browser's grains at step %3d: largest difference %.2e m, mean %.2e m\n", o.from, o.largest, o.mean);
-        CHECK(o.largest <= kOneStep, "one step from {}: {} > {}", o.from, o.largest, kOneStep);
+    for (size_t k = 0; k < r.one_step.size(); ++k) {
+        const auto& o = r.one_step[k];
+        const Verdict v = weigh(o.d, kOneStep, rounding ? &rounding->one_step.at(k) : nullptr);
+        std::printf("  one step from the browser's grains at step %3d: largest difference %.2e m, mean %.2e m\n", o.from, v.largest, o.mean);
+        CHECK(v.unexplained == 0, "one step from {}: {} grains beyond {}, {} not explained by rounding; largest {}", o.from, v.beyond, kOneStep, v.unexplained, v.largest);
     }
     // The run: each measure's mean distance from the browser's run A, against run B's.
     std::printf("  measures over the run: mean |native - browser| vs mean |browser B - browser A|\n");
@@ -554,7 +583,7 @@ int main(int argc, char** argv) {
     const Result rv = run(recs, ref, h0, prm, mirror);
     std::printf("  ranks reversed (contacts summed in another order): measures differ from the browser by");
     for (int k : {1, 3, 9}) std::printf(" %s %.2e;", kNames[k], rv.m[k]);
-    std::printf(" one step from step 256: largest %.2e m\n", rv.one_step.size() > 5 ? rv.one_step[5].largest : -1.0);
+    std::printf(" one step from step 256: largest %.2e m\n", rv.one_step.size() > 5 ? weigh(rv.one_step[5].d, INFINITY, nullptr).largest : -1.0);
     reverse = false;
     const Loop lm = closed_loop(fields, mirror.make, mirror.wait);
     judge_loop("C++ mirror", lm);
@@ -594,7 +623,35 @@ int main(int argc, char** argv) {
     }
     const Result g = run(recs, ref, h0, prm, gpu_ops);
     CHECK(err.empty(), "{}", err);
-    judge("Direct3D 12 (shaders/grains.hlsl)", g, ref);
+    Rounding card;
+    if (!warp) {  // (WARP rounds as the browser's reference did: the plain limits)
+        constexpr int kSeeds = 100;
+        std::vector<std::future<Result>> runs;
+        for (int k = 1; k <= kSeeds; ++k) {
+            if (k > 10) runs[size_t(k - 11)].wait();  // about ten at a time
+            runs.push_back(std::async(std::launch::async, [&, k] {
+                auto rounded = mirror;
+                rounded.make = [&, k](sim::GrainGround gr) -> std::unique_ptr<sim::GrainBackend> {
+                    auto m = std::make_unique<sim::MirrorGrains>(prm, std::move(gr));
+                    m->round_seed = uint64_t(k);
+                    return m;
+                };
+                return run(recs, ref, h0, prm, rounded, true);
+            }));
+        }
+        size_t loose = 0, all = 0;
+        for (auto& one : runs) {
+            const Result r = one.get();
+            card.early.resize(r.early.size());
+            card.one_step.resize(r.one_step.size());
+            for (size_t e = 0; e < r.early.size(); ++e) widen(card.early[e], r.early[e]);
+            for (size_t o = 0; o < r.one_step.size(); ++o) widen(card.one_step[o], r.one_step[o].d);
+        }
+        for (const auto* part : {&card.early, &card.one_step})
+            for (const auto& d : *part) { all += d.size(); loose += size_t(std::count_if(d.begin(), d.end(), [](float x) { return x > kOneStep; })); }
+        std::printf("a card's rounding, %d mirrors with it: %zu of %zu grain steps can go beyond %.0e m\n", kSeeds, loose, all, kOneStep);
+    }
+    judge("Direct3D 12 (shaders/grains.hlsl)", g, ref, warp ? nullptr : &card);
     // Closed loop, without waiting: read-backs arrive late and steps are refused when four are queued,
     // as in the game. The heap must come out like the mirror's.
     const Loop lg = closed_loop(fields, gpu_ops.make, gpu_ops.wait);
