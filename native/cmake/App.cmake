@@ -110,13 +110,13 @@ add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cp
 target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models dirt_audio dirt_imgui dirt_net SDL3::SDL3-static Tracy::TracyClient pdh ole32 windowscodecs)
 # The model packs and machine models the 3D view draws (and their credits), beside the program: models/.
 set(DIRT_MODEL_FILES vegetation.glb rocks.glb excavator.glb loader.glb grader.glb truck.glb truck2.glb car.glb wagon.glb crane.glb
-    crane2.glb backhoe.glb dozer.glb crawler.glb recovery.glb transporter.glb walker.glb CREDITS.txt)
+    crane2.glb backhoe.glb dozer.glb crawler.glb recovery.glb transporter.glb CREDITS.txt)
 list(TRANSFORM DIRT_MODEL_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/../public/models/)
 # The native game's own machines (made in art/trencher, art/HeavyExcavator_90T, art/HeavyBulldozer and
-# art/HydraulicBreakerExcavator, art/HeavyRockHandler50T).
+# art/HydraulicBreakerExcavator, art/HeavyRockHandler50T, art/Walker_MkII).
 list(APPEND DIRT_MODEL_FILES ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/trencher.glb ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/excavator90.glb
      ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/dozer72.glb ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/breaker.glb
-     ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/rockhandler.glb)
+     ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/rockhandler.glb ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/walker2.glb)
 add_custom_command(TARGET dirt_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:dirt_native>/models
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DIRT_MODEL_FILES} $<TARGET_FILE_DIR:dirt_native>/models)
@@ -182,6 +182,8 @@ add_test(NAME app_smoke_breaker COMMAND dirt_native --smoke 420 --warp --size 80
 # The rock handler taking a boulder with its rock grapple, and rubble with its sorting grapple, lifted in the picture.
 add_test(NAME app_smoke_handler COMMAND dirt_native --smoke 620 --warp --size 800 450 --drive --machine "rock handler" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_handler.json)
 add_test(NAME app_smoke_sorting COMMAND dirt_native --smoke 620 --warp --size 800 450 --drive --machine "rock handler" --sorting --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_sorting.json)
+# The Walker Mk II over heaps by itself, its four track modules each at its own height in the picture.
+add_test(NAME app_smoke_walker COMMAND dirt_native --smoke 560 --warp --size 800 450 --drive --machine walker --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_walker.json)
 # The heavy bulldozer ripping by itself, then pushing what it broke loose, its blade full in the picture.
 add_test(NAME app_smoke_dozer72 COMMAND dirt_native --smoke 660 --warp --size 800 450 --drive --machine "dozer BZ-72" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_dozer72.json)
 # Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.

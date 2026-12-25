@@ -596,7 +596,7 @@ def metadata(rep, solids, vis):
     contacts = [[0, 0, round(f, 4)] for f in ROLLERS]
     return {
         "name": "WALKER Mk II", "full_name": "Walker Mk II – Four-Track Industrial Excavator", "asset": NAME + ".glb", "generator": NAME + ".py",
-        "status": "nothing reads this file at run time; the numbers the game uses are in native/src/machines/walker2_rig.hpp and track_modules.hpp, and dirt_machines_tests compares the two",
+        "status": "nothing reads this file at run time; the numbers the game uses are in native/src/machines/walker2_rig.hpp and track_modules.hpp (keep the two in step by hand)",
         "axes": "+x the driver's left, +y up, +z forward; metres; origin on the ground under the slewing centre; the game's machine frame is GROUND higher",
         "credit": "upper works: \"Interplanetary Excavator\" by Nordban, CC BY-NC 4.0; chassis and tracks made for the game",
         "ground": GROUND, "size": rep["size_m"], "tracks": rep["tracks_m"],

@@ -10,7 +10,7 @@
 #include "machines/loader_rig.hpp"
 #include "machines/recovery_rig.hpp"
 #include "machines/transporter_rig.hpp"
-#include "machines/walker_rig.hpp"
+#include "machines/walker2_rig.hpp"
 #include "machines/wheeled_rigs.hpp"
 
 #include <cmath>
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
         {"transporter", [&]() -> std::optional<Rig> { auto t = load_transporter_rig(models + "/transporter.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
         {"transporter trailer", [&]() -> std::optional<Rig> { auto t = load_transporter_rig(models + "/transporter.glb", &err); return t ? std::optional(t->trailer) : std::nullopt; }},
         {"excavator", [&]() -> std::optional<Rig> { auto t = load_excavator_rig(models + "/excavator.glb", &err); return t ? std::optional(t->rig) : std::nullopt; }},
-        {"walker", [&]() -> std::optional<Rig> { auto t = load_walker_rig(models + "/walker.glb", &err); return t ? std::optional(t->arm.rig) : std::nullopt; }},
+        {"walker", {}},  // (on its legs there: the native game's is the Mk II, below)
     };
     const uint32_t n_rigs = r.get<uint32_t>();
     int fails = 0;
@@ -119,7 +119,8 @@ int main(int argc, char** argv) {
     for (uint32_t ri = 0; ri < n_rigs; ++ri) {
         const std::string name = r.str();
         const uint32_t nm = r.get<uint32_t>();
-        auto rig = rigs[ri].second();
+        const bool skip = !rigs[ri].second;
+        auto rig = skip ? std::optional<Rig>(Rig{}) : rigs[ri].second();
         if (!rig) {
             std::printf("%s: FAILED to load: %s\n", name.c_str(), err.c_str());
             return 1;
@@ -127,7 +128,7 @@ int main(int argc, char** argv) {
         rig->update_world();
         const auto order = rig->traverse_meshes();
         int bad_mat = 0, bad_matrix = 0, bad_geo = 0;
-        if (order.size() != nm) std::printf("  %s: %zu meshes, the browser %u\n", name.c_str(), order.size(), nm);
+        if (order.size() != nm && !skip) std::printf("  %s: %zu meshes, the browser %u\n", name.c_str(), order.size(), nm);
         for (uint32_t k = 0; k < nm; ++k) {
             Material ref;
             ref.colour = {r.get<double>(), r.get<double>(), r.get<double>()};
@@ -180,6 +181,10 @@ int main(int argc, char** argv) {
                 }
                 ++bad_geo;
             }
+        }
+        if (skip) {
+            std::printf("%s: the browser's only\n", name.c_str());
+            continue;
         }
         std::printf("%s: %u meshes; %d differ in material, %d in place, %d in geometry\n", name.c_str(), nm, bad_mat, bad_matrix, bad_geo);
         fails += bad_mat + bad_matrix + bad_geo + (order.size() != nm);

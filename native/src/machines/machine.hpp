@@ -382,8 +382,6 @@ struct Stance {
     double turn_accel = 6; // how fast it takes up a turn (rad/s²)
     bool parked = false;
     double settle = 6;     // how fast its rocking dies away (1/s)
-    bool walks = false;    // legs: it goes at `pace` (m/s) and stands level, whichever feet are down
-    double pace = 0;
 };
 struct Standing {
     Bearing bearing;

@@ -3,7 +3,7 @@
 // every shown mesh with its world matrix, an instanced mesh once per instance.
 //
 // At rest: the rigs as loaded (the joints where the models hold them), not the classes' first poses; the
-// walker stands on its legs as built (no foot placement yet); the hook blocks hang under their sheaves with
+// walker stands on its four modules with their springs at rest; the hook blocks hang under their sheaves with
 // the classes' first rope lengths. The bodies' poses here are the spawn poses, before any physics step.
 #pragma once
 
@@ -20,7 +20,7 @@
 #include "machines/recovery_rig.hpp"
 #include "machines/transporter_rig.hpp"
 #include "machines/trencher_rig.hpp"
-#include "machines/walker_rig.hpp"
+#include "machines/walker2_rig.hpp"
 #include "machines/wheeled_rigs.hpp"
 #include "terrain/mapgen.hpp"
 
@@ -270,11 +270,11 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, 
         place("transporter trailer", f.transporter->trailer, b);
     } else failed("transporter", err);
 
-    // Walker: on its legs, STAND (2.75 m, times its scale) and 0.15 above the ground.
+    // Walker Mk II: its tracks 0.1 above the ground.
     if (!want("walker")) {
-    } else if ((f.walker = load_walker_rig(models + "/walker.glb", &err))) {
+    } else if ((f.walker = load_walker_rig(own + "/walker2.glb", &err))) {
         const auto [x, z, yaw] = spot("walker", {-4, -14, PI * 0.15});
-        place("walker", f.walker->rig(), body(x, h(x, z) + 2.75 * WalkerRig::SCALE + 0.15, z, yaw));
+        place("walker", f.walker->rig(), body(x, h(x, z) + walker2::GROUND + 0.1, z, yaw));
     } else failed("walker", err);
 
     if (!want("trencher")) {

@@ -77,21 +77,13 @@ void GameSound::update(sim::World& world, const Listen& l) {
         s.tip_vel = 0;
         s.belts = {0, 0};
         s.shoe_pitch = 1;
-        s.feet_planted.clear();
         if (auto* x = e.excavator) {
             s.cutting = x->cutting;
             s.relief = x->relief;
             if (x->spec.hammer) { s.cutting = false; s.blows = x->blows; s.on_rock = x->striking > 0; }
             if (x->grip) { s.blows = x->grip->grips; s.on_rock = x->grip->load() > 200; }
-            if (x->legs) {
-                // excavator.ts: on legs, the walking speed and the walker's shoe pitch (0.6 m at its 1.5 scale).
-                s.belts = {x->legs->speed, 0};
-                s.shoe_pitch = 0.6 * 1.5;
-                for (const auto& f : x->legs->feet()) s.feet_planted.push_back(f.planted ? 1 : 0);
-            } else {
-                s.belts = x->belt;
-                s.shoe_pitch = x->rig.pitch > 0 ? x->rig.pitch : 4.2 * 2.4 / 34;
-            }
+            s.belts = x->belt;
+            s.shoe_pitch = x->rig.pitch > 0 ? x->rig.pitch : 4.2 * 2.4 / 34;
         } else if (auto* d = e.dozer) {
             s.cutting = d->cutting;
             s.relief = d->relief;

@@ -529,7 +529,7 @@ const std::map<std::string, About>& about() {
         {"TRANSPORTER", {"HAUL \xC2\xB7 MACHINES", "An eight-wheel-drive tractor with a six-axle low trailer. Lower the ramps, drive a machine up onto the timber deck, raise them and take it across the valley."}},
         {"SITE CAR", {"DRIVE", "A tough four-by-four for getting round the valley fast, over fields, through fords and up the tracks."}},
         {"CREW WAGON", {"DRIVE", "An old crew truck with a long bed. Slow, sturdy and happy off the road."}},
-        {"WALKING EXCAVATOR", {"DIG \xC2\xB7 SPECIAL", "An excavator that walks on four hydraulic legs. It strides over ground no tracked machine could cross, and its huge bucket moves hillsides."}},
+        {"WALKER MK II", {"DIG \xC2\xB7 SPECIAL", "The four-track industrial excavator. Four crawler modules, each on its own arm, spring and damper, keep a hundred tonnes on the ground over heaps, ruts and ledges, and its huge bucket moves hillsides."}},
     };
     return a;
 }

@@ -655,6 +655,10 @@ give 0 differences on both, as do `excavator` (551,156), `dozer` (737,365) and `
 
 ## 6.5d The cranes, the transporter and the walker
 
+> The walker described here stood on legs. The native game now has the Walker Mk II on four sprung track modules in its place
+> ([WALKER_MK2.md](WALKER_MK2.md)); `legs.hpp`, `walker_rig.hpp` and the `walker` parity test are on branch
+> `archive/walker-legs`.
+
 The last five machines, each ported step for step from its browser class:
 
 | Browser | Native | What it holds |

@@ -32,7 +32,7 @@ struct V3 { double x = 0, y = 0, z = 0; };
 struct Voice {
     const char* idle = "truck_idle";
     double base = 45;
-    bool tracks = false, wheels = false, legs = false, truck = false;
+    bool tracks = false, wheels = false, truck = false;
     double level = 1;
 };
 /// The voice main.ts gives the machine of this name (the app's Driven names).
@@ -53,7 +53,6 @@ struct MachineState {
     double shoe_pitch = 1;
     int blows = 0;                    // the rock breaker's, so far, and
     bool on_rock = false;             // whether they strike rock
-    std::vector<uint8_t> feet_planted;  // a walking machine's feet
 };
 
 struct Splash { double x, y, z, size; };
