@@ -3,12 +3,14 @@
 #   powershell -ExecutionPolicy Bypass -File native\tools\build_on_pc.ps1 -Setup    first time: installs the missing build tools
 #   powershell -ExecutionPolicy Bypass -File native\tools\build_on_pc.ps1           build, every test, installer and zip
 #   powershell -ExecutionPolicy Bypass -File native\tools\build_on_pc.ps1 -Quick    build and one short run only: NOT TESTED
-# Everything it makes is in native\out\. With tests failing there is no installer: send native\out\pc_build_report.txt.
+# Everything it makes is in native\out\ (the build itself in %LOCALAPPDATA%\dirt-build when the project is in OneDrive or a deep folder). With tests failing there is no installer: send native\out\pc_build_report.txt.
 # The installer is not tried out here, as GitHub does: that would remove the game installed on this PC.
 param([switch] $Setup, [switch] $Quick, [int] $GameRuns = 3)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $build = Join-Path $root 'native\build_pc'
+# Several GB that OneDrive would send away and lock, and names too long for the compiler in a deep folder: built elsewhere then.
+if ($env:LOCALAPPDATA -and ($root -match 'OneDrive|\s' -or $root.Length -gt 60)) { $build = Join-Path $env:LOCALAPPDATA 'dirt-build' }
 $out = Join-Path $root 'native\out'
 $report = Join-Path $out 'pc_build_report.txt'
 $onWindows = $env:OS -eq 'Windows_NT'
@@ -115,7 +117,7 @@ if ($Quick) {
 } else {
     Stage 'Relay packages' {
         Push-Location relay
-        & npm.cmd ci --no-audit --no-fund
+        & npm.cmd ci --omit=dev --no-audit --no-fund
         $code = $LASTEXITCODE
         Pop-Location
         if ($code -ne 0) { Say "FAILED: relay packages (code $code)"; exit 1 }

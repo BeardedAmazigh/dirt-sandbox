@@ -700,7 +700,7 @@ std::expected<void, std::string> App::finish_world() {
     }
     if (driven_ && !bench_ && (opt_.host || !opt_.join.empty())) {
         if (garage_.open) drive_selected();  // straight into the game
-        start_net(opt_.host, opt_.host ? opt_.host_code : opt_.join, opt_.load.empty());
+        net_later_ = true;  // once the vehicles' pictures are taken: from then on a guest's machines stand where the host has them
     }
     if (!opt_.load.empty() && driven_) {  // straight back into the saved game
         garage_.selected = driven_->active_index();
@@ -929,6 +929,11 @@ int App::run() {
             std::printf("frame %llu of %llu, %.0f s\n", static_cast<unsigned long long>(frames_), static_cast<unsigned long long>(opt_.smoke_frames), double(SDL_GetTicks()) / 1000);
             std::fflush(stdout);
         }
+        if (opt_.smoke_frames && net_ && frames_ % 20 == 0) {  // where a two-player run spends its time
+            std::printf("frame %llu, %.0f s: a frame %.0f ms, the world %.0f, waiting for the GPU %.0f, its work %.0f\n", static_cast<unsigned long long>(frames_),
+                        double(SDL_GetTicks()) / 1000, wall_ms, last_world_ms_, wait_ms_, gpu_ms_);
+            std::fflush(stdout);
+        }
         if (opt_.smoke_frames && guest() && frames_ == 20) {  // the host's machine is taken: the other one of its type
             for (const auto& p : net_->players())
                 if (p.id == 0 && p.machine >= 0) (void)take_machine(size_t(p.machine));
@@ -1142,6 +1147,10 @@ gpu::Result<> App::frame(double dt) {
         }
     } else {
         // The game's loop: its fixed steps (at most two a frame, as the browser), then the terrain's frame half.
+        if (net_later_ && !loading()) {
+            net_later_ = false;
+            start_net(opt_.host, opt_.host ? opt_.host_code : opt_.join, opt_.load.empty());
+        }
         if (net_) net_frame();
         read_controls();
         dirt::Result<sim::World::Frame> fr;
@@ -1507,7 +1516,7 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     std::vector<std::pair<size_t, machines::Mat4>> hidden;
     std::optional<size_t> shot;
     auto* fleet = renderer_->fleet();
-    if (shooting_ && fleet && frames_ >= 20 && next_shot_ < cards_.size()) {
+    if (shooting_ && fleet && shot_wait_++ >= 20 && next_shot_ < cards_.size()) {
         shot = next_shot_;
         auto& e = driven_->at(*shot);
         std::vector<bool> mine(fleet->placed.size(), false);
@@ -1884,7 +1893,8 @@ void App::smoke_checks() {
     expect(rs.recoloured > 0, "the ground was never recoloured");
     expect(rs.shadow_chunks > 0, "no chunk was drawn into the shadow map");
     expect(rs.models_error.empty(), "models: " + rs.models_error);
-    expect(rs.trees > 1000 && capture_.tree_pixels > 100, std::format("{} trees on the map, {} tree pixels", rs.trees, capture_.tree_pixels));
+    // (Two players' machines stand before the hangar: its doors may fill the picture.)
+    expect(rs.trees > 1000 && (net_run || capture_.tree_pixels > 100), std::format("{} trees on the map, {} tree pixels", rs.trees, capture_.tree_pixels));
     // On the hangar's asphalt (--look 56 26) nothing grows but round its edges.
     const bool on_apron = mapgen::highland() && opt_.look && std::abs(opt_.look->first - mapgen::HangarSite::CX) < mapgen::HangarSite::HX &&
                           std::abs(opt_.look->second - mapgen::HangarSite::CZ) < mapgen::HangarSite::HZ;
@@ -1897,7 +1907,9 @@ void App::smoke_checks() {
     expect(rs.boulders >= (mapgen::highland() ? 180u : 190u) && rs.rocks == 85 && (landscape || opt_.look || opt_.drive || opt_.garage || !opt_.load.empty() || (rs.rocks_drawn > 0 && capture_.rock_pixels > 50)),
            std::format("{} boulders, {} rocks, {} drawn, {} rock pixels", rs.boulders, rs.rocks, rs.rocks_drawn, capture_.rock_pixels));
     expect(rs.far_triangles == 180000, std::format("far terrain: {} triangles", rs.far_triangles));
-    expect(rs.machines == (mapgen::highland() ? 18u : 20u) && rs.machine_instances > 300 && rs.machine_meshes > 200,
+    // Every type, or those the room was given.
+    const auto types = opt_.fleet ? uint32_t(std::ranges::count_if(*opt_.fleet, [](uint8_t n) { return n > 0; })) : mapgen::highland() ? 18u : 20u;
+    expect(rs.machines == types && rs.machine_instances > (opt_.fleet ? 20 * types : 300u) && rs.machine_meshes > (opt_.fleet ? 10 * types : 200u),
            std::format("{} machines, {} meshes, {} placed", rs.machines, rs.machine_meshes, rs.machine_instances));
     expect(!opt_.look || landscape || (rs.machine_draws > 0 && rs.machine_shadow_draws > 0 && capture_.machine_pixels > 2000),
            std::format("looking at the machines: {} draws, {} into the shadow map, {} machine pixels", rs.machine_draws,

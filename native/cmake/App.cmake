@@ -197,7 +197,7 @@ add_test(NAME app_smoke_dozer72 COMMAND dirt_native --smoke 660 ${DIRT_APP_GPU} 
 # Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.
 add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 ${DIRT_APP_GPU} --garage --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_garage.json)
 # CREATE A ROOM (docs/NATIVE_MULTIPLAYER.md): its vehicles with their pictures, some left out and some several times.
-add_test(NAME app_smoke_room COMMAND dirt_native --smoke 60 ${DIRT_APP_GPU} --garage --room --fleet "excavator=2,loader,dozer BZ-72=3,truck=2,haul truck,site car,breaker,rock handler,walker=2" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_room.json)
+add_test(NAME app_smoke_room COMMAND dirt_native --smoke 60 ${DIRT_APP_GPU} --garage --room --fleet "excavator=2,loader,dozer BZ-72=3,truck=2,hauler,car,breaker,rock handler,walker=2" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_room.json)
 # INTERFACE SIZE: the garage laid out at 150% (as on a 1440p screen at AUTO), drawn up to the window.
 add_test(NAME app_smoke_ui_scale COMMAND dirt_native --smoke 120 ${DIRT_APP_GPU} --garage --ui-scale 1.5 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_ui_scale.json)
 # FULL SCREEN: the window over the whole desktop, drawn at its size.
@@ -212,7 +212,7 @@ add_test(NAME app_smoke_mission COMMAND dirt_native --smoke 120 ${DIRT_APP_GPU} 
 find_program(DIRT_NODE node)
 if(DIRT_NODE)
   add_test(NAME app_smoke_net COMMAND ${DIRT_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/../relay/duo.js $<TARGET_FILE:dirt_native> ${CMAKE_CURRENT_BINARY_DIR} ${DIRT_TEST_GPU})
-  set_tests_properties(app_smoke_net PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
+  set_tests_properties(app_smoke_net PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 RUN_SERIAL TRUE)  # two games already share the machine
 endif()
 # Saved games (docs/NATIVE_SAVES.md): the excavator drives off, the game is saved, taken down and loaded in the same
 # process, as LOAD GAME does; the report and the picture are the loaded game's.
