@@ -1305,7 +1305,7 @@ gpu::Result<> App::frame(double dt) {
         sound_->set_paused(menu_.open);
         GameSound::Listen l;
         l.dt = dt;
-        l.wall = wall_s_;
+        l.wall = opt_.smoke_frames ? std::max(wall_s_, kStep) : wall_s_;  // (a fast screen's 60 frames are a second of sound too)
         l.eye[0] = listen_eye_.x; l.eye[1] = listen_eye_.y; l.eye[2] = listen_eye_.z;
         l.at[0] = listen_at_.x; l.at[1] = listen_at_.y; l.at[2] = listen_at_.z;
         l.driving = !garage_.open && !loading();

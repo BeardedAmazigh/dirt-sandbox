@@ -100,7 +100,14 @@ Intel) are still to come: they need your PC, your friend's and any other machine
 
 | GPU | Driver | Result |
 |---|---|---|
-| (to be filled from your reports) | | |
+| AMD Radeon RX 7900 XT | 32.0.32031.5009 | all pass, with the grains' rounding allowance below |
+
+**Rounding on a real card.** Direct3D lets a division or a square root be 1 ULP off; WARP and the browser's reference
+round to the nearest float, a card need not. On the RX 7900 XT, 6 grains went beyond the 10 µm limit of `gpu_grains`
+(at most 33 µm, the same in every run): grains at the edge of a contact, where the last bit decides. With `--hardware` the
+test therefore also runs the C++ mirror 100 times with such rounding (`MirrorGrains::round_seed`). A grain beyond 10 µm
+passes only if that rounding alone moves the same grain as far, give or take the 10 µm. About a fifth of the grain
+steps are that sensitive; all others keep the plain limit, and so does everything on WARP.
 
 ## 7.2 Performance comparison
 

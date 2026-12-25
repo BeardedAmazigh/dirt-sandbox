@@ -10,6 +10,20 @@ namespace sim {
 namespace {
 constexpr uint32_t HASH = 1u << 16;
 
+/// Direct3D lets a division or a square root be 1 ULP off the nearest float. With MirrorGrains::round_seed each of
+/// them here is off by -1, 0 or +1 ULP, from this generator (0: exact).
+thread_local uint64_t g_round = 0;
+float gpu_round(float v) {
+    if (!g_round) return v;
+    uint64_t z = (g_round += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+    return z % 3 == 0 ? v : std::nextafter(v, z % 3 == 1 ? INFINITY : -INFINITY);
+}
+float quot(float a, float b) { return gpu_round(a / b); }
+float root(float a) { return gpu_round(std::sqrt(a)); }
+
 struct V3 {
     float x, y, z;
 };
@@ -18,14 +32,14 @@ V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 V3 operator-(V3 a) { return {-a.x, -a.y, -a.z}; }
 V3 operator*(V3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
 V3 operator*(float s, V3 a) { return {s * a.x, s * a.y, s * a.z}; }
-V3 operator/(V3 a, float s) { return {a.x / s, a.y / s, a.z / s}; }
+V3 operator/(V3 a, float s) { return {quot(a.x, s), quot(a.y, s), quot(a.z, s)}; }
 float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-float length(V3 a) { return std::sqrt(dot(a, a)); }
+float length(V3 a) { return root(dot(a, a)); }
 V3 normalize(V3 a) { return a / length(a); }
 struct V2 {
     float x, y;
 };
-float length(V2 a) { return std::sqrt(a.x * a.x + a.y * a.y); }
+float length(V2 a) { return root(a.x * a.x + a.y * a.y); }
 
 V3 xyz(const MirrorGrains::F4& v) { return {v.x, v.y, v.z}; }
 MirrorGrains::F4 f4(V3 v, float w) { return {v.x, v.y, v.z, w}; }
@@ -92,8 +106,8 @@ MirrorGrains::MirrorGrains(const GrainParams& p, GrainGround ground) : prm_(p), 
 }
 
 float MirrorGrains::height_at(const P& c, float x, float z) const {
-    const float gx = std::clamp((x + c.tHalf) / c.tCell, 0.f, c.tN - 1e-3f);
-    const float gz = std::clamp((z + c.tHalf) / c.tCell, 0.f, c.tN - 1e-3f);
+    const float gx = std::clamp(quot(x + c.tHalf, c.tCell), 0.f, c.tN - 1e-3f);
+    const float gz = std::clamp(quot(z + c.tHalf, c.tCell), 0.f, c.tN - 1e-3f);
     const float ix = std::floor(gx), iz = std::floor(gz);
     const float fx = gx - ix, fz = gz - iz;
     const uint32_t i = tou(iz) * c.tV + tou(ix);
@@ -117,7 +131,7 @@ void MirrorGrains::edits(const P& c) {
         } else if (t == uint32_t(OP_SPILL)) {
             V3 v = xyz(s_[2 * MAX + i]);
             const float hs = length(V2{v.x, v.z});
-            if (hs > D[o + 8]) v = V3{v.x * D[o + 8] / hs, v.y, v.z * D[o + 8] / hs};
+            if (hs > D[o + 8]) v = V3{quot(v.x * D[o + 8], hs), v.y, quot(v.z * D[o + 8], hs)};
             v.y = std::min(v.y, 0.f);
             s_[2 * MAX + i] = f4(v, 0.f);
         }
@@ -134,7 +148,7 @@ void MirrorGrains::predict(const P& c, uint32_t i) {
     const V3 x = xyz(x0) + v * c.h;
     s_[i] = f4(x, x0.w);
     s_[2 * MAX + i] = f4(v, 0.f);
-    const int32_t cx = toi(std::floor(x.x / c.cellS)), cy = toi(std::floor(x.y / c.cellS)), cz = toi(std::floor(x.z / c.cellS));
+    const int32_t cx = toi(std::floor(quot(x.x, c.cellS))), cy = toi(std::floor(quot(x.y, c.cellS))), cz = toi(std::floor(quot(x.z, c.cellS)));
     const uint32_t hh = hashc(cx, cy, cz);
     i_[4 * i] = uint32_t(cx); i_[4 * i + 1] = uint32_t(cy); i_[4 * i + 2] = uint32_t(cz); i_[4 * i + 3] = hh;
     i_[4 * MAX + i] = c_[hh]++;  // the rank: an atomic add on the GPU
@@ -168,7 +182,7 @@ void MirrorGrains::contacts(const P& c, uint32_t i) {
                     V3 nrm = xj - xi;
                     const float d2 = dot(nrm, nrm);
                     if (d2 >= d0 * d0 || d2 < 1e-12f) continue;
-                    const float d = std::sqrt(d2);
+                    const float d = root(d2);
                     nrm = nrm / d;
                     const float pen = d0 - d;
                     V3 corr = -nrm * (pen * 0.5f);
@@ -176,7 +190,7 @@ void MirrorGrains::contacts(const P& c, uint32_t i) {
                     r = r - dot(r, nrm) * nrm;
                     const float rt = length(r);
                     if (rt > 1e-9f) {
-                        const float kk = sel(std::min(1.f, c.muK * pen / rt), 1.f, rt < c.muS * pen);
+                        const float kk = sel(std::min(1.f, quot(c.muK * pen, rt)), 1.f, rt < c.muS * pen);
                         corr = corr + r * (kk * 0.5f);
                     }
                     dx = dx + corr;
@@ -184,7 +198,7 @@ void MirrorGrains::contacts(const P& c, uint32_t i) {
                 }
             }
     V3 o = xi;
-    if (cnt > 0.f) o = xi + dx * std::min(1.f, c.omega / cnt);
+    if (cnt > 0.f) o = xi + dx * std::min(1.f, quot(c.omega, cnt));
     s_[3 * MAX + i] = f4(o, xi4.w);
 }
 
@@ -205,11 +219,11 @@ void MirrorGrains::boundary(const P& c, uint32_t i) {
         r = r - rn * nn;
         const float rt = length(r);
         if (rt < 1e-9f) return;
-        const float kk = sel(std::min(1.f, c.muK * pen / rt), 1.f, rt < c.muS * pen);
+        const float kk = sel(std::min(1.f, quot(c.muK * pen, rt)), 1.f, rt < c.muS * pen);
         x = x - r * kk;
     };
     auto dist_at = [&](const Rec& k, float y, float z) {
-        const float fy = (y - k.a[2]) / k.b[0], fz = (z - k.a[3]) / k.b[0];
+        const float fy = quot(y - k.a[2], k.b[0]), fz = quot(z - k.a[3], k.b[0]);
         const int32_t iy = toi(std::floor(fy)), iz = toi(std::floor(fz));
         const int32_t gw = toi(k.b[1]), gh = toi(k.b[2]);
         if (iy < 0 || iz < 0 || iy >= gw - 1 || iz >= gh - 1) return 1.f;
@@ -218,7 +232,7 @@ void MirrorGrains::boundary(const P& c, uint32_t i) {
         return (F(cc) * (1.f - ty) + F(cc + 1) * ty) * (1.f - tz) + (F(cc + W) * (1.f - ty) + F(cc + W + 1) * ty) * tz;
     };
     auto mask_at = [&](const Rec& k, float y, float z) -> uint32_t {
-        const int32_t iy = toi(std::floor((y - k.a[2]) / k.b[0] + 0.5f)), iz = toi(std::floor((z - k.a[3]) / k.b[0] + 0.5f));
+        const int32_t iy = toi(std::floor(quot(y - k.a[2], k.b[0]) + 0.5f)), iz = toi(std::floor(quot(z - k.a[3], k.b[0]) + 0.5f));
         const int32_t gw = toi(k.b[1]), gh = toi(k.b[2]);
         if (iy < 0 || iz < 0 || iy >= gw || iz >= gh) return 0u;
         return tou(F(tou(k.d[0]) + uint32_t(gw * gh) + uint32_t(iz * gw + iy)));
@@ -234,7 +248,7 @@ void MirrorGrains::boundary(const P& c, uint32_t i) {
             const V2 ed{q.x - pp.x, q.y - pp.y};
             const float l = length(ed);
             if (l < 1e-6f) continue;
-            const V2 nrm{ed.y / l, -ed.x / l};
+            const V2 nrm{quot(ed.y, l), quot(-ed.x, l)};
             const float d = -((y - pp.x) * nrm.x + (z - pp.y) * nrm.y);
             if (d < best) { best = d; o = nrm; }
         }
@@ -258,7 +272,7 @@ void MirrorGrains::boundary(const P& c, uint32_t i) {
                 V2 gr{dist_at(k, loc.y + s, loc.z) - dist_at(k, loc.y - s, loc.z), dist_at(k, loc.y, loc.z + s) - dist_at(k, loc.y, loc.z - s)};
                 const float gl = length(gr);
                 if (gl > 1e-6f) {
-                    gr = V2{gr.x / gl, gr.y / gl};
+                    gr = V2{quot(gr.x, gl), quot(gr.y, gl)};
                     const float push = R - d;
                     loc = V3{loc.x, loc.y + gr.x * push, loc.z + gr.y * push};
                     pen = push; nrm = V3{0, gr.x, gr.y};
@@ -303,10 +317,10 @@ void MirrorGrains::boundary(const P& c, uint32_t i) {
             if (ax < halfW && loc.z > zTail && loc.z < zFront) {
                 shield = true;
                 // floorAt, heapAt
-                const float fl = loc.z >= k.a[2] ? k.b[0] : k.b[0] + (k.b[1] - k.b[0]) * (k.a[2] - std::max(loc.z, k.a[1])) / (k.a[2] - k.a[1]);
+                const float fl = loc.z >= k.a[2] ? k.b[0] : k.b[0] + quot((k.b[1] - k.b[0]) * (k.a[2] - std::max(loc.z, k.a[1])), k.a[2] - k.a[1]);
                 const float nx = k.d[1], nz = k.d[2];
-                const float fx = std::clamp((loc.x + k.a[0]) / k.c[2] - 0.5f, 0.f, nx - 1.f);
-                const float fz = std::clamp((loc.z - k.a[1]) / k.c[3] - 0.5f, 0.f, nz - 1.f);
+                const float fx = std::clamp(quot(loc.x + k.a[0], k.c[2]) - 0.5f, 0.f, nx - 1.f);
+                const float fz = std::clamp(quot(loc.z - k.a[1], k.c[3]) - 0.5f, 0.f, nz - 1.f);
                 const float x0 = std::min(nx - 2.f, std::floor(fx)), z0 = std::min(nz - 2.f, std::floor(fz));
                 const float tx = fx - x0, tz = fz - z0;
                 const uint32_t nn = tou(nx), o = c.bedHOff + tou(k.d[0]) + tou(z0) * nn + tou(x0);
@@ -348,7 +362,7 @@ void MirrorGrains::boundary(const P& c, uint32_t i) {
             r = r - rn * n;
             const float rt = length(r);
             if (rt > 1e-9f) {
-                const float kk = sel(std::min(1.f, c.muK * pen / rt), 1.f, rt < c.muG * pen);
+                const float kk = sel(std::min(1.f, quot(c.muK * pen, rt)), 1.f, rt < c.muG * pen);
                 x = x - r * kk;
             }
         }
@@ -363,13 +377,14 @@ void MirrorGrains::finish(const P& c, uint32_t i) {
     V3 v = (xyz(x) - xyz(p)) / c.h;
     const float cap = std::min(sel(c.vMax, c.vFresh + 2.f, x.w < 0.2f), p.w + c.dvMax);
     const float sp = length(v);
-    if (sp > cap) v = v * (cap / sp);
+    if (sp > cap) v = v * (quot(cap, sp));
     s_[2 * MAX + i] = f4(v, 0.f);
     s_[i] = f4(xyz(x), x.w + c.h);
 }
 
 int64_t MirrorGrains::step(const StepInput& in) {
     const int64_t seq = ++seq_;
+    g_round = round_seed ? (round_seed * 0xD1B54A32D192ED03ull + uint64_t(seq)) | 1 : 0;
     if (auto r = g_.take_rect()) {
         const int V = int(v_);
         const int z0 = std::max(0, (*r)[1]), z1 = std::min(V - 1, (*r)[3]), x0 = std::max(0, (*r)[0]), x1 = std::min(V - 1, (*r)[2]);
@@ -418,6 +433,7 @@ int64_t MirrorGrains::step(const StepInput& in) {
             for (uint32_t i = 0; i < in.n; ++i) finish(c, i);
         }
     }
+    g_round = 0;
     Snapshot sn;
     sn.seq = seq; sn.n = in.n;
     sn.x.resize(size_t(in.n) * 4); sn.v.resize(size_t(in.n) * 4);
