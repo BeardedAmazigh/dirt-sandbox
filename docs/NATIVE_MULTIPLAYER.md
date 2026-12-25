@@ -68,17 +68,26 @@ messages that arrived once a frame and sends without waiting on the network.
 
 ## Playing together
 
-- **Host:** Esc, MULTIPLAYER, type a name, HOST A GAME. The room's code shows in that menu and at the top right of
-  the screen; COPY THE CODE puts it on the clipboard to send to friends.
-- **Join:** Esc, MULTIPLAYER, type the 6-letter code, JOIN. Each player needs the same version of the game.
-- Each player drives one machine. A newcomer is given the next free one; V and Tab go to the next free one.
-- Several players may drive the same type. Picking one that someone else drives (top bar, garage) gives you another of that
-  type: an idle one if there is any, else a further one comes out of the hangar after a moment. It stands before its door,
-  or in front of what stands there. Shift+R (back to the hangar) follows the same rule. At most 16 further machines are made.
+- **Create a room:** MULTIPLAYER (in the garage or behind Esc), type a name, CREATE A ROOM. Its page lists every vehicle with
+  its picture: − and + say how many of each the room has (0 to 7, 24 in all); a click on a name leaves that vehicle out or
+  takes it back in. ONE OF EACH and NONE set the whole list. The page says how many players that seats. CREATE THE ROOM makes
+  a new world with exactly those vehicles; the list is remembered for the next room.
+- OPEN THIS GAME INSTEAD lets others into the world being played, with the vehicles it has: for going on with a saved game.
+- The room's code shows in the menu and at the top right of the screen; COPY THE CODE puts it on the clipboard to send to friends.
+- **Join:** MULTIPLAYER, type the 6-letter code, JOIN. Each player needs the same version of the game. If the room has other
+  vehicles than the joining player's world, or things were done in that world, it is loaded again with the room's, by itself.
+  Save before, to keep yours.
+- Each player drives one vehicle. A newcomer is given the next free one; V and Tab go to the next free one.
+- Picking a type that someone else drives (top bar, garage) gives another free one of that type. If all of them are taken the
+  game says so, and the player keeps their own. The top bar shows how many there are of each (×2) and how many are free.
+- With fewer vehicles than players, those without one look on and get the first that comes free.
+- Vehicles are neither added nor removed while a room is open, so every computer has the same list from the start.
+- A copy starts before the free hangar door nearest its type's, or in front of the first one when no door is free. Shift+R (back
+  to the hangar) puts a vehicle before its own door, or in front of what stands there.
+- A world made for a room with its own vehicles cannot be saved (saved games hold one of each); NEW GAME in the menu goes back.
 - Other players' names float over their machines, and they show in gold on the map.
-- Joining from a game already played makes the world new first: the guest gets the host's. Save before, to keep yours.
-- When the host leaves, the room closes and each guest goes on in their own game from where things stood.
-- From the command line (tests, LAN play): `--host [CODE]`, `--join CODE`, `--relay URL` (for example a relay on
+- When the host leaves, the room closes; each guest is told so, and can go on alone from where things stood or join again.
+- From the command line (tests, LAN play): `--host [CODE]`, `--fleet "excavator=2,loader"` (the room's vehicles), `--join CODE`, `--relay URL` (for example a relay on
   this network: `node relay/local.js 8787`, then `--relay http://192.168.1.10:8787`), `--name NAME`.
 
 ## What goes over the network
@@ -87,8 +96,9 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
 
 | Message | Direction | How often | What |
 |---|---|---|---|
-| hello | guest to host | on joining | version, map, name; a guest on another version or map is refused, with the reason |
-| game | host to all | on change | who plays, the machine each drives, the further machines out |
+| hello | guest to host | on joining | version, map, name, how many of each vehicle its world has and whether it is as new; a guest on another version or map is refused, with the reason |
+| fleet | host to guest | in answer to hello | how many of each vehicle the room has, when the guest's world will not do: it makes it again and comes back |
+| game | host to all | on change | who plays, the machine each drives |
 | controls | guest to host | 15 a second while they change, 2 a second otherwise | the 8 sticks (a byte each), gear, cruise |
 | poses | host to all | 15 a second | each placement's root and the rig nodes that moved (`src/net/machine_sync.hpp`) |
 | scene | host to all | 15 a second, what changed | loose things, boulders, pieces of rock, broken props, felled trees (`src/net/scene_sync.hpp`) |
@@ -131,12 +141,19 @@ The host's game is the only one that simulates the machines and digs (`src/app/n
   messages; sizes printed.
 - `app_smoke_net` (Windows CI): the local relay, then a host and a guest game side by side, both driving. The host
   must see the guest; the guest must receive machine poses and ground blocks, and its own machine (driven by its
-  controls on the host) must move more than 2 m. The guest picks the host's machine, so a second one must come out.
+  controls on the host) must move more than 2 m. The host's room has
+  two excavators, a loader and a bulldozer: the guest starts with the usual vehicles, so it must load again with the room's; then
+  it picks the host's excavator and must get the other one. Both take the garage's pictures, as a player's game does.
 - `multi_scene` (Linux and Windows): a host's world and a guest's: a container carried through the air, one pushed, boulders
   chiselled, bedded rocks and props broken, trees felled, before and after the guest joins, messages arriving 30 to 110 ms
   late. The guest must have the same things in the same places, to the last cut.
 - `multi_copies`: a further machine of every type: where it is put, that it stands still, that two of a type drive at once,
   that a guest draws them right, and the hard reset.
+- `multi_full`: rooms with as many vehicles as there may be: all fit before the hangar, clear of each other, and stand still.
+- `multi_room`: the game's own session, a host and up to four guests with a world each, through the local relay: a guest with other
+  vehicles, two players taking the same type, every one of a type taken, two picking the same vehicle at once, more players
+  than vehicles, someone leaving, the host closing the room. All must agree on who drives what.
+- `app_smoke_room` (Windows CI): the CREATE A ROOM page, drawn.
 
 - `session` (Linux and Windows): three players change machine until all have been driven with every control, on a host's
   world with a guest's fleet following. The renderer writes the machines into slots made at the start: each slot must

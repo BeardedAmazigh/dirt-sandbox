@@ -79,6 +79,7 @@ struct Frame {
         std::string name, model;
         bool special = false;
         unsigned long long picture = 0;  // ImTextureID of its picture (0: its model code instead)
+        int count = 1, taken = 0;        // how many there are; how many of them other players drive
         float v0 = 0, v1 = 1;            // the picture's rows in the atlas
     };
     std::vector<Pick> fleet;

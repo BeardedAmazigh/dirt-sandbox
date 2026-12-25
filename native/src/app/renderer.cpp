@@ -297,7 +297,8 @@ bool Renderer::machines_added(size_t from, size_t like) {
 
 gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
                                                         sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h,
-                                                        const std::string& models, const std::function<void(LoadStage)>& stage) {
+                                                        const std::string& models, const std::function<void(LoadStage)>& stage,
+                                                        const machines::Counts& counts) {
     ZoneScopedN("Renderer create");
     std::unique_ptr<Renderer> r(new Renderer(world, jobs));
     r->dev_ = &d;
@@ -509,7 +510,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
         {
             ZoneScopedN("Machines");
             on(LoadStage::machines);
-            r->fleet_ = machines::build_fleet(world.terrain(), models, models);
+            r->fleet_ = machines::build_fleet(world.terrain(), models, models, "", counts);
             for (const auto& e : r->fleet_->errors) r->stats_.models_error += (r->stats_.models_error.empty() ? "" : "; ") + e;
             r->stats_.machines = r->fleet_->machines;
             const auto draws = r->fleet_->draws();
@@ -553,7 +554,7 @@ gpu::Result<std::unique_ptr<Renderer>> Renderer::create(gpu::Device& d, gpu::Fra
             r->stats_.machine_instances = uint32_t(draws.size());
             if (!draws.empty()) {
                 // A region per frame in flight, persistently mapped: the driven machines move every frame.
-                r->machine_room_ = uint32_t(draws.size()) * 7;  // every type seven times: a game has seven players
+                r->machine_room_ = uint32_t(draws.size()) * 7;  // every type seven times: MOST_OF_TYPE
                 const uint64_t region = uint64_t(r->machine_room_) * kMachineFloats * 4;
                 auto mb = d.buffer(region * gpu::FrameRing::kFrames, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
                                    D3D12_RESOURCE_FLAG_NONE, L"machine instances");

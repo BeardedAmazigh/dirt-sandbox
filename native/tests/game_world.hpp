@@ -32,7 +32,7 @@ struct Game {
     std::vector<scenery::TreeHitter> hitters;
     machines::Input in;
 
-    Game(core::Jobs& jobs, const std::string& models, const std::string& own) {
+    Game(core::Jobs& jobs, const std::string& models, const std::string& own, const machines::Counts& counts = machines::one_of_each()) {
         auto made = sim::World::create(mapgen::build_map(&jobs), {&jobs, 4, {}});
         if (!made) throw std::runtime_error(made.error().message);
         world = std::move(*made);
@@ -46,13 +46,17 @@ struct Game {
             const auto& g = pack->geo.at("rock" + std::to_string(v));
             shapes.push_back({&g.position, g.position});
         }
-        fleet = machines::build_fleet(T, models, own);
+        fleet = machines::build_fleet(T, models, own, "", counts);
         forest = std::make_unique<scenery::Forest>(W.physics(), T, scenery::place_trees(T), *veg, [] { return 0.5; });
         boulders = std::make_unique<scenery::Boulders>(W.physics(), T, shapes, false, scenery::Boulders::GAME_MAX);
         boulders->dug_groups = scenery::Boulders::DUG_DEBRIS;
         rocks = std::make_unique<scenery::Rocks>(W.physics(), T, shapes);
         props = std::make_unique<scenery::Props>(W.physics(), T);
         driven = std::make_unique<machines::Driven>(W, *fleet);
+        struct Level { double height_at(double, double) const { return 0; } };
+        for (size_t t = 0; t < counts.size(); ++t)  // (App::make_copies)
+            for (int k = 1; k < counts[t]; ++k)
+                if (!driven->add_copy(W, machines::build_fleet(Level{}, models, own, std::string(machines::HANGAR_LINE[t].name)))) throw std::runtime_error("no copy");
         driven->stones().spawn_boulder = [this](double x, double y, double z, double s, double vx, double vy, double vz) {
             return boulders->spawn(x, y, z, s, vx, vy, vz) != nullptr;
         };

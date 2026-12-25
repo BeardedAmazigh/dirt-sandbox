@@ -70,7 +70,8 @@ public:
     static gpu::Result<std::unique_ptr<Renderer>> create(gpu::Device& d, gpu::FrameRing& ring, gpu::DescriptorHeap& srv,
                                                          sim::World& world, core::Jobs* jobs, uint32_t w, uint32_t h,
                                                          const std::string& models,
-                                                         const std::function<void(LoadStage)>& stage = {});
+                                                         const std::function<void(LoadStage)>& stage = {},
+                                                         const machines::Counts& counts = machines::one_of_each());
     gpu::Result<> resize(uint32_t w, uint32_t h);
     /// The GRAPHICS presets (app/quality.hpp). The scene drawn at `scale` of the window (0.5..1), the composite
     /// filtering it up; the sun's shadow map `size` texels a side. Both remake textures: the GPU must be idle.

@@ -9,18 +9,25 @@
 
 #include <imgui.h>
 
+#include <array>
 #include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace app::screens {
 
 // ---- The pause menu (menu.ts GameMenu).
-enum class Page { main, settings, audio, controls, multiplayer, save, load };
+enum class Page { main, settings, audio, controls, multiplayer, room, save, load };
 /// A saved game as its slot shows it.
 struct SaveSlot {
     bool used = false, broken = false;
     std::string what;  // when, the machine, the mission; why it cannot be loaded; "empty"
+};
+/// A type of vehicle on the CREATE A ROOM page (in HANGAR_LINE's order).
+struct RoomVehicle {
+    ImTextureID picture = 0;  // 0: this world has none of them
+    ImVec2 uv0{0, 0}, uv1{1, 1};
 };
 struct Menu {
     bool open = false;
@@ -35,11 +42,16 @@ struct Menu {
     bool playing = true;          // a game is being played (loading another leaves it)
     bool from_garage = false;     // LOAD GAME opened from the garage: back goes there
     std::string trouble;          // why the last save or load did not work
+    // CREATE A ROOM (docs/NATIVE_MULTIPLAYER.md): how many of each vehicle the room will have.
+    machines::Counts room = machines::one_of_each();
+    std::array<RoomVehicle, std::tuple_size_v<machines::Counts>> vehicles{};
+    bool others = false;          // this world has other vehicles than a new game: NEW GAME is offered
     /// Esc: back a page, then resume (menu.ts keydown).
     void escape() {
         armed = -1;
         trouble.clear();
-        if (page == Page::main || from_garage) open = false;
+        if (page == Page::room) page = Page::multiplayer;
+        else if (page == Page::main || from_garage) open = false;
         else page = Page::main;
     }
     void show(Page p = Page::main) {
@@ -50,11 +62,12 @@ struct Menu {
         trouble.clear();
     }
 };
-enum class Action { none, resume, garage, reset, hangar, quit, host, join, leave, slots, save, load };  // slots: read them
+enum class Action { none, resume, garage, reset, hangar, quit, host, open_here, fresh, join, leave, slots, save, load };  // slots: read them; open_here: this very world to others; fresh: a new game
 /// What the MULTIPLAYER page shows of a game in progress (docs/NATIVE_MULTIPLAYER.md).
 struct NetView {
     bool active = false, host = false;
     std::string code, status;
+    std::string vehicles;              // "2 EXCAVATOR, 1 ..."
     std::vector<std::string> players;  // "name Â· machine"
 };
 /// Draws the menu; `changed` is set when a setting changed (to apply and save).
@@ -79,6 +92,7 @@ struct GarageResult {
     int select = -1;   // a card was clicked
     bool drive = false;
     bool load = false;    // LOAD A SAVED GAME
+    bool multiplayer = false;
     bool layout = false;  // the keyboard choice changed (in the settings)
 };
 GarageResult draw_garage(const hud::Fonts& f, Garage& g, std::span<const Card> cards, Settings& s);

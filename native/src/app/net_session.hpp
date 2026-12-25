@@ -1,5 +1,6 @@
-// A multiplayer game (docs/NATIVE_MULTIPLAYER.md): up to 7 players, a machine each (several may take the same type: a
-// further one comes out of the hangar for them), through the relay.
+// A multiplayer game (docs/NATIVE_MULTIPLAYER.md): up to 7 players, a machine each, through the relay. The room's vehicles,
+// how many of each type, are the host's choice and stay the same while it is open: a guest whose world has others is told so
+// (Phase::refit), makes its world again with those and comes back.
 //
 // The host's game is the one that runs: it steps every machine (a guest's with that guest's controls), digs, and
 // decides the mission. It sends the guests what moved (net/machine_sync.hpp), the ground that changed
@@ -20,8 +21,6 @@
 #include "sim/world.hpp"
 
 #include <deque>
-#include <functional>
-#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -31,7 +30,7 @@ namespace app {
 class NetSession {
 public:
     enum class Role { host, guest };
-    enum class Phase { connecting, joining, playing, ended };
+    enum class Phase { connecting, joining, playing, ended, refit };
     struct Player {
         uint8_t id = 0;
         std::string name;
@@ -52,13 +51,8 @@ public:
         std::vector<hud::Gear>* gears = nullptr;
         bool highland = true;
         net::SceneParts scene{};
-        /// Reads a machine's model for one more of it (Fleet of that one); called on a thread of its own.
-        std::function<std::unique_ptr<machines::Fleet>(const std::string& name)> build;
-        /// Machine i has been added: the picture, the sound and the rest take it in. False: they cannot.
-        std::function<bool(size_t i)> added;
+        bool fresh = true;  // a guest's: nothing has been played in this world yet
     };
-    /// So many further machines at the most.
-    static constexpr size_t kCopies = 16;
     /// What a guest learns of each machine (the HUD's figures; the body, posed where the host has it).
     struct Telemetry {
         float pose[7] = {0, 0, 0, 0, 0, 0, 1};
@@ -83,8 +77,8 @@ public:
 
     /// A guest: the machine it drives and its controls (raw), gear and cruise.
     void set_controls(const machines::Input& in, const hud::Gear& g);
-    /// This player wants machine i, or another of its type where someone drives it: one standing idle, else a further one,
-    /// which takes a moment. A guest asks the host. True: it is this player's now (a guest: it will be, if still free).
+    /// This player wants machine i, or another of its type where someone drives it. True: it is this player's now (a guest: it
+    /// will be, if nobody was faster); false: all of that type are taken.
     bool request(size_t i);
     /// A guest: reset its machine (R), or send it back to the hangar (Shift+R).
     void reset_mine(bool hangar = false);
@@ -95,6 +89,8 @@ public:
     Phase phase() const { return phase_; }
     const std::string& code() const { return code_; }
     const std::string& status() const { return status_; }
+    /// Phase::refit: how many of each vehicle the room has.
+    const machines::Counts& wanted() const { return wanted_; }
     const std::vector<Player>& players() const { return players_; }
     uint8_t me() const { return me_; }
     /// Who drives machine i (nullptr: nobody, or this player).
@@ -119,6 +115,7 @@ public:
 
 private:
     void on_relay(const net::Message& m);
+    void on_hello(uint8_t id, net::Reader& r);
     void on_host_message(const net::Message& m);
     void on_guest_message(const net::Message& m);
     void broadcast_game();
@@ -128,8 +125,8 @@ private:
     Player* player(uint8_t id);
     void notice(std::string s);
     void assign(uint8_t id, int machine);
-    int resolve(uint8_t id, int want);
-    void update_copies();
+    int resolve(uint8_t id, int want) const;
+    void seat_waiting();
     void take_mine();
     void send_scene();
     uint32_t ms() const { return uint32_t(clock_ * 1000); }
@@ -143,10 +140,8 @@ private:
     std::vector<Player> players_;
     std::deque<std::string> notices_;
     std::vector<mission::Event> events_;
-    // The further machines: the model being read, who asked the host for one, and the list a guest was sent.
-    std::future<std::unique_ptr<machines::Fleet>> reading_;
-    std::vector<std::pair<uint8_t, std::string>> asked_;
-    std::vector<std::string> copies_;
+    machines::Counts wanted_{};                              // a guest's: what the room has
+    std::vector<std::pair<uint8_t, std::string>> knocking_;  // the host's: connected, not in the game yet
     // The host's.
     double clock_ = 0;
     net::SceneSender scene_tx_;

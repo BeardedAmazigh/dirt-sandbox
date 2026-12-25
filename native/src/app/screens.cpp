@@ -85,7 +85,7 @@ bool item(const Fonts& F, const char* id, const char* label, const std::string& 
     }
     const float mid = o.y + h / 2;
     spaced(dl, F.bold, 14, {o.x + 16, mid - 14 * 0.68f}, primary ? DARK : PAPER, label, 0.16f);
-    const float nw = spaced(nullptr, F.regular, 12, {}, 0, note.c_str());
+    const float nw = spaced(nullptr, F.regular, 12, {}, 0, note.c_str(), 0.04f);
     spaced(dl, F.regular, 12, {o.x + w - 16 - nw, mid - 12 * 0.68f}, primary ? rgba(90, 67, 24) : GREY, note.c_str(), 0.04f);
     ImGui::Dummy({w, 8});
     return click;
@@ -235,6 +235,82 @@ float key_grid(ImDrawList* dl, const Fonts& F, ImVec2 o, std::span<const HelpRow
 
 }  // namespace
 
+namespace {
+/// CREATE A ROOM: how many of each vehicle, two columns of them; then the room.
+Action draw_room(const Fonts& F, Menu& m) {
+    Action act = Action::none;
+    using machines::MOST_IN_ALL, machines::MOST_OF_TYPE;
+    int all = machines::in_all(m.room);
+    head(F, "CREATE", "A ROOM", std::format("{} OF {} VEHICLES", all, MOST_IN_ALL));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const auto before = m.room;
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    const float w = ImGui::GetContentRegionAvail().x, gap = 14, cw = (w - gap) / 2, rh = 38;
+    const int n = int(m.room.size()), rows = (n + 1) / 2;
+    for (int i = 0; i < n; ++i) {
+        uint8_t& count = m.room[size_t(i)];
+        const auto& type = machines::TYPE_NAMES[i];
+        const auto& v = m.vehicles[size_t(i)];
+        const ImVec2 a{o.x + float(i / rows) * (cw + gap), o.y + float(i % rows) * rh}, b{a.x + cw, a.y + rh - 4};
+        const bool in = count > 0;
+        dl->AddRectFilled(a, b, in ? rgba(232, 176, 74, 0.09f) : rgba(255, 255, 255, 0.03f), 7);
+        dl->AddRect(a, b, in ? rgba(232, 176, 74, 0.34f) : rgba(255, 255, 255, 0.06f), 7);
+        const ImVec2 p0{a.x + 4, a.y + 3}, p1{p0.x + 45, b.y - 3};
+        if (v.picture) dl->AddImageRounded(ImTextureRef(v.picture), p0, p1, v.uv0, v.uv1, IM_COL32(255, 255, 255, in ? 255 : 90), 5);
+        else dl->AddRectFilled(p0, p1, rgba(58, 64, 69, in ? 1.0f : 0.5f), 5);
+        const float mid = (a.y + b.y) / 2;
+        // Its name takes it in or out; the buttons count.
+        ImGui::PushID(i);
+        ImGui::SetCursorScreenPos(a);
+        if (ImGui::InvisibleButton("##t", {cw - 92, rh - 4})) {
+            if (in) count = 0;
+            else if (all < MOST_IN_ALL) count = 1;
+        }
+        const bool over = ImGui::IsItemHovered();
+        spaced(dl, F.bold, 12, {p1.x + 10, mid - 14}, over ? GOLD : in ? PAPER : GREY, type.name, 0.06f);
+        spaced(dl, F.regular, 10, {p1.x + 10, mid + 2}, GREY, in ? type.model : "not in this room", 0.12f);
+        auto step = [&](const char* id, float x, bool can, const char* sign) {
+            ImGui::SetCursorScreenPos({x, mid - 12});
+            const bool c = ImGui::InvisibleButton(id, {26, 24}) && can;
+            const bool hover = can && ImGui::IsItemHovered();
+            dl->AddRectFilled({x, mid - 12}, {x + 26, mid + 12}, hover ? rgba(232, 176, 74, 0.3f) : rgba(255, 255, 255, can ? 0.09f : 0.03f), 5);
+            const float s = 5;
+            const ImU32 ink = can ? PAPER : rgba(120, 122, 118, 0.5f);
+            dl->AddLine({x + 13 - s, mid}, {x + 13 + s, mid}, ink, 2);
+            if (*sign == '+') dl->AddLine({x + 13, mid - s}, {x + 13, mid + s}, ink, 2);
+            return c;
+        };
+        if (step("##less", b.x - 86, count > 0, "-")) --count;
+        if (step("##more", b.x - 31, count < MOST_OF_TYPE && all < MOST_IN_ALL, "+")) ++count;
+        const std::string num = std::to_string(int(count));
+        const float tw = F.bold->CalcTextSizeA(16, FLT_MAX, 0, num.c_str()).x;
+        dl->AddText(F.bold, 16, {b.x - 45.5f - tw / 2, mid - 10}, in ? GOLD : GREY, num.c_str());
+        ImGui::PopID();
+        all = machines::in_all(m.room);
+    }
+    ImGui::SetCursorScreenPos({o.x, o.y + float(rows) * rh + 4});
+    static const std::string sets[] = {"ONE OF EACH", "NONE"};
+    if (const int c = seg(F, "sets", sets, -1); c >= 0) {
+        if (c == 0) m.room = machines::one_of_each();
+        else m.room.fill(0);
+        all = machines::in_all(m.room);
+    }
+    if (m.room != before) m.armed = -1;
+    ImGui::Dummy({0, 6});
+    const int seats = std::min(7, all);
+    const bool sure = m.armed == 0;
+    std::string say = all == 0 ? std::string("choose a vehicle first") : seats == 7 ? std::string("up to 7 players, a vehicle each") : std::format("vehicles for {} player{}", seats, seats == 1 ? "" : "s");
+    if (sure) say = "click again: a new world is made, the game being played is left";
+    if (item(F, "##create", sure ? "LEAVE THIS GAME?" : "CREATE THE ROOM", say, all > 0) && all > 0) {
+        if (m.playing && !sure) m.armed = 0;
+        else act = Action::host;
+    }
+    if (m.playing && item(F, "##here", "OPEN THIS GAME INSTEAD", "the world as it stands, with its own vehicles")) act = Action::open_here;
+    if (back(F)) m.escape();
+    return act;
+}
+}  // namespace
+
 // ------------------------------------------------------------------------------------------------- the pause menu
 
 Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std::string& machine, const NetView& net) {
@@ -251,7 +327,7 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
     }
     end_box();
 
-    const float w = std::min(560.0f, view.x - 40);
+    const float w = std::min(m.page == Page::room ? 820.0f : 560.0f, view.x - 40);
     ImGui::SetNextWindowPos({view.x / 2, view.y / 2}, ImGuiCond_Always, {0.5f, 0.5f});
     ImGui::SetNextWindowSizeConstraints({w, 0}, {w, view.y - 60});
     ImGui::SetNextWindowFocus();
@@ -277,6 +353,13 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
             if (item(F, "##audio", "AUDIO", s.muted ? std::string("muted") : "volume " + pct(s.master))) m.page = Page::audio;
             if (item(F, "##multi", "MULTIPLAYER", net.active ? (net.host ? "your room " : "room ") + net.code : std::string("up to 7 players, one machine each")))
                 m.page = Page::multiplayer;
+            if (!net.active && m.others) {
+                const bool sure = m.armed == 0;
+                if (item(F, "##fresh", sure ? "LEAVE THIS WORLD?" : "NEW GAME", sure ? "click again: what was done here is left" : "alone, with every vehicle", sure)) {
+                    if (sure) act = Action::fresh;
+                    m.armed = sure ? -1 : 0;
+                }
+            }
             if (item(F, "##controls", "CONTROLS", "keys and mouse")) m.page = Page::controls;
             if (item(F, "##quit", "QUIT", "back to the desktop")) act = Action::quit;
         } else if (m.page == Page::save || m.page == Page::load) {
@@ -414,6 +497,13 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
         } else if (m.page == Page::multiplayer) {
             head(F, "MULTIPLAYER", nullptr, net.active ? net.status : "UP TO 7 PLAYERS");
             ImDrawList* dl = ImGui::GetWindowDrawList();
+            if (!m.trouble.empty()) {  // why the room ended, or could not be joined
+                const ImVec2 o = ImGui::GetCursorScreenPos();
+                const float tw = ImGui::GetContentRegionAvail().x, th = wrapped(nullptr, F.bold, 14, o, GOLD, m.trouble.c_str(), tw - 28);
+                dl->AddRectFilled(o, {o.x + tw, o.y + th + 20}, rgba(232, 176, 74, 0.12f), 8);
+                wrapped(dl, F.bold, 14, {o.x + 14, o.y + 10}, GOLD, m.trouble.c_str(), tw - 28);
+                ImGui::Dummy({tw, th + 26});
+            }
             auto field = [&](const char* label, const char* id, char* buf, size_t n, ImGuiInputTextFlags flags) {
                 float y0;
                 row_begin(F, label, y0);
@@ -436,13 +526,16 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
                     changed = true;
                 }
                 ImGui::Dummy({0, 6});
-                if (item(F, "##host", "HOST A GAME", "friends join with your code", true)) act = Action::host;
+                if (item(F, "##host", "CREATE A ROOM", "choose its vehicles \xC2\xB7 friends join with your code", true)) {
+                    m.page = Page::room;
+                    m.armed = -1;
+                }
                 ImGui::Dummy({0, 4});
                 const bool enter = field("JOIN WITH A CODE", "##code", m.code, sizeof m.code, ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_CharsNoBlank);
                 const bool ready = std::strlen(m.code) == 6;
                 if ((item(F, "##join", "JOIN", ready ? std::string("room ") + m.code : std::string("type the 6-letter code above")) || enter) && ready) act = Action::join;
-                note(F, "One player hosts: the game runs on their computer and the others join with the code it shows. "
-                        "Each player drives one machine; dig the canal together.");
+                note(F, "One player creates the room: the game runs on their computer and the others join with the code it shows. "
+                        "Each player drives one vehicle; dig the canal together.");
             } else {
                 const ImVec2 o = ImGui::GetCursorScreenPos();
                 spaced(dl, F.regular, 11, o, GREY, net.host ? "YOUR ROOM CODE" : "ROOM", 0.24f);
@@ -457,9 +550,13 @@ Action draw_menu(const Fonts& F, Menu& m, Settings& s, bool& changed, const std:
                 if (net.host) {
                     if (item(F, "##copy", "COPY THE CODE", "to send it to your friends")) ImGui::SetClipboardText(net.code.c_str());
                 }
+                note(F, (std::string("Vehicles: ") + net.vehicles).c_str());
+                ImGui::Dummy({0, 8});
                 if (item(F, "##leave", net.host ? "END THE GAME" : "LEAVE THE GAME", net.host ? "everyone goes back to their own game" : "back to your own game")) act = Action::leave;
             }
-            if (back(F)) m.page = Page::main;
+            if (back(F)) m.escape();
+        } else if (m.page == Page::room) {
+            act = draw_room(F, m);
         } else {
             head(F, "CONTROLS", nullptr, machine);
             ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -620,12 +717,12 @@ GarageResult draw_garage(const Fonts& F, Garage& g, std::span<const Card> cards,
         dl->AddRectFilled({o.x, y + dy}, {o.x + bs.x, y + bs.y + dy}, hover ? rgba(242, 192, 98) : GOLD, 8);
         spaced(dl, F.black, 15, {o.x + 26, y + 12 + dy}, DARK, drive, 0.18f);
         rich(dl, F, 11, o.x + bs.x + 14, y + bs.y / 2 + 4, GREY, "{Enter} drive \xC2\xB7 {\xE2\x97\x82}{\xE2\x96\xB8} browse");
-        if (g.saves) {
-            ImGui::SetCursorScreenPos({o.x, y + bs.y + 16});
-            static const std::string load[] = {"LOAD A SAVED GAME"};
-            if (seg(F, "load", load, -1) == 0) res.load = true;
-        }
-        ImGui::SetCursorScreenPos({o.x, y + bs.y + (g.saves ? 46.0f : 6.0f)});
+        ImGui::SetCursorScreenPos({o.x, y + bs.y + 16});
+        static const std::string more[] = {"MULTIPLAYER", "LOAD A SAVED GAME"};
+        const int c = seg(F, "more", std::span(more, g.saves ? 2 : 1), -1);
+        res.multiplayer = c == 0;
+        res.load = c == 1;
+        ImGui::SetCursorScreenPos({o.x, y + bs.y + 46.0f});
         ImGui::Dummy({dw, 0});
     }
     end_box();

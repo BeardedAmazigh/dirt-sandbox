@@ -255,9 +255,15 @@ add_test(NAME save COMMAND dirt_save_tests ${CMAKE_CURRENT_SOURCE_DIR}/../public
 add_executable(dirt_scene_tests tests/scene_tests.cpp)
 target_include_directories(dirt_scene_tests PRIVATE src)
 target_link_libraries(dirt_scene_tests PRIVATE dirt_sim dirt_models)
-foreach(_part scene copies)
+foreach(_part scene copies full)
   add_test(NAME multi_${_part} COMMAND dirt_scene_tests ${_part} ${CMAKE_CURRENT_SOURCE_DIR}/../public/models ${CMAKE_CURRENT_SOURCE_DIR}/assets/models)
 endforeach()
+# Rooms, played by a host and guests with the game's own session through the local relay.
+add_executable(dirt_room_tests tests/room_tests.cpp src/app/net_session.cpp src/app/machine_info.cpp)
+target_include_directories(dirt_room_tests PRIVATE src)
+target_link_libraries(dirt_room_tests PRIVATE dirt_sim dirt_models dirt_net)
+add_test(NAME multi_room COMMAND dirt_room_tests ${CMAKE_CURRENT_SOURCE_DIR}/../relay ${CMAKE_CURRENT_SOURCE_DIR}/../public/models ${CMAKE_CURRENT_SOURCE_DIR}/assets/models)
+set_tests_properties(multi_room PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 add_executable(dirt_driving_tests tests/driving_tests.cpp)
 target_link_libraries(dirt_driving_tests PRIVATE dirt_sim dirt_models)
 if(MSVC)
@@ -465,7 +471,7 @@ add_test(NAME bench_scenarios COMMAND dirt_bench_tests ${CMAKE_CURRENT_SOURCE_DI
 #   app         the game itself, run headless for a few hundred frames
 #   bench       timings (meaningful only on real hardware)
 set(_dirt_labels
-  "ffi:parity" "slump:parity|invariants" "water:parity|invariants" "terrain:parity" "mapgen:parity" "highland:invariants" "lake_level:invariants" "map_image:unit" "mission:unit" "net:unit" "sync:unit" "session:invariants" "multi_scene:invariants" "multi_copies:invariants" "save:invariants"
+  "ffi:parity" "slump:parity|invariants" "water:parity|invariants" "terrain:parity" "mapgen:parity" "highland:invariants" "lake_level:invariants" "map_image:unit" "mission:unit" "net:unit" "sync:unit" "session:invariants" "multi_scene:invariants" "multi_copies:invariants" "multi_full:invariants" "multi_room:invariants" "save:invariants"
   "water_init:parity" "ground_colour:parity" "forest:parity" "js_pow:parity" "js_math:parity" "machines:parity"
   "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
   "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"
@@ -473,7 +479,7 @@ set(_dirt_labels
   "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit" "gpu_requirements:unit" "quality:unit" "loading:unit"
   "gpu:gpu|unit" "gpu_slump:gpu|invariants" "gpu_water:gpu|parity|invariants" "gpu_grains:gpu|parity|invariants"
   "gpu_world:gpu|invariants" "water_bench:bench|gpu" "slump_bench:bench|gpu" "app_smoke:app" "app_smoke_machines:app"
-  "app_smoke_drive:app" "app_smoke_trencher:app" "app_smoke_excavator90:app" "app_smoke_breaker:app" "app_smoke_handler:app" "app_smoke_sorting:app" "app_smoke_walker:app" "app_smoke_dozer72:app" "app_smoke_garage:app" "app_smoke_ui_scale:app" "app_smoke_fullscreen:app" "app_smoke_low:app|gpu" "app_smoke_lake:app|gpu" "app_smoke_fall:app" "app_smoke_ridge:app" "app_smoke_cliffs:app" "app_smoke_map:app" "app_smoke_save:app" "app_smoke_mission:app" "app_smoke_net:app|net" "app_smoke_diag:app" "app_bench:app|bench")
+  "app_smoke_drive:app" "app_smoke_trencher:app" "app_smoke_excavator90:app" "app_smoke_breaker:app" "app_smoke_handler:app" "app_smoke_sorting:app" "app_smoke_walker:app" "app_smoke_dozer72:app" "app_smoke_garage:app" "app_smoke_room:app" "app_smoke_ui_scale:app" "app_smoke_fullscreen:app" "app_smoke_low:app|gpu" "app_smoke_lake:app|gpu" "app_smoke_fall:app" "app_smoke_ridge:app" "app_smoke_cliffs:app" "app_smoke_map:app" "app_smoke_save:app" "app_smoke_mission:app" "app_smoke_net:app|net" "app_smoke_diag:app" "app_bench:app|bench")
 foreach(_entry IN LISTS _dirt_labels)
   string(REPLACE ":" ";" _parts "${_entry}")
   list(GET _parts 0 _name)

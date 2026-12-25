@@ -154,7 +154,7 @@ private:
     void wire_breaker(const machines::Driven::Entry& e);
     void wire_tools(const machines::Driven::Entry& e);
     void wire_body(const machines::Driven::Entry& e);
-    bool machine_added(size_t i);
+    std::expected<void, std::string> make_copies(const std::string& models);  // a room's further vehicles, while loading
     void join_game(const std::string& code);
     Options again();
     std::unique_ptr<machines::Driven> driven_;  // the machines that drive (Phase 6.5b), on the renderer's fleet
@@ -182,7 +182,10 @@ private:
         bool scene = false;
     } net_stats_;                    // what the smoke run checks
     bool guest() const { return net_ && net_->guest(); }
-    void start_net(bool host, const std::string& code);
+    void start_net(bool host, const std::string& code, bool fresh = true);
+    void create_room();
+    /// This world has other vehicles than a new game: it was made for a room.
+    bool own_vehicles() const { return driven_ && opt_.fleet && *opt_.fleet != machines::one_of_each(); }
     void stop_net(const std::string& why = {});
     void net_frame();
     void draw_net();
@@ -215,7 +218,7 @@ private:
     bool shooting_ = false;
     size_t next_shot_ = 0;
     std::vector<double> radii_;     // each machine's size (half its box's diagonal), once measured
-    bool loading() const { return shooting_ && driven_ && next_shot_ < driven_->size(); }
+    bool loading() const { return shooting_ && driven_ && next_shot_ < cards_.size(); }
     void escape();
     void drive_selected();
     void apply_settings();

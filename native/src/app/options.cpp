@@ -15,7 +15,7 @@ static bool to_u32(std::string_view s, uint32_t& out) {
 }
 
 const char* usage() {
-    return "dirt_native [--warp] [--browser-map] [--debug] [--no-vsync] [--size W H] [--fullscreen | --windowed] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z [--look-dist D]] [--drive] [--garage] [--map] [--mission] [--load FILE] [--save-load FILE] [--host [CODE]] [--join CODE] [--relay URL] [--name NAME] [--graphics auto|low|medium|high] [--ui-scale S] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
+    return "dirt_native [--warp] [--browser-map] [--debug] [--no-vsync] [--size W H] [--fullscreen | --windowed] [--cpu-grains] [--diag [--grains N]] [--smoke FRAMES] [--report FILE] [--warmup FRAMES] [--trace FILE.csv] [--look X Z [--look-dist D]] [--drive] [--garage] [--map] [--mission] [--load FILE] [--save-load FILE] [--host [CODE]] [--fleet NAME=N,...] [--room] [--join CODE] [--relay URL] [--name NAME] [--graphics auto|low|medium|high] [--ui-scale S] [--adapter N] [--gpu-info FILE] [--bench all|NAME,NAME...] [--bench-scale S] [--bench-out FILE]";
 }
 
 std::optional<Options> parse(int argc, char** argv, std::string& error) {
@@ -45,6 +45,22 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
         }
         else if (a == "--sorting") o.sorting = true;
         else if (a == "--garage") o.garage = true;
+        else if (a == "--room") o.room = true;
+        else if (a == "--fleet") {
+            ok = i + 1 < argc;
+            machines::Counts c{};
+            for (std::string_view list = ok ? argv[++i] : ""; ok && !list.empty();) {
+                const auto one = list.substr(0, list.find(','));
+                list.remove_prefix(std::min(list.size(), one.size() + 1));
+                const auto eq = one.find('=');
+                const int k = machines::type_of(one.substr(0, eq));
+                uint32_t n = 1;
+                ok = k >= 0 && (eq == one.npos || to_u32(one.substr(eq + 1), n)) && n <= uint32_t(machines::MOST_OF_TYPE);
+                if (ok) c[size_t(k)] = uint8_t(n);
+            }
+            ok = ok && machines::fits(c);
+            if (ok) o.fleet = c;
+        }
         else if (a == "--size") ok = next(o.width) && next(o.height) && o.width > 0 && o.height > 0;
         else if (a == "--grains") ok = next(o.grains) && o.grains <= 200000;
         else if (a == "--smoke") ok = next(o.smoke_frames) && o.smoke_frames > 0;

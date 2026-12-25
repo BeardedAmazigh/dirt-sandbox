@@ -1,6 +1,8 @@
 // Command line of dirt_native.
 #pragma once
 
+#include "machines/fleet.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -27,6 +29,8 @@ struct Options {
     bool host = false;          // --host [CODE]: open a multiplayer game (docs/NATIVE_MULTIPLAYER.md)
     std::string join;           // --join CODE: join one
     std::string host_code;      // the code --host asks for (else a fresh one)
+    std::optional<machines::Counts> fleet;  // --fleet NAME=N,...: so many of these vehicles and none of the others (a room's; default: one of each)
+    bool room = false;          // --room: with --garage, the CREATE A ROOM page open over it (for its picture)
     std::string relay;          // --relay URL: another relay than the default
     std::string name;           // --name NAME: this player's name
     std::optional<std::pair<double, double>> look;  // --look X Z: the camera's target there (default: the trench)

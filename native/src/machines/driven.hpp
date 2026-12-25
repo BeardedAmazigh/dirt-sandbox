@@ -72,9 +72,9 @@ public:
         sync();
     }
 
-    /// One more machine of a type that is out already (several players in one, docs/NATIVE_MULTIPLAYER.md): `one` is
-    /// build_fleet's of it alone. It stands before its door of the hangar, or before whatever stands there. Returns its place
-    /// in the list; the list as it was if it could not be made.
+    /// One more machine of a type that is out already, while the world is being made (a room with several of a type,
+    /// docs/NATIVE_MULTIPLAYER.md): `one` is build_fleet's of it alone. It stands before the free door
+    /// nearest its type's, or in front of what stands there. Returns its place in the list; nothing, and the list as it was, if it could not be made.
     std::optional<size_t> add_copy(sim::World& world, std::unique_ptr<Fleet> one) {
         if (!one || one->placed.empty()) return std::nullopt;
         Fleet& f = *one;
@@ -82,7 +82,10 @@ public:
         put_in(world, f, at);
         if (list_.size() == i) return std::nullopt;
         relations(i);
-        (void)to_hangar(i, world.terrain());
+        standing_ = true;
+        const bool placed = to_hangar(i, world.terrain());
+        standing_ = false;
+        if (!placed) return std::nullopt;
         const auto t = list_[i].machine->translation();
         list_[i].start = Vec3{t[0], t[1], t[2]};
         sync();
@@ -90,6 +93,13 @@ public:
     }
     /// How many machines the game has without those: the first of the list.
     size_t originals() const { return originals_; }
+    /// How many of each type there are.
+    Counts counts() const {
+        Counts c{};
+        for (const auto& e : list_)
+            if (const int k = type_of(e.name); k >= 0) ++c[size_t(k)];
+        return c;
+    }
 
 private:
     /// A machine for each rig of `fleet`, whose placements begin at `offset` in the whole fleet's.
@@ -534,7 +544,23 @@ private:
         const double ground0 = e.home_ground;
         const auto own = e.machine->moving_bodies();
         // A capsule lying along the bay, as wide as a machine: does it meet any other's body? And is the ground flat there?
+        // Machines made since the last step are unknown to the physics' queries: those that stand facing out, by their place.
+        // (The truck cranes' booms reach far over what is in front of them.)
+        auto front = [](std::string_view name) { return name == "crane MC-60" ? 26.8 : name == "crane TC-16" ? 12.0 : name == "transporter" ? 7.5 : 9.0; };
+        struct Stands { double x, z0, z1, half; };
+        std::vector<Stands> stands;
+        if (standing_)
+            for (const auto& o : list_) {
+                if (&o == &e) continue;
+                const Vec3 out = Vec3{0, 0, 1}.apply_quaternion(world_quat(o.machine->root));
+                if (out.z < 0.98) continue;
+                const auto at = o.machine->translation();
+                const int k = type_of(o.name);
+                stands.push_back({at[0], at[2] - (k < 0 ? 4.0 : HANGAR_LINE[k].behind), at[2] + front(o.name), o.name == "walker" ? 6.0 : 2.4});
+            }
         auto free = [&](double x, double z) -> std::optional<double> {
+            for (const auto& o : stands)
+                if (std::fabs(o.x - x) < o.half + (wide ? 6.0 : 2.4) - 0.01 && z - behind < o.z1 - 0.2 && z + front(e.name) > o.z0 + 0.2) return std::nullopt;
             double lo = 1e9, hi = -1e9;
             for (double dx = -2.5; dx <= 2.5; dx += 1.25)
                 for (double dz = -behind; dz <= 5; dz += 1.25) {
@@ -571,14 +597,21 @@ private:
                 }
             return std::nullopt;
         }
-        for (double out = 0; out <= 36; out += out == 0 ? behind + ahead : 1.5)  // before its door, or before what stands there, arm and all
-            if (const auto up = free(e.home.x, e.home.z + out)) return std::array<double, 3>{e.home.x, *up, e.home.z + out};
         std::vector<double> xs;
         for (int k = 0; k < H::SPOTS; ++k) xs.push_back(H::x(k));
         std::sort(xs.begin(), xs.end(), [&](double a, double b) { return std::fabs(a - e.home.x) < std::fabs(b - e.home.x); });
+        if (standing_)  // a room without some types has doors free: beside the first one rather than in its way
+            for (double x : xs)
+                if (const auto up = free(x, e.home.z)) return std::array<double, 3>{x, *up, e.home.z};
+        for (double out = 0; out <= 36; out += out == 0 ? behind + ahead : 1.5)  // before its door, or before what stands there, arm and all
+            if (const auto up = free(e.home.x, e.home.z + out)) return std::array<double, 3>{e.home.x, *up, e.home.z + out};
         for (const double out : {0.0, 21.0})  // the other doors, then a second line on the apron
             for (double x : xs)
                 if (const auto up = free(x, e.home.z + out)) return std::array<double, 3>{x, *up, e.home.z + out};
+        if (standing_)  // a full yard: wherever there is room, the nearest rows first, then the ground beside the apron
+            for (double out = 0; out <= 60; out += 1.5)
+                for (double dx = -84; dx <= 84; dx += 3.5)
+                    if (const auto up = free(H::CX + dx, e.home.z + out)) return std::array<double, 3>{H::CX + dx, *up, e.home.z + out};
         return std::nullopt;
     }
 
@@ -588,6 +621,7 @@ private:
     std::vector<DirtBody> bodies_;
     std::vector<Transporter*> transporters_;
     size_t originals_ = 0;
+    bool standing_ = false;  // hangar_place: the physics may not have the other machines yet
     Stones stones_;
 
 public:

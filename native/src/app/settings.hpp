@@ -26,6 +26,7 @@ struct Settings {
     double contour_step = 1;    // m
     std::string layout = "auto";  // key labels: auto, qwerty, azerty
     std::string player_name;      // the name others see in multiplayer
+    std::string room;             // the last room's vehicles: how many of each, a digit each (fleet.hpp Counts)
     bool ui_auto = true;          // INTERFACE SIZE: AUTO follows the window's height (ui_scale_auto)
     bool fullscreen = false;      // FULL SCREEN: borderless, at the desktop's resolution
     double ui_scale = 1;          // the size chosen by hand (0.75 .. 2.5), when not AUTO
@@ -83,6 +84,7 @@ struct Settings {
                 if (d == 0.5 || d == 1 || d == 2) s.contour_step = d;
             } else if (k == "layout" && (v == "auto" || v == "qwerty" || v == "azerty")) s.layout = v;
             else if (k == "playerName" && v.size() <= 24) s.player_name = v;
+            else if (k == "room") s.room = v;
             else if (k == "uiAuto") flag(s.ui_auto);
             else if (k == "fullscreen") flag(s.fullscreen);
             else if (k == "uiScale") num(s.ui_scale, 0.75, 2.5);
@@ -98,7 +100,7 @@ struct Settings {
         f << "quality=" << quality << "\nshadows=" << b(shadows) << "\ngrass=" << b(grass) << "\nstats=" << b(stats) << "\nsensitivity=" << sensitivity << "\ninvertY=" << b(invert_y)
           << "\nmaster=" << master << "\nmachines=" << machines << "\nambience=" << ambience << "\nmuted=" << b(muted)
           << "\ncontours=" << b(contours) << "\ncontourStep=" << contour_step << "\nlayout=" << layout << "\nplayerName=" << player_name
-          << "\nuiAuto=" << b(ui_auto) << "\nuiScale=" << ui_scale << "\nfullscreen=" << b(fullscreen) << "\n";
+          << "\nroom=" << room << "\nuiAuto=" << b(ui_auto) << "\nuiScale=" << ui_scale << "\nfullscreen=" << b(fullscreen) << "\n";
     }
 };
 

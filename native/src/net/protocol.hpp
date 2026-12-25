@@ -14,14 +14,14 @@
 namespace net {
 
 /// Bumped whenever a message changes: a guest on another version is told to update.
-constexpr uint8_t kVersion = 10;  // 2: the chain trencher joined the machines; 3: the heavy excavator; 4: the heavy bulldozer, the score board; 5: the hangar, the two older bulldozers gone; 6: the rock breaker, hard rock; 7: rock across the canal; 8: the loose things, rocks and trees shared, several machines of a type; 9: the rock handler; 10: the walker on four tracks
+constexpr uint8_t kVersion = 11;  // 2: the chain trencher joined the machines; 3: the heavy excavator; 4: the heavy bulldozer, the score board; 5: the hangar, the two older bulldozers gone; 6: the rock breaker, hard rock; 7: rock across the canal; 8: the loose things, rocks and trees shared, several machines of a type; 9: the rock handler; 10: the walker on four tracks; 11: the room's host chooses the vehicles
 constexpr uint8_t kAll = 255;
 constexpr uint8_t kNobody = 255;
 
 enum Kind : uint8_t {
     relay = 0,      // the relay's own: JSON (welcome, join, leave, full, closed, error)
-    hello = 1,      // guest -> host: version, name
-    game = 2,       // host -> guest: version, map (highland), who drives what, players' names, the further machines out
+    hello = 1,      // guest -> host: version, map, name, whether its world is as new, how many of each vehicle it has
+    game = 2,       // host -> guest: version, map (highland), who drives what, players' names
     select = 3,     // guest -> host: the machine it wants (kNobody: none)
     controls = 4,   // guest -> host: its machine's controls, gear and cruise
     poses = 5,      // host -> all: the machines' poses (machine_sync.hpp), after the host's time (ms)
@@ -32,6 +32,7 @@ enum Kind : uint8_t {
     refused = 10,   // host -> guest: why it cannot play (another version)
     score = 11,     // host -> all: the earth each player has moved
     scene = 12,     // host -> all: the loose things, boulders, rocks and trees (scene_sync.hpp)
+    fleet = 13,     // host -> guest: how many of each vehicle the room has: make the world again with those, and come back
 };
 
 class Writer {

@@ -1,5 +1,7 @@
 // Two games on this machine through the local relay (docs/NATIVE_MULTIPLAYER.md): a host and a guest, both
-// smoke runs that drive, check what they must have seen of each other, and write their reports.
+// smoke runs that drive, check what they must have seen of each other, and write their reports. The host's room has two
+// excavators, a loader and a bulldozer: the guest, started as usual, must make its world again with those, and picks the type
+// the host drives.
 //   node relay/duo.js <dirt_native> <report dir>
 // Exit 0 when both runs passed, 77 when the relay's packages are missing (the test is then skipped).
 import { spawn } from "node:child_process";
@@ -31,7 +33,7 @@ function run(name, args) {
   });
 }
 const common = ["--warp", "--drive", "--size", "800", "450", "--relay", relay];
-const host = run("host", ["--smoke", "600", ...common, "--host", code, "--name", "Host", "--report", path.join(out, "smoke_net_host.json")]);
+const host = run("host", ["--smoke", "600", ...common, "--host", code, "--fleet", "excavator=2,loader,dozer BZ-72", "--name", "Host", "--report", path.join(out, "smoke_net_host.json")]);
 // The guest comes once the host's room is open: a busy machine takes its time to load the world.
 let gone = false;
 host.then(() => { gone = true; });

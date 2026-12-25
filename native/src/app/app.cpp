@@ -395,17 +395,20 @@ void App::wire_body(const machines::Driven::Entry& e) {
                              [m = e.machine.get()] { return m->swing_speed(); }});
 }
 /// A further machine has come out: the picture, the sound (by itself), the prints, the trees and rocks know it from now on.
-bool App::machine_added(size_t i) {
-    const auto& e = driven_->entries()[i];
-    size_t like = 0;
-    while (driven_->entries()[like].name != e.name) ++like;
-    if (!renderer_->machines_added(e.placed, driven_->entries()[like].placed)) return false;
-    wire_traces(e);
-    wire_breaker(e);
-    wire_tools(e);
-    wire_body(e);
-    gears_.resize(driven_->size());
-    return true;
+/// The further ones of each type a room asked for, while the world is being made: nothing is added to a game that runs.
+std::expected<void, std::string> App::make_copies(const std::string& models) {
+    if (!opt_.fleet || !mapgen::highland()) return {};
+    struct Level { double height_at(double, double) const { return 0; } };  // (its machine sets it down on the ground)
+    for (size_t t = 0; t < opt_.fleet->size(); ++t)
+        for (int k = 1; k < (*opt_.fleet)[t]; ++k) {
+            const std::string name(machines::HANGAR_LINE[t].name);
+            size_t like = 0;
+            while (like < driven_->originals() && driven_->at(like).name != name) ++like;
+            if (like == driven_->originals()) break;  // its model did not load
+            const auto i = driven_->add_copy(*sim_, machines::build_fleet(Level{}, models, models, name));
+            if (!i || !renderer_->machines_added(driven_->at(*i).placed, driven_->at(like).placed)) return std::unexpected("one more " + name + " could not be made");
+        }
+    return {};
 }
 
 std::expected<void, std::string> App::update_props() {
@@ -466,7 +469,7 @@ std::expected<void, std::string> App::init_world() {
     const char* base = SDL_GetBasePath();
     const std::string models = std::string(base ? base : "") + "models";
     auto rd = Renderer::create(d, *load_ring_, *srv_, *sim_, jobs_.get(), load_w_, load_h_, models,
-                               [&](LoadStage s) { (void)stage(s); });
+                               [&](LoadStage s) { (void)stage(s); }, opt_.fleet.value_or(machines::one_of_each()));
     if (!rd) return std::unexpected("3D view: " + err(rd.error()));
     renderer_ = std::move(*rd);
     if (!stage(LoadStage::nature)) return stopped;
@@ -532,6 +535,7 @@ std::expected<void, std::string> App::init_world() {
     if (auto* fleet = renderer_->fleet()) {
         try {
             driven_ = std::make_unique<machines::Driven>(*sim_, *fleet);
+            if (auto r = make_copies(models); !r) return r;
         } catch (const std::exception& e) {
             return std::unexpected(std::string("machines: ") + e.what());
         }
@@ -620,8 +624,9 @@ std::expected<void, std::string> App::init_world() {
     }
     // The garage at the start, behind the loading screen while the machines' pictures are taken (not in smoke
     // runs, unless --garage).
-    if (driven_ && !bench_ && (!opt_.smoke_frames || opt_.garage)) {
-        for (size_t i = 0; i < driven_->size(); ++i) {
+    // (A room's smoke runs take them too, as a player's game does.)
+    if (driven_ && !bench_ && (!opt_.smoke_frames || opt_.garage || opt_.host || !opt_.join.empty())) {
+        for (size_t i = 0; i < driven_->originals(); ++i) {  // one picture a type
             auto& e = driven_->at(i);
             screens::Card c;
             c.info = hud::info_of(e);
@@ -684,9 +689,18 @@ std::expected<void, std::string> App::finish_world() {
         if (auto r = renderer_->resize(swap_->width(), swap_->height()); !r) return std::unexpected("3D view: " + err(r.error()));
     settings_.fullscreen = is_fullscreen();
     apply_settings();
+    if (opt_.fleet) menu_.room = *opt_.fleet;
+    else if (machines::Counts c{}; settings_.room.size() == c.size()) {  // the last room's
+        for (size_t i = 0; i < c.size(); ++i) c[i] = uint8_t(settings_.room[i] - '0');
+        if (machines::fits(c)) menu_.room = c;
+    }
+    if (opt_.room) {
+        menu_.show(screens::Page::room);
+        menu_.playing = false;
+    }
     if (driven_ && !bench_ && (opt_.host || !opt_.join.empty())) {
         if (garage_.open) drive_selected();  // straight into the game
-        start_net(opt_.host, opt_.host ? opt_.host_code : opt_.join);
+        start_net(opt_.host, opt_.host ? opt_.host_code : opt_.join, opt_.load.empty());
     }
     if (!opt_.load.empty() && driven_) {  // straight back into the saved game
         garage_.selected = driven_->active_index();
@@ -915,7 +929,7 @@ int App::run() {
             std::printf("frame %llu of %llu, %.0f s\n", static_cast<unsigned long long>(frames_), static_cast<unsigned long long>(opt_.smoke_frames), double(SDL_GetTicks()) / 1000);
             std::fflush(stdout);
         }
-        if (opt_.smoke_frames && guest() && frames_ == 20) {  // the host's machine is taken: another one of its type comes out
+        if (opt_.smoke_frames && guest() && frames_ == 20) {  // the host's machine is taken: the other one of its type
             for (const auto& p : net_->players())
                 if (p.id == 0 && p.machine >= 0) (void)take_machine(size_t(p.machine));
         }
@@ -974,7 +988,7 @@ int App::run() {
         FrameMark;
     }
 
-    if (opt_.smoke_frames) {
+    if (opt_.smoke_frames && !reload_) {  // (a guest off to make the room's vehicles has checked nothing yet)
         if (auto r = capture_check(); !r) failures_.push_back("capture: " + err(r.error()));
         smoke_checks();
         if (!opt_.save_load.empty() && opt_.load.empty() && failures_.empty()) {
@@ -1255,7 +1269,7 @@ gpu::Result<> App::frame(double dt) {
     if (splash_on_ && !world_) {
         // The loading screen over the game until the garage's pictures are taken; then it fades away. A smoke run's
         // pictures are of the game: there it goes at once.
-        const double done = loading() ? double(next_shot_) / double(driven_->size()) : 1;
+        const double done = loading() ? double(next_shot_) / double(cards_.size()) : 1;
         load_.part(done);
         if (!loading() && load_.stage() != LoadStage::done) load_.begin(LoadStage::done);
         splash_.update(wall_s_, load_.fraction(), !loading());
@@ -1493,7 +1507,7 @@ gpu::Result<> App::world_view(ID3D12GraphicsCommandList* cl, uint32_t slot, cons
     std::vector<std::pair<size_t, machines::Mat4>> hidden;
     std::optional<size_t> shot;
     auto* fleet = renderer_->fleet();
-    if (shooting_ && fleet && frames_ >= 20 && next_shot_ < driven_->size()) {
+    if (shooting_ && fleet && frames_ >= 20 && next_shot_ < cards_.size()) {
         shot = next_shot_;
         auto& e = driven_->at(*shot);
         std::vector<bool> mine(fleet->placed.size(), false);
@@ -1732,7 +1746,8 @@ void App::smoke_checks() {
             expect(net_stats_.poses > 20, std::format("multiplayer: {} machine poses received", net_stats_.poses));
             expect(net_stats_.blocks > 0, std::format("multiplayer: {} ground blocks received", net_stats_.blocks));
             expect(net_stats_.scene, "multiplayer: the host never told how the loose things stand");
-            expect(driven_->size() == driven_->originals() + 1 && net_stats_.mine == int(driven_->originals()),
+            // The host's room (relay/duo.js): two excavators, a loader and a heavy bulldozer.
+            expect(driven_->size() == 4 && driven_->originals() == 3 && net_stats_.mine == 3 && driven_->at(3).name == driven_->at(0).name,
                    std::format("multiplayer: this player took the host's type and drives machine {} of {}", net_stats_.mine, driven_->size()));
             expect(net_stats_.mine >= 0 && net_stats_.mine_moved > 2, std::format("multiplayer: this player's machine ({}) moved {:.1f} m on the host", net_stats_.mine, net_stats_.mine_moved));
         }
@@ -1826,8 +1841,14 @@ void App::smoke_checks() {
     expect(capture_.terrain_pixels > px / 10, std::format("{} ground pixels of {}", capture_.terrain_pixels, px));
     if (opt_.drive)  // the camera on the driving truck: the machine fills the middle of the picture
         expect(capture_.machine_pixels > 2000, std::format("{} machine pixels following the truck", capture_.machine_pixels));
+    if (driven_)
+        for (const auto& e : driven_->entries())
+            if (const int t = machines::type_of(e.name); t >= 0) {
+                const std::string is = hud::info_of(driven_->at(size_t(&e - driven_->entries().data()))).name;
+                expect(is == machines::TYPE_NAMES[t].name, std::format("the {} is called {} in the room's list", is, machines::TYPE_NAMES[t].name));
+            }
     if (opt_.garage) {  // the garage: every machine's picture taken behind the loading screen, the garage open
-        expect(shooting_ && driven_ && next_shot_ == driven_->size(),
+        expect(shooting_ && driven_ && next_shot_ == cards_.size() && cards_.size() == driven_->originals(),
                std::format("{} of {} machine pictures taken", next_shot_, driven_ ? driven_->size() : 0));
         expect(garage_.open && !loading(), "the garage is not open");
         expect(capture_.machine_pixels > 2000, std::format("{} machine pixels in the garage", capture_.machine_pixels));
@@ -2018,6 +2039,7 @@ void App::escape() {
 save::Result App::save_game(const std::string& file) {
     if (file.empty()) return std::unexpected("Windows gave no folder to save in");
     if (!sim_ || !driven_ || net_) return std::unexpected("only a single player game can be saved");
+    if (own_vehicles()) return std::unexpected("this world was made for a room, with its own vehicles");
     save::Info i;
     i.when = int64_t(std::time(nullptr));
     i.played = played_s_;
@@ -2048,6 +2070,7 @@ save::Result App::load_game_file(const std::string& file) {
     if (!open) return std::unexpected(open.error());
     if (!save::fits(*open, *sim_)) return std::unexpected("it was saved on another version of the map");
     Options o = again();
+    o.fleet.reset();
     o.load = file;
     reload_ = std::move(o);
     quit_ = true;
@@ -2057,7 +2080,7 @@ save::Result App::load_game_file(const std::string& file) {
 /// The options for a new world in this window.
 Options App::again() {
     Options o = opt_;
-    o.host = o.drive = o.garage = false;
+    o.host = o.drive = o.garage = o.room = false;
     o.join.clear();
     o.host_code.clear();
     o.machine.clear();
@@ -2117,31 +2140,41 @@ void App::tell(std::string s) {
     while (notices_.size() > 5) notices_.pop_front();
 }
 
-void App::start_net(bool host, const std::string& code) {
+void App::start_net(bool host, const std::string& code, bool fresh) {
     if (!driven_ || !renderer_ || !renderer_->fleet()) return;
     if (net_) stop_net();
     const std::string name = !opt_.name.empty() ? opt_.name : settings_.player_name;
     const std::string relay = !opt_.relay.empty() ? opt_.relay : std::string(NetSession::kRelay);
     NetSession::World w{*sim_, *driven_, *renderer_->fleet(), mission_.get(), &gears_, mapgen::highland()};
+    w.fresh = fresh;
     w.scene = {&sim_->physics(), boulders_.get(), rocks_.get(), props_.get(), forest_.get()};
-    w.build = [](const std::string& what) {
-        struct Level { double height_at(double, double) const { return 0; } };  // (its machine sets it down on the ground)
-        const char* base = SDL_GetBasePath();
-        const std::string models = std::string(base ? base : "") + "models";
-        return machines::build_fleet(Level{}, models, models, what);
-    };
-    w.added = [this](size_t i) { return machine_added(i); };
     net_ = std::make_unique<NetSession>(host ? NetSession::Role::host : NetSession::Role::guest, relay, code, name, w);
     tell(net_->status());
     if (opt_.smoke_frames) help_ = false;  // the smoke run's picture shows the room panel, which the key help covers
 }
 
-/// Joins from the menu. The host sends what differs from the map as it was made: a game already played here is made new first.
+/// Joins from the menu, whatever is being played here: the host says whether this world will do or must be made again with the
+/// room's vehicles (net_frame), so a code that leads nowhere costs nothing.
 void App::join_game(const std::string& code) {
-    if (!garage_.started && opt_.load.empty()) return start_net(false, code);
+    const bool fresh = !garage_.started && opt_.load.empty();
+    if (garage_.open) drive_selected();
+    start_net(false, code, fresh);
+}
+
+/// CREATE THE ROOM: with the vehicles chosen, in a world as new; this one, if nothing was done in it and it has just those.
+void App::create_room() {
+    if (!machines::fits(menu_.room)) return;
+    settings_.room.clear();
+    for (const uint8_t n : menu_.room) settings_.room += char('0' + n);
+    settings_changed();
+    if (!garage_.started && opt_.load.empty() && driven_->counts() == menu_.room) {
+        if (garage_.open) drive_selected();
+        return start_net(true, "");
+    }
     Options o = again();
     o.load.clear();
-    o.join = code;
+    o.fleet = menu_.room;
+    o.host = true;
     reload_ = std::move(o);
     quit_ = true;
 }
@@ -2176,16 +2209,39 @@ void App::net_frame() {
     if (net_->phase() == NetSession::Phase::playing && net_->players().size() >= 2) net_seen_peer_ = true;
     if (net_->phase() == NetSession::Phase::ended) {
         const std::string why = net_->status();
+        const bool played = net_->guest() && !net_->players().empty();
         if (opt_.smoke_frames && !net_seen_peer_) failures_.push_back("multiplayer: " + why);
         stop_net();
-        (void)why;
+        if (!opt_.smoke_frames) {  // said where it cannot be missed
+            menu_.show(screens::Page::multiplayer);
+            menu_.trouble = why + (played ? ". The room is closed: you are alone in this world now, and can go on in it or join again." : ".");
+        }
+    } else if (net_->phase() == NetSession::Phase::refit) {  // the room has other vehicles than this world, or things were done here
+        const auto counts = net_->wanted();
+        const std::string code = net_->code();
+        if (opt_.fleet == counts && driven_->counts() != counts) {  // made for those already
+            const std::string why = "Some of the room's vehicles could not be made on this computer";
+            if (opt_.smoke_frames) failures_.push_back("multiplayer: " + why);
+            stop_net(why);
+            return;
+        }
+        Options o = again();
+        o.load.clear();
+        o.fleet = counts;
+        o.join = code;
+        o.drive = opt_.drive;
+        reload_ = std::move(o);
+        quit_ = true;
     }
 }
 
 bool App::take_machine(size_t i) {
     if (!driven_ || i >= driven_->size()) return false;
     if (net_) {
-        if (!net_->request(i)) tell(std::format("Another {} is coming out for you", hud::info_of(driven_->at(i)).name));
+        if (!net_->request(i)) {
+            tell(std::format("Every {} is taken", hud::info_of(driven_->at(i)).name));
+            return false;
+        }
         driving_ = driven_->active_index();
         return true;
     }
@@ -2456,6 +2512,10 @@ void App::draw_screens() {
             menu_.playing = garage_.started;
             read_slots();
         }
+        if (r.multiplayer) {
+            menu_.show(screens::Page::multiplayer);
+            menu_.playing = garage_.started;
+        }
         if (r.select >= 0) driven_->select(size_t(r.select));
         if (r.layout) settings_changed();
         if (r.drive) drive_selected();
@@ -2477,6 +2537,15 @@ void App::draw_screens() {
                 nv.players.push_back(p.name + (p.id == net_->me() ? " (you)" : p.id == 0 ? " (host)" : "") + "  \xC2\xB7  " +
                                      (p.machine >= 0 && size_t(p.machine) < driven_->size() ? hud::info_of(driven_->at(size_t(p.machine))).name : std::string("choosing")));
         }
+        if (net_) {
+            const auto c = driven_->counts();
+            for (size_t t = 0; t < c.size(); ++t)
+                if (c[t]) nv.vehicles += std::format("{}{} {}", nv.vehicles.empty() ? "" : ", ", c[t], machines::TYPE_NAMES[t].name);
+        }
+        menu_.others = own_vehicles();
+        menu_.playing = garage_.started || !garage_.open;
+        for (size_t i = 0; i < cards_.size() && i < next_shot_; ++i)
+            if (const int t = machines::type_of(driven_->at(i).name); t >= 0) menu_.vehicles[size_t(t)] = {cards_[i].picture, cards_[i].uv0, cards_[i].uv1};
         const auto act = screens::draw_menu(fonts_, menu_, settings_, changed, hud::info_of(driven_->active()).name, nv);
         if (changed) settings_changed();
         // menu.ts: resume closes it; the garage and reset close it too (the garage opens in its place).
@@ -2510,7 +2579,15 @@ void App::draw_screens() {
         } else if (act == screens::Action::load) {
             if (auto r = load_game_file(slot_file(menu_.slot)); !r) menu_.trouble = "This game cannot be loaded: " + r.error();
         }
-        else if (act == screens::Action::host) start_net(true, "");
+        else if (act == screens::Action::host) create_room();
+        else if (act == screens::Action::open_here) start_net(true, "");
+        else if (act == screens::Action::fresh) {
+            Options o = again();
+            o.load.clear();
+            o.fleet.reset();
+            reload_ = std::move(o);
+            quit_ = true;
+        }
         else if (act == screens::Action::join) join_game(menu_.code);
         else if (act == screens::Action::leave) stop_net(net_ && net_->host() ? "You ended the game" : "You left the game");
     }
@@ -2540,9 +2617,23 @@ void App::draw_hud() {
             pk.v0 = cards_[i].uv0.y;
             pk.v1 = cards_[i].uv1.y;
         }
+        pk.count = 0;
+        for (size_t k = 0; k < driven_->size(); ++k)
+            if (driven_->at(k).name == driven_->at(i).name) {
+                ++pk.count;
+                pk.taken += net_ && !net_->free_for_me(k);
+            }
         fr.fleet.push_back(pk);
     }
-    if (const int pick = hud::draw(fonts_, fr); pick >= 0 && take_machine(size_t(pick))) follow_ = true;
+    if (const int pick = hud::draw(fonts_, fr); pick >= 0) {
+        // The type this player is in already: the next one of it that is free.
+        const size_t n = driven_->size(), now = driven_->active_index();
+        size_t to = size_t(pick);
+        if (driven_->at(now).name == driven_->at(to).name)
+            for (size_t k = 1; k <= n; ++k)
+                if (const size_t i = (now + k) % n; driven_->at(i).name == driven_->at(to).name && (!net_ || net_->free_for_me(i))) { to = i; break; }
+        if (take_machine(to)) follow_ = true;
+    }
 }
 
 void App::draw_mission() {

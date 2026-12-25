@@ -105,7 +105,7 @@ target_link_libraries(dirt_world PUBLIC Tracy::TracyClient)
 # The icon and version resource (installer/dirt_native.rc.in).
 set(DIRT_ICON ${CMAKE_CURRENT_SOURCE_DIR}/../desktop/build/icon.ico)
 configure_file(installer/dirt_native.rc.in ${CMAKE_CURRENT_BINARY_DIR}/dirt_native.rc @ONLY)
-add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/screens.cpp src/app/splash.cpp src/app/image_file.cpp src/app/game_sound.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp src/app/map_view.cpp src/app/mission_ui.cpp src/app/net_session.cpp
+add_executable(dirt_native WIN32 src/app/main.cpp src/app/app.cpp src/app/hud.cpp src/app/machine_info.cpp src/app/screens.cpp src/app/splash.cpp src/app/image_file.cpp src/app/game_sound.cpp src/app/options.cpp src/app/gpu_usage.cpp src/app/renderer.cpp src/app/map_view.cpp src/app/mission_ui.cpp src/app/net_session.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/dirt_native.rc)
 target_link_libraries(dirt_native PRIVATE dirt_world dirt_gpu_world dirt_models dirt_audio dirt_imgui dirt_net SDL3::SDL3-static Tracy::TracyClient pdh ole32 windowscodecs)
 # The model packs and machine models the 3D view draws (and their credits), beside the program: models/.
@@ -188,6 +188,8 @@ add_test(NAME app_smoke_walker COMMAND dirt_native --smoke 330 --warp --size 800
 add_test(NAME app_smoke_dozer72 COMMAND dirt_native --smoke 660 --warp --size 800 450 --drive --machine "dozer BZ-72" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_dozer72.json)
 # Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.
 add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 --warp --garage --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_garage.json)
+# CREATE A ROOM (docs/NATIVE_MULTIPLAYER.md): its vehicles with their pictures, some left out and some several times.
+add_test(NAME app_smoke_room COMMAND dirt_native --smoke 60 --warp --garage --room --fleet "excavator=2,loader,dozer BZ-72=3,truck=2,haul truck,site car,breaker,rock handler,walker=2" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_room.json)
 # INTERFACE SIZE: the garage laid out at 150% (as on a 1440p screen at AUTO), drawn up to the window.
 add_test(NAME app_smoke_ui_scale COMMAND dirt_native --smoke 120 --warp --garage --ui-scale 1.5 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_ui_scale.json)
 # FULL SCREEN: the window over the whole desktop, drawn at its size.

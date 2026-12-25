@@ -4,7 +4,8 @@
 //           what the host has, where the host had it a moment ago, without jumps, and hold the same rocks to the last cut.
 //   copies: a further machine of every type comes out: before its door if that is free, in front of what stands there
 //           if not; it stands still, drives, and a guest that adds the same ones draws them where they are.
-// Usage: dirt_scene_tests <scene|copies> <browser models dir> <own models dir>
+//   full:   rooms with as many vehicles as there may be.
+// Usage: dirt_scene_tests <scene|copies|full> <browser models dir> <own models dir>
 #include "game_world.hpp"
 #include "net/machine_sync.hpp"
 #include "net/scene_sync.hpp"
@@ -249,8 +250,10 @@ int copies(core::Jobs& jobs, const std::string& models, const std::string& own) 
     host.put("excavator", 40, 70, 0);
     host.run(0.5);
     std::vector<std::string> made;
-    for (size_t i = 0; i < n; ++i) {
-        const std::string name = D.at(i).name;
+    std::vector<std::string> names = away;  // (they take the free doors)
+    for (size_t i = 0; i < n; ++i)
+        if (!std::count(away.begin(), away.end(), D.at(i).name)) names.push_back(D.at(i).name);
+    for (const auto& name : names) {
         auto t0 = std::chrono::steady_clock::now();
         auto one = machines::build_fleet(Level{}, models, own, name);
         slowest = std::max(slowest, ms(t0));
@@ -337,13 +340,49 @@ int copies(core::Jobs& jobs, const std::string& models, const std::string& own) 
     expect(std::fabs(eh[0] - h.x) < 0.1 && eh[2] - h.z > 5, "and the first one then stands in front of it (m)", eh[2] - h.z);
     return failures;
 }
+
+/// Rooms with as many vehicles as there may be: all come out, clear of each other, and stand still.
+int full(core::Jobs& jobs, const std::string& models, const std::string& own) {
+    auto room = [&](const std::string& what, const std::map<std::string, int>& want) {
+        machines::Counts c{};
+        for (const auto& [name, n] : want) c[size_t(machines::type_of(name))] = uint8_t(n);
+        Game g(jobs, models, own, c);
+        auto& D = *g.driven;
+        expect(machines::fits(c) && D.counts() == c && int(D.size()) == machines::in_all(c), what + ": all of them", double(D.size()));
+        g.run(3);  // (they come down on their springs)
+        std::vector<std::array<double, 3>> at;
+        for (size_t i = 0; i < D.size(); ++i) at.push_back(D.at(i).machine->translation());
+        g.run(3);
+        double moved = 0, near_ = 1e9, tilt = 1;
+        for (size_t i = 0; i < D.size(); ++i) {
+            const auto p = D.at(i).machine->translation();
+            const double d = std::hypot(p[0] - at[i][0], p[1] - at[i][1], p[2] - at[i][2]);
+            if (d > 0.08) std::printf("       %s (%zu) at %.1f %.1f moved %.3f m by itself\n", D.at(i).name.c_str(), i, p[0], p[2], d);
+            moved = std::max(moved, d);
+            tilt = std::min(tilt, three::Vec3{0, 1, 0}.apply_quaternion(machines::world_quat(D.at(i).machine->root)).y);
+            for (size_t k = 0; k < i; ++k) near_ = std::min(near_, std::hypot(p[0] - at[k][0], p[2] - at[k][2]));
+        }
+        expect(moved < 0.08, what + ": none thrown out of another (m, worst)", moved);
+        expect(tilt > 0.97, what + ": upright", tilt);
+        expect(near_ > 3.5, what + ": the closest two (m)", near_);
+    };
+    room("a yard of the biggest", {{"dozer BZ-72", 7}, {"walker", 7}, {"transporter", 7}, {"crane MC-60", 3}});
+    room("one of each and more", [] {
+        std::map<std::string, int> m;
+        for (const auto& p : machines::HANGAR_LINE) m[std::string(p.name)] = 1;
+        m["dozer BZ-72"] = 7;
+        return m;
+    }());
+    room("seven of one", {{"excavator", 7}});
+    return failures;
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
     const std::string part = argc > 1 ? argv[1] : "scene", models = argc > 2 ? argv[2] : "../public/models", own = argc > 3 ? argv[3] : "assets/models";
     core::Jobs jobs;
     mapgen::use_highland(true);
-    const int bad = part == "copies" ? copies(jobs, models, own) : scene(jobs, models, own);
+    const int bad = part == "copies" ? copies(jobs, models, own) : part == "full" ? full(jobs, models, own) : scene(jobs, models, own);
     std::printf("%s: %s\n", part.c_str(), bad ? "FAILED" : "ok");
     return bad ? 1 : 0;
 } catch (const std::exception& e) {

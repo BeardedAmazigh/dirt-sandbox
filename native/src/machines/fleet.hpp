@@ -24,7 +24,9 @@
 #include "machines/wheeled_rigs.hpp"
 #include "terrain/mapgen.hpp"
 
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -129,6 +131,40 @@ inline constexpr Parked HANGAR_LINE[mapgen::HangarSite::SPOTS] = {
     {"excavator", 2.7},  {"loader", 4.0},    {"backhoe", 4.1},     {"grader", 3.2}, {"truck", 2.8}, {"hauler", 3.0},
     {"crane TC-16", 3.7}, {"crane MC-60", 1.4}, {"recovery", 3.6}, {"transporter", 13.8}, {"car", 1.4}, {"wagon", 1.2},
     {"walker", 5.0},     {"trencher", 2.9},  {"excavator90", 4.4}, {"dozer BZ-72", 5.2}, {"breaker", 3.4}, {"rock handler", 3.9}};
+/// What the player calls them (hud::info_of's names; a room's list needs them for types that are not in the world), and their models.
+struct TypeName { const char *name, *model; };
+inline constexpr TypeName TYPE_NAMES[mapgen::HangarSite::SPOTS] = {
+    {"EXCAVATOR", "EX-22"},     {"WHEEL LOADER", "WL-19"},     {"BACKHOE LOADER", "BL-8"},   {"MOTOR GRADER", "MG-14"},
+    {"DUMP TRUCK", "DT-25"},    {"HAUL TRUCK", "HT-30"},       {"TRUCK CRANE", "TC-16"},     {"MOBILE CRANE", "MC-60"},
+    {"RECOVERY CRANE", "RC-30"}, {"TRANSPORTER", "TL-60"},     {"SITE CAR", "SC-4"},         {"CREW WAGON", "CW-70"},
+    {"WALKER MK II", "FOUR-TRACK"}, {"CHAIN TRENCHER", "CT-19"}, {"HEAVY EXCAVATOR", "EX-90"}, {"HEAVY BULLDOZER", "BZ-72"},
+    {"ROCK BREAKER", "RB-36"},  {"ROCK HANDLER", "RH-50"}};
+/// How many of each type a game has, in that order: one of each, unless a room's host chose otherwise
+/// (docs/NATIVE_MULTIPLAYER.md). None of a type leaves it out.
+using Counts = std::array<uint8_t, mapgen::HangarSite::SPOTS>;
+inline constexpr int MOST_OF_TYPE = 7, MOST_IN_ALL = 24;
+inline Counts one_of_each() {
+    Counts c;
+    c.fill(1);
+    return c;
+}
+inline int in_all(const Counts& c) {
+    int n = 0;
+    for (const uint8_t k : c) n += k;
+    return n;
+}
+/// A room can be made with these.
+inline bool fits(const Counts& c) {
+    for (const uint8_t k : c) if (k > MOST_OF_TYPE) return false;
+    const int n = in_all(c);
+    return n >= 1 && n <= MOST_IN_ALL;
+}
+/// A type's place in that order, or -1.
+inline int type_of(std::string_view name) {
+    for (int i = 0; i < mapgen::HangarSite::SPOTS; ++i)
+        if (HANGAR_LINE[i].name == name) return i;
+    return -1;
+}
 /// On the game's map every machine starts before its own door of the hangar, facing out, all with their backs in one line;
 /// on the browser's (the parity tests, --browser-map) where the browser has it.
 inline Spot spot(std::string_view name, const Spot& browser) {
@@ -165,9 +201,10 @@ inline Mat4 at(const Vec3& p) {
 
 /// The fleet of main.ts at its spawn spots on `t` (anything with height_at(x, z)), models from `models`; the native game's
 /// own machines, whose models the browser does not have, from `own` (in the app they are all in one directory). `only`: that
-/// machine alone.
+/// machine alone; else those `counts` has any of, one each (Driven::add_copy makes the others).
 template <class Terrain>
-std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, const std::string& own, const std::string& only = "") {
+std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, const std::string& own, const std::string& only = "",
+                                   const Counts& counts = one_of_each()) {
     using namespace fleet_detail;
     constexpr double PI = std::numbers::pi;
     auto owned = std::make_unique<Fleet>();
@@ -175,7 +212,11 @@ std::unique_ptr<Fleet> build_fleet(const Terrain& t, const std::string& models, 
     auto place = [&](const std::string& name, Rig& rig, const Mat4& root) { f.placed.push_back({name, &rig, root}); };
     auto failed = [&](const std::string& name, const std::string& err) { f.errors.push_back(name + ": " + err); };
     auto h = [&](double x, double z) { return double(t.height_at(x, z)); };
-    auto want = [&](std::string_view name) { return only.empty() || only == name; };
+    auto want = [&](std::string_view name) {
+        if (!only.empty()) return only == name;
+        const int k = type_of(name);
+        return k < 0 || counts[size_t(k)] > 0;
+    };
     std::string err;
 
     // Excavator: RIDE_HEIGHT + 0.3 above the ground.

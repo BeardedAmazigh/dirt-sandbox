@@ -131,6 +131,7 @@ jobs:
           cp native/build/smoke_cliffs.bmp ci_cliffs_frame.bmp
           cp native/build/smoke_garage_ui.bmp ci_garage_ui.bmp
           cp native/build/smoke_garage_splash.bmp ci_splash.bmp
+          cp native/build/smoke_room_ui.bmp ci_room_ui.bmp
           cp native/build/smoke_lake.bmp ci_lake_frame.bmp
           cp native/build/smoke_map_ui.bmp ci_map_ui.bmp
           cp native/build/smoke_mission_ui.bmp ci_mission_ui.bmp
@@ -237,7 +238,7 @@ jobs:
             -Dir "$(cygpath -w "$RUNNER_TEMP")\\dsn_install"
           tag=native-preview
           notes="Native engine preview from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}: the game's world and 3D view, the excavator, loaders, dozers, grader, dump trucks and cars driving (docs/NATIVE_PHASE6.md). ci_smoke_frame.bmp, ci_machines_frame.bmp and ci_driving_frame.bmp are the CI smoke runs' last frames (software GPU). Install: DirtSandboxNative-Setup.exe (for your Windows account, no administrator rights; Start menu and desktop shortcuts; uninstall from Installed apps). Or without installing: download dirt-native-windows.zip, unzip, run dirt_native.exe."
-          nets=$(ls ci_net_*.bmp ci_splash.bmp 2>/dev/null || true)
+          nets=$(ls ci_net_*.bmp ci_room_ui.bmp ci_splash.bmp 2>/dev/null || true)
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_dozer72_ui.bmp ci_breaker_ui.bmp ci_handler_ui.bmp ci_sorting_ui.bmp ci_walker_ui.bmp ci_fall_frame.bmp ci_ridge_frame.bmp ci_cliffs_frame.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp ci_save_ui.bmp $nets --clobber
             gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"
@@ -264,12 +265,12 @@ jobs:
       - name: Views
         shell: pwsh
         run: |
-          ctest --test-dir native/build -C Release --output-on-failure --timeout 2400 -j 2 --verbose -R "app_smoke_(breaker|walker|net)$"
+          ctest --test-dir native/build -C Release --output-on-failure --timeout 2400 -j 2 --verbose -R "app_smoke_(breaker|room|net)$"
           Add-Type -AssemblyName System.Drawing
           $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
           $q = New-Object System.Drawing.Imaging.EncoderParameters 1
           $q.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 72L
-          foreach ($n in 'breaker', 'walker', 'net_host', 'net_guest') {
+          foreach ($n in 'breaker', 'room', 'net_host', 'net_guest') {
             $f = "native/build/smoke_${n}_ui.bmp"
             if (-not (Test-Path $f)) { continue }
             $a = [System.Drawing.Image]::FromFile((Resolve-Path $f))
