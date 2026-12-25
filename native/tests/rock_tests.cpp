@@ -622,10 +622,14 @@ struct Handler {
     double lean() { const auto& w = m.rig.rig.at(m.rig.tool_node()).world; return std::acos(std::clamp(w.e[5], -1.0, 1.0)) * D; }
     /// Boom down till the grapple's middle is `h` over the ground (or it stands on something).
     void down(double h, double limit = 12) {
-        for (int k = 0; k < int(limit * 10); ++k) {
+        double lowest = 1e9;
+        for (int k = 0, still = 0; k < int(limit * 10); ++k) {
             const auto p = at();
             const double over = p.y - g.world->terrain().height_at(p.x, p.z) - h;
             if (over < 0.03) break;
+            still = p.y < lowest - 0.02 ? 0 : still + 1;  // it stands on something: leaning on, it would shove a boulder aside
+            lowest = std::min(lowest, p.y);
+            if (still > 8) break;
             g.run(0.1, {.boom = -std::clamp(over, 0.15, 1.0)});
         }
     }
