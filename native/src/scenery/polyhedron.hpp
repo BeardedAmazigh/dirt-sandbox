@@ -285,6 +285,18 @@ struct RockSolid {
     /// Its cells in groups that hold together.
     std::vector<std::vector<solid::Poly>> pieces() const {
         std::vector<int> group(cells.size(), -1);
+        struct Box { solid::V lo{1e9, 1e9, 1e9}, hi{-1e9, -1e9, -1e9}; };
+        std::vector<Box> box(cells.size());
+        for (size_t i = 0; i < cells.size(); ++i)
+            for (const auto& p : cells[i].v) {
+                box[i].lo = {std::min(box[i].lo.x, p.x), std::min(box[i].lo.y, p.y), std::min(box[i].lo.z, p.z)};
+                box[i].hi = {std::max(box[i].hi.x, p.x), std::max(box[i].hi.y, p.y), std::max(box[i].hi.z, p.z)};
+            }
+        auto apart = [&](size_t a, size_t b) {
+            constexpr double E = 3e-3;
+            const Box &p = box[a], &q = box[b];
+            return p.lo.x > q.hi.x + E || q.lo.x > p.hi.x + E || p.lo.y > q.hi.y + E || q.lo.y > p.hi.y + E || p.lo.z > q.hi.z + E || q.lo.z > p.hi.z + E;
+        };
         std::vector<std::vector<solid::Poly>> out;
         for (size_t s = 0; s < cells.size(); ++s) {
             if (group[s] >= 0) continue;
@@ -296,7 +308,7 @@ struct RockSolid {
                 todo.pop_back();
                 out.back().push_back(cells[a]);
                 for (size_t b = 0; b < cells.size(); ++b) {
-                    if (group[b] >= 0) continue;
+                    if (group[b] >= 0 || apart(a, b)) continue;
                     double area = 0;
                     for (const auto& fa : cells[a].f) for (const auto& fb : cells[b].f) area += solid::shared(cells[a], fa, cells[b], fb);
                     if (area < 2e-3) continue;

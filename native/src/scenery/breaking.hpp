@@ -1,8 +1,8 @@
 // Breaking rock (the native game's own; the browser has none): what the rock breaker's blows do. A blow breaks rock only where
 // the chisel's point touches it, and nothing is lost: the pieces' volumes add up to what broke.
 //   - a loose boulder, a piece of rock, a big bedded rock: solids (polyhedron.hpp). A few blows on one spot break a chunk out
-//     round the point, which falls apart into up to three pieces; the rock keeps the notch, and what no longer holds to it
-//     comes away. A small one splits across, through the point. A bedded rock's rest stays in the ground;
+//     round the point, which falls apart into pieces of CHUNK at the most; the rock keeps the notch, and what no longer holds
+//     to it comes away, in such pieces too. A small one splits across, through the point. A bedded rock's rest stays in the ground;
 //   - bare rock in the ground (TerrainT's rock layer, which no machine digs): each blow crushes a small bowl a few centimetres
 //     deeper round the point, and what is broken out lies there as pieces of rock.
 // The pieces are Boulders' (boulders.hpp): bodies with a hull of their own that every machine's tools push and carry, and
@@ -26,14 +26,16 @@ namespace scenery {
 class Breaking {
 public:
     /// Smallest and biggest piece broken out of the ground (its size, m), and the volume of a rock too small to split (m³).
-    static constexpr double PIECE_MIN = 0.13, PIECE_MAX = 0.5, SPLITS = 0.012;
+    static constexpr double PIECE_MIN = 0.13, PIECE_MAX = 0.32, SPLITS = 0.012;
     /// A rock's volume over the cube of its size: about, over the pack's shapes.
     static constexpr double VOLUME = 2.8;
     static constexpr double REACH = 0.42, DEEP = 0.2, MOST = 0.045;  // a blow's bowl in the ground: its radius, how much deeper at its middle (m); the most it breaks (m³)
     static constexpr double TOUCH = 0.1;   // the chisel's point is on a rock this near it (m)
     static constexpr double SPOT = 0.3;    // blows this near each other work on one spot (m)
+    static constexpr double CHUNK = 0.1;   // the biggest piece that comes off a rock (m³)
     static constexpr double CRUMB = 6e-4;  // too little for a piece of its own (m³)
-    static constexpr size_t CELLS = 26;    // a rock cut into more cells than this falls in two
+    static constexpr size_t CELLS = 26, CELLS_GROUND = 90;  // a loose rock, and one in the ground, cut into more cells than this sheds its smallest
+    static constexpr double FALLS = 1.2;   // a part this big (m³) that nothing holds any more falls to pieces; a bigger one stays a rock of its own
 
     /// Rock broken out of the ground so far (m³), pieces made, chunks broken off or rocks split.
     double broken = 0;
@@ -161,7 +163,7 @@ private:
         V down = way;
         down.apply_quaternion(three::Quat{-turn.x, -turn.y, -turn.z, turn.w});
         std::vector<RockSolid> off;
-        RockSolid rest = break_at(std::move(shape), local, normal, solid::unit(down), off);
+        RockSolid rest = break_at(std::move(shape), local, normal, solid::unit(down), ground ? CELLS_GROUND : CELLS, off);
         // What is left: the biggest part stays (in the ground, if it was); others come away.
         auto parts = rest.pieces();
         std::vector<RockSolid> left;
@@ -173,8 +175,14 @@ private:
             off[0].measure();
             left.pop_back();
         }
+        // Nothing big comes away whole.
+        for (size_t k = left.size(); k-- > 0;)
+            if (left[k].volume > CHUNK && left[k].volume < FALLS && (k > 0 || (ground && left[k].volume <= 0.15))) {
+                off.push_back(std::move(left[k]));
+                left.erase(left.begin() + long(k));
+            }
         for (size_t k = 0; k < left.size(); ++k) {
-            const bool stays = ground && k == 0 && left[k].volume > 0.15;
+            const bool stays = ground && left[k].volume > 0.15;
             place(std::move(left[k]), pose, turn, vel, variant, colour, stays, {0, 0, 0});
         }
         V out = normal;
@@ -192,14 +200,60 @@ private:
                 for (auto& c : apart.back().cells) apart[0].cells.push_back(std::move(c));
                 apart.pop_back();
             }
-            for (auto& r : apart) place(std::move(r), pose, turn, vel, variant, colour, false, push);
+            for (auto& r : apart) {
+                std::vector<RockSolid> bits;
+                shatter(std::move(r), bits);
+                for (auto& b : bits) place(std::move(b), pose, turn, vel, variant, colour, false, push);
+            }
         }
         if (on_break) on_break(p, chunk);
         return true;
     }
 
+    /// Cut in two by a plane through `at`, nearer the middle if that leaves too little on one side.
+    static std::pair<RockSolid, RockSolid> in_two(const RockSolid& r, V at, const V& n, double least) {
+        using namespace solid;
+        const V mid = r.centre();
+        std::pair<RockSolid, RockSolid> best;
+        for (int k = 0; k < 6; ++k) {
+            best = {};
+            for (const auto& c : r.cells) {
+                auto [a, b] = cut(c, {n, dot(n, at)});
+                if (!a.empty()) best.first.cells.push_back(std::move(a));
+                if (!b.empty()) best.second.cells.push_back(std::move(b));
+            }
+            best.first.measure();
+            best.second.measure();
+            if (std::min(best.first.volume, best.second.volume) > least * r.volume) break;
+            at = add(at, sub(mid, at), 0.35);
+        }
+        if (std::min(best.first.volume, best.second.volume) < std::max(0.03 * r.volume, CRUMB)) best = {};
+        return best;
+    }
+    /// Into pieces of CHUNK at the most, across their length, some smaller than others.
+    void shatter(RockSolid r, std::vector<RockSolid>& out) {
+        using namespace solid;
+        std::vector<RockSolid> todo;
+        todo.push_back(std::move(r));
+        for (int guard = 0; !todo.empty() && guard < 400; ++guard) {
+            RockSolid k = std::move(todo.back());
+            todo.pop_back();
+            if (k.volume <= CHUNK) { out.push_back(std::move(k)); continue; }
+            const V mid = k.centre();
+            V longest{1, 0, 0};
+            double most = 0;
+            for (const auto& c : k.cells) for (const auto& v : c.v) if (const double l = len(sub(v, mid)); l > most) { most = l; longest = sub(v, mid); }
+            const V n = unit(add(unit(longest), V{r_() - 0.5, r_() - 0.5, r_() - 0.5}, 0.6));
+            auto [a, b] = in_two(k, add(mid, n, (r_() - 0.5) * 0.5 * most), n, 0.2);
+            if (a.cells.empty() || b.cells.empty()) { todo.push_back(std::move(k)); continue; }  // another way, then
+            todo.push_back(std::move(a));
+            todo.push_back(std::move(b));
+        }
+        for (auto& k : todo) out.push_back(std::move(k));
+    }
+
     /// Breaks `s` at its point `p` (its surface's normal there, the way the chisel goes): the chunk's parts into `off`, the rest given back.
-    RockSolid break_at(RockSolid s, const V& p, const V& normal, const V& way, std::vector<RockSolid>& off) {
+    RockSolid break_at(RockSolid s, const V& p, const V& normal, const V& way, size_t most_cells, std::vector<RockSolid>& off) {
         using namespace solid;
         const double whole = s.volume;
         auto turned = [&](const V& n, double by) { return unit(V{n.x + (r_() - 0.5) * by, n.y + (r_() - 0.5) * by, n.z + (r_() - 0.5) * by}); };
@@ -208,26 +262,7 @@ private:
             const V u = unit(cross(std::fabs(n.x) < 0.7 ? V{1, 0, 0} : V{0, 1, 0}, n)), w = cross(n, u);
             return add(mul(u, std::cos(a)), w, std::sin(a));
         };
-        /// Cut in two by a plane through `at`, nearer the middle if that leaves too little on one side.
-        auto in_two = [&](const RockSolid& r, V at, const V& n, double least) {
-            const V mid = r.centre();
-            std::pair<RockSolid, RockSolid> best;
-            for (int k = 0; k < 6; ++k) {
-                best = {};
-                for (const auto& c : r.cells) {
-                    auto [a, b] = cut(c, {n, dot(n, at)});
-                    if (!a.empty()) best.first.cells.push_back(std::move(a));
-                    if (!b.empty()) best.second.cells.push_back(std::move(b));
-                }
-                best.first.measure();
-                best.second.measure();
-                if (std::min(best.first.volume, best.second.volume) > least * r.volume) break;
-                at = add(at, sub(mid, at), 0.35);
-            }
-            if (std::min(best.first.volume, best.second.volume) < std::max(0.03 * r.volume, CRUMB)) best = {};
-            return best;
-        };
-        if (whole < 0.09 || s.cells.size() > CELLS) {
+        if (whole < CHUNK) {
             // Split across its length, so that its parts are blocks, not splinters; near the point.
             const V mid = s.centre();
             V longest = across(way, r_() * 6.2832);
@@ -272,11 +307,22 @@ private:
         chunk.measure();
         rest.measure();
         if (chunk.cells.empty()) return s;
+        // A rock full of cracks sheds its smallest parts, those that are left touching each other in one.
+        if (rest.cells.size() > most_cells) {
+            std::stable_sort(rest.cells.begin(), rest.cells.end(), [](const Poly& a, const Poly& b) { return a.volume() > b.volume(); });
+            RockSolid shed;
+            shed.cells.assign(std::make_move_iterator(rest.cells.begin() + long(most_cells)), std::make_move_iterator(rest.cells.end()));
+            rest.cells.resize(most_cells);
+            shed.measure();
+            rest.measure();
+            off.push_back(std::move(shed));
+        }
+        const size_t shed = off.size();
         // The chunk falls apart, small and big.
         off.push_back(std::move(chunk));
-        for (int k = 0; k < 2 && off.size() < 3; ++k) {
-            size_t big = 0;
-            for (size_t i = 0; i < off.size(); ++i) if (off[i].volume > off[big].volume) big = i;
+        for (int k = 0; k < 2; ++k) {
+            size_t big = shed;
+            for (size_t i = shed; i < off.size(); ++i) if (off[i].volume > off[big].volume) big = i;
             if (off[big].volume < 0.03 || (k > 0 && r_() < 0.4)) break;
             const V mid = off[big].centre();
             const V at = add(mid, V{r_() - 0.5, r_() - 0.5, r_() - 0.5}, deep * 0.5);

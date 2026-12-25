@@ -350,7 +350,7 @@ endforeach()
 # Hard rock: broken by the rock breaker, scooped up, carried and tipped; and the machines' way back to the hangar.
 add_executable(dirt_rock_tests tests/rock_tests.cpp)
 target_link_libraries(dirt_rock_tests PRIVATE dirt_sim dirt_models)
-foreach(part breaker chisel ridge scoop slew haul hangar grapple sorting)  # one test each, so they run side by side
+foreach(part breaker chisel chunks ridge scoop slew haul hangar grapple sorting)  # one test each, so they run side by side
   add_test(NAME rock_${part} COMMAND dirt_rock_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --only ${part})
 endforeach()
 add_executable(dirt_excavator90_tests tests/excavator90_tests.cpp)

@@ -1,6 +1,6 @@
 // Hard rock in the game (scenery/breaking.hpp): no machine digs it, the rock breaker breaks it into pieces of every size,
 // buckets scoop them up and trucks carry and tip them; and each machine goes back to the hangar (Driven::to_hangar).
-// Usage: dirt_rock_tests <the game's own models' dir> <the other models' dir> [--verbose] [--only breaker|chisel|ridge|scoop|slew|haul|hangar|grapple|sorting]
+// Usage: dirt_rock_tests <the game's own models' dir> <the other models' dir> [--verbose] [--only breaker|chisel|chunks|ridge|scoop|slew|haul|hangar|grapple|sorting]
 #include "core/jobs.hpp"
 #include "machines/driven.hpp"
 #include "machines/fleet.hpp"
@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -157,7 +158,7 @@ void breaker(Game& g) {
     expect(g.breaking->pieces > 6, "pieces of rock lying there", g.breaking->pieces);
     double small_ = 9, big = 0;
     for (size_t i = had; i < g.boulders->items.size(); ++i) { small_ = std::min(small_, g.boulders->items[i].size); big = std::max(big, g.boulders->items[i].size); }
-    expect(small_ < 0.25 && big > 0.3 && big / small_ > 1.7, "from the smallest to the biggest (radius, x)", big / small_);
+    expect(small_ < 0.25 && big <= scenery::Breaking::PIECE_MAX * 1.3 && big / small_ > 1.4, "from the smallest to the biggest (radius, x)", big / small_);
     const double up = m.root.e[5];
     expect(up > 0.95, "the machine stands (cos of its tilt)", up);
     expect(std::fabs(g.breaking->made + g.breaking->owed() - g.breaking->broken) < 1e-6, "its pieces add up to it (m3)", g.breaking->made + g.breaking->owed());
@@ -315,6 +316,95 @@ void chisel(Game& g) {
     for (const auto& i : B.items) if (i.fixed) { ++held; rest = i.solid->volume; }
     expect(held == 1 && rest / was > 0.6, "the rest of it stays in the ground (share)", rest / was);
     expect(std::fabs(total() - before - was) < 1e-6 * was, "no rock is lost of it (m3)", total() - before - was);
+}
+
+/// Rocks of every shape and size struck all over, bedded and loose: what comes off is never a big block of its own.
+void chunks(Game& g) {
+    std::printf("what comes off big rocks\n");
+    auto& T = g.world->terrain();
+    auto& B = *g.boulders;
+    scenery::Rng r(77);
+    uint32_t first = 0;  // the ids from here on are this test's
+    for (const auto& it : B.items) first = std::max(first, it.id + 1);
+    // Bedded ones, the biggest first, each struck from above and from its sides till little of it stands.
+    std::vector<size_t> order;
+    for (size_t i = 0; i < g.rocks->placed.size(); ++i) order.push_back(i);
+    auto was = [&](size_t i) { return B.unit_volume(g.rocks->placed[i].variant) * std::pow(g.rocks->placed[i].size, 3); };
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return was(a) > was(b); });
+    double worst = 0, worst_of = 0, lost = 0, slowest = 0;
+    int breaks = 0, over = 0, most = 0, blows = 0;
+    size_t cells = 0;
+    auto loose_ones = [&] { std::map<uint32_t, bool> v; for (const auto& it : B.items) v[it.id] = !it.fixed; return v; };
+    auto bedded = [&] { double v = 0; for (size_t i = 0; i < g.rocks->placed.size(); ++i) if (!g.rocks->gone[i]) v += was(i); return v; };
+    // One blow on the rock at (x, y, z), `reach` big, from a side: true when it broke.
+    auto blow = [&](const three::Vec3& mid, double reach, const three::Vec3& from, double of) {
+        const auto before = loose_ones();
+        const int split = g.breaking->split;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (double d = reach * 1.6; d > 0; d -= 0.04) {
+            const three::Vec3 at{mid.x + from.x * d, mid.y + from.y * d, mid.z + from.z * d};
+            if (g.breaking->strike(T, at, {-from.x, -from.y, -from.z})) break;
+        }
+        ++blows;
+        if (g.breaking->split == split) return;
+        slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        ++breaks;
+        // New ones that lie loose came off; of a loose rock, all but what is left of it, the biggest.
+        std::vector<double> fresh;
+        for (const auto& it : B.items) if (!before.count(it.id)) { if (!it.fixed) fresh.push_back(B.volume(it)); cells = std::max(cells, it.solid ? it.solid->cells.size() : 0); }
+        std::sort(fresh.begin(), fresh.end(), [](double a, double b) { return a > b; });
+        bool loose = false;  // (a boulder of the map's may lie in the way of the blow)
+        for (const auto& [id, was_loose] : before)
+            if (was_loose && std::none_of(B.items.begin(), B.items.end(), [&](const auto& it) { return it.id == id; })) loose = true;
+        if (loose && !fresh.empty()) fresh.erase(fresh.begin());
+        most = std::max(most, int(fresh.size()));
+        if (verbose && !fresh.empty() && fresh[0] > 0.12) std::printf("    of %.2f m3: %.2f came off, %zu parts\n", of, fresh[0], fresh.size());
+        if (!fresh.empty() && fresh[0] > scenery::Breaking::CHUNK * 1.0001) ++over;
+        if (!fresh.empty() && fresh[0] > worst) { worst = fresh[0]; worst_of = of; }
+    };
+    auto total = [&] { double v = -g.breaking->made;  /* (a blow beside it crushes the ground's own rock) */ for (const auto& it : B.items) v += B.volume(it); return v; };
+    for (size_t n = 0; n < 24 && n < order.size(); ++n) {
+        const size_t i = order[n * std::max<size_t>(1, order.size() / 60)];
+        const auto q = g.rocks->placed[i];
+        const double of = was(i), had = total() + bedded();
+        three::Vec3 way{0, 1, 0};
+        for (int k = 0; k < 120; ++k) {
+            if (k % 5 == 0) {
+                const double a = r() * 6.2832, up = 0.25 + 0.75 * r();
+                way = {std::cos(a) * std::sqrt(1 - up * up), up, std::sin(a) * std::sqrt(1 - up * up)};
+            }
+            blow({q.x, q.y, q.z}, q.size * 1.8, way, of);
+        }
+        lost = std::max(lost, std::fabs(total() + bedded() - had));
+        if (verbose) std::printf("    rock %zu of %.2f m3: %.4f lost, %zu items\n", i, of, had - total() - bedded(), B.items.size());
+        while (!B.items.empty() && B.items.back().solid) B.remove(B.items.size() - 1);
+    }
+    // Loose boulders of every size, struck the same way.
+    for (const double size : {0.5, 0.8, 1.1, 1.4}) {
+        constexpr double CX = 60, CZ = 42;
+        const auto* it = B.chip(CX, T.height_at(CX, CZ) + size * 1.1, CZ, size, 0, 0, 0);
+        const double of = B.volume(*it), had = total();
+        g.run(2);
+        for (int k = 0; k < 90; ++k) {
+            size_t big = B.items.size();
+            double v = scenery::Breaking::CHUNK;
+            for (size_t i = 0; i < B.items.size(); ++i)
+                if (!B.items[i].fixed && B.items[i].id >= first && B.volume(B.items[i]) > v) { v = B.volume(B.items[i]); big = i; }
+            if (big == B.items.size()) break;
+            const float* p = &B.read_poses()[big * 7];
+            const double a = double(k / 4) * 2.4;
+            blow({p[0], p[1], p[2]}, size * 1.8, {std::cos(a) * 0.6, 0.8, std::sin(a) * 0.6}, of);
+            if (k % 4 == 3) g.run(0.1);
+        }
+        lost = std::max(lost, std::fabs(total() - had));
+        while (!B.items.empty() && B.items.back().id >= first) B.remove(B.items.size() - 1);
+    }
+    expect(breaks > 200, "breaks looked at", breaks);
+    std::printf("    the biggest rock %.2f m3; at most %zu cells in one, %d parts in one break, the slowest break %.1f ms\n", was(order[0]), cells, most, slowest);
+    expect(over == 0, "breaks that let a big block go", over);
+    expect(worst <= scenery::Breaking::CHUNK * 1.0001, "the biggest that came off (m3)", worst);
+    expect(lost < 1e-6, "no rock is lost (m3)", lost);
+    (void)worst_of;
 }
 
 /// The ridge across the canal's way (mapgen's ridge_depth), broken from the river's side of it.
@@ -929,6 +1019,7 @@ int main(int argc, char** argv) try {
     Game g(jobs, own, models);
     if (only.empty() || only == "breaker") breaker(g);
     if (only.empty() || only == "chisel") chisel(g);
+    if (only.empty() || only == "chunks") chunks(g);
     if (only.empty() || only == "ridge") ridge(g);
     if (only.empty() || only == "scoop") scoop(g);
     if (only.empty() || only == "slew") slew(g);
