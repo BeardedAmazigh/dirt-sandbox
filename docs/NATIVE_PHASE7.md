@@ -22,7 +22,7 @@ own with `ctest -L <label>`:
 
 | Label | Meaning | Tests |
 |---|---|---|
-| `parity` | The browser's own results, recorded from its code (`tests/reference/`), matched bit for bit where the order of operations is kept, or to a stated tolerance where the GPU decides it | ffi, slump, water, terrain, mapgen, water_init, ground_colour, forest, js_pow, js_math, machines, rocks, colliders, grains, grains_mirror, driving, excavator, boulders, trees, props, walker, dozer, loader, grader, backhoe, crane, recovery, transporter, sim_world, gpu_water, gpu_grains |
+| `parity` | The browser's own results, recorded from its code (`tests/reference/`), matched bit for bit where the order of operations is kept, or to a stated tolerance where the GPU decides it | ffi, slump, water, terrain, mapgen, water_init, ground_colour, forest, js_pow, js_math, machines, rocks, colliders, grains, grains_mirror, driving, excavator, boulders, trees, props, dozer, loader, grader, backhoe, crane, recovery, transporter, sim_world, gpu_water, gpu_grains |
 | `invariants` | Physics that must hold whatever the reference says | slump, water, grains, grains_mirror, loader, sim_world, gpu_slump, gpu_water, gpu_grains, gpu_world |
 | `gpu` | Direct3D 12: WARP in CI, a real GPU with `--hardware` | gpu, gpu_slump, gpu_water, gpu_grains, gpu_world (and the two benchmarks) |
 | `unit` | The engine's own pieces | render, metrics, audio, world, gpu |

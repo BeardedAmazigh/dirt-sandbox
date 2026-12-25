@@ -98,7 +98,7 @@ int main(int argc, char** argv) {
                 q.set_from_unit_vectors(three::Vec3{0, 1, 0}, n.normalize());
                 turn.set_from_axis_angle(three::Vec3{0, 1, 0}, at.yaw);
                 q.multiply(turn);
-                const float p[7] = {float(at.x), float(T.height_at(at.x, at.z) + (e.excavator && e.name == "walker" ? 3.6 : 1.0)), float(at.z), float(q.x), float(q.y), float(q.z), float(q.w)}, still[6] = {};
+                const float p[7] = {float(at.x), float(T.height_at(at.x, at.z) + (e.name == "walker" ? 2.6 : 1.0)), float(at.z), float(q.x), float(q.y), float(q.z), float(q.w)}, still[6] = {};
                 (void)W.physics().set_poses(std::span(&body, 1), p, true);
                 (void)W.physics().set_velocities(std::span(&body, 1), still, true);
                 m.machine->restored();
@@ -153,9 +153,7 @@ int main(int argc, char** argv) {
             s.skate = std::sqrt(s.skate / std::max(1, n));
             s.sway = std::sqrt(s.sway / std::max(1, m_n));
             s.rock = std::sqrt(s.rock / std::max(1, rock_n));
-            // (The walking excavator goes from foot to foot, its body high above them: it may lean a little, not fall.)
-            const bool walks = e.name == "walker";
-            const double skate_most = walks ? 0.6 : 0.12, sway_most = 0.05, creep_most = walks ? 0.3 : 0.03;
+            const double skate_most = 0.12, sway_most = 0.05, creep_most = 0.03;
             float p[7];
             (void)W.physics().read_poses(std::span(&body, 1), p);
             three::Vec3 stands{0, 1, 0};

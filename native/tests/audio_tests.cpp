@@ -62,11 +62,11 @@ int main(int argc, char** argv) {
 
     std::vector<float> buf;
     // A busy site: every machine, the excavator driven hard and biting, the truck backing up and tipping, the
-    // walker stepping, grains pouring and landing, splashes, the river near.
+    // walker driving, grains pouring and landing, splashes, the river near.
     {
         std::vector<Voice> voices;
         for (const char* n : NAMES) voices.push_back(voice_of(n));
-        CHECK(voices[0].tracks && voices[6].truck && voices[14].legs && voices[8].wheels && voices[8].base == 45);
+        CHECK(voices[0].tracks && voices[6].truck && voices[14].tracks && voices[8].wheels && voices[8].base == 45);
         SoundSystem s(bank, voices, 7);
         std::vector<MachineState> ms(voices.size());
         for (size_t i = 0; i < ms.size(); ++i) ms[i].pos = {double(i) * 6 - 40, 0, 10};
@@ -88,7 +88,8 @@ int main(int argc, char** argv) {
             auto& tr = ms[6];
             tr.vel = {0, 0, -1.5}; tr.fwd = {0, 0, 1}; tr.tip_vel = 0.2;
             auto& wk = ms[14];
-            wk.feet_planted = {uint8_t((k / 20) % 2), uint8_t((k / 20 + 1) % 2), 1, 0};
+            wk.belts = {1.5, 1.5};
+            wk.shoe_pitch = 0.237;
             auto& car = ms[12];
             car.vel = {t < 4 ? 5.0 : 0.0, 0, 0};
             std::vector<Splash> sp;

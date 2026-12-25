@@ -1,7 +1,7 @@
 // The machines that drive in the app, every one of the Fleet's: the excavator (6.5c-1, excavator.hpp), the wheel
 // loader, the backhoe loader and the motor grader (6.5c-3), the two dozers (6.5c-2), the two dump trucks and two
 // cars on their chassis (6.5b), the two truck cranes, the recovery crane, the transporter and the walking
-// excavator (6.5d: crane.hpp, recovery.hpp, transporter.hpp, legs.hpp), at the Fleet's spawn spots and in the
+// excavator (6.5d: crane.hpp, recovery.hpp, transporter.hpp, track_modules.hpp), at the Fleet's spawn spots and in the
 // browser's order (main.ts), stepped where the browser steps its machines (the active machine takes the player's
 // controls, the others an idle input; the excavator is the active one at the start, as in the browser), and
 // their Fleet placements (hook blocks and the trailer included) moved to their bodies each frame. They share one
@@ -341,10 +341,10 @@ public:
     }
 
     /// A machine set down somewhere, facing `yaw` (the scripted runs').
-    void put(std::string_view name, double x, double z, double yaw, const sim::World::Terrain& terrain) {
+    void put(std::string_view name, double x, double z, double yaw, const sim::World::Terrain& terrain, double over = 1) {
         for (auto& e : list_) {
             if (e.name != name) continue;
-            const float p[7] = {float(x), float(terrain.height_at(x, z) + 1), float(z), 0, float(std::sin(yaw / 2)), 0, float(std::cos(yaw / 2))};
+            const float p[7] = {float(x), float(terrain.height_at(x, z) + over), float(z), 0, float(std::sin(yaw / 2)), 0, float(std::cos(yaw / 2))};
             (void)phys_.set_poses(std::span(&e.machine->body, 1), p, true);
             e.machine->restored();
             e.start = {x, double(p[1]), z};
@@ -387,8 +387,29 @@ public:
         s.travel_scale = 1.3;
         return game_excavator(s);
     }
-    /// main.ts WALKER_SPEC.
-    static ExcavatorSpec walker_spec() { return game_excavator({"WALKING EXCAVATOR", "STRIDER", 100000, 12000, 640000, 480000, 65}); }
+    /// The Walker Mk II, the four-track industrial excavator: the walker's 100 t and its arm (main.ts WALKER_SPEC) on four sprung
+    /// track modules of 6.5 t. The chassis carries the engine's and the counterweight's mass low: 2.3 m up in all.
+    static ExcavatorSpec walker_spec() {
+        ExcavatorSpec s{"WALKER MK II", "FOUR-TRACK", 100000, 12000, 640000, 480000, 65};
+        ExcavatorBuild& b = s.build;
+        b.drive = 114.0 / 26 / 2;  // of each module's motor: as strong for the weight as the EX-22's two
+        b.grip_ease = 4;
+        b.frame_mass = 6500;
+        b.car_mass = 49000;
+        b.house_mass = 25000;
+        b.car_y = -0.66;
+        b.car_half[0] = 1.5;
+        b.car_half[1] = 3.5;
+        b.house_half[0] = 2.55;
+        b.house_half[1] = 1.875;
+        b.house_half[2] = 3;
+        b.house_at[0] = 3.15;
+        b.house_at[1] = -1.275;
+        b.bucket_scale = 1.5;
+        b.belly_y = -1.2;
+        b.belly_scale = 2.1;
+        return game_excavator(s);
+    }
     /// The heavy excavator: 90 t with its arm (17 t) and bucket (5 t). As far as its joints go nothing of the arm touches
     /// (art/HeavyExcavator_90T checks it); everything moves slower than the EX-22's.
     static ExcavatorSpec excavator90_spec() {

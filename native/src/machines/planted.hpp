@@ -41,7 +41,7 @@ inline void plant(dirt::Physics& phys, DirtBody body, const Bearing& b, const St
     // Friction: a little over the soil's own, for the lugs' bite.
     const double mu = 1.25 * b.grip / b.load, hold = mu * held * G * dt;
     const double side = -std::clamp(across - fall * s.right.y, -hold, hold);
-    const double along = s.walks ? std::clamp(s.pace - (u - fall * s.fwd.y), -hold, hold) : s.parked ? -std::clamp(u - fall * s.fwd.y, -0.9 * hold, 0.9 * hold) : 0;
+    const double along = s.parked ? -std::clamp(u - fall * s.fwd.y, -0.9 * hold, 0.9 * hold) : 0;
     double want = s.turn;
     if (!s.tracks) {
         const double most = mu * G / std::max(0.5, std::fabs(u));  // the tightest turn the tyres can hold at this speed
@@ -54,11 +54,6 @@ inline void plant(dirt::Physics& phys, DirtBody body, const Bearing& b, const St
     Vec3 rocking = w;
     const double stays = std::exp(-dt * s.settle * std::min(1.0, held));
     rocking.add_scaled(s.up, -yaw).multiply_scalar(stays);
-    if (s.walks) {
-        Vec3 level;
-        level.cross_vectors(s.up, Vec3{0, 1, 0}).multiply_scalar(2.5);
-        rocking.add_scaled(level, 1 - stays);
-    }
     w = rocking;
     w.add_scaled(s.up, turned);
     const float d[6] = {float(v.x), float(v.y), float(v.z), float(w.x), float(w.y), float(w.z)};

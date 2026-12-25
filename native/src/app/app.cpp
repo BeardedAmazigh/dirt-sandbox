@@ -549,6 +549,7 @@ std::expected<void, std::string> App::init_world() {
         breaking_->on_break = [this](const three::Vec3& at, double volume) { throw_chips(at, volume); };
         for (const auto& e : driven_->entries()) wire_breaker(e);
         if (opt_.drive && opt_.machine == "breaker") driven_->put("breaker", -187, -235, 0, sim_->terrain());  // before a wall of rock
+        if (opt_.drive && opt_.machine == "walker") driven_->put("walker", 32, 144, std::numbers::pi / 2, sim_->terrain(), machines::walker2::GROUND + 0.1);  // a meadow, to be heaped
     }
     // The stones the machines turn up come out as boulders; the grains report the native soil buckets cut.
     if (driven_ && boulders_) {
@@ -933,6 +934,13 @@ int App::run() {
                         }
                     }
         }
+        if (opt_.smoke_frames && opt_.drive && opt_.machine == "walker" && frames_ == 5) {  // heaps before it, each under one side
+            for (int k = 0; k < 7; ++k)
+                for (int i = 0; i < 40; ++i) {
+                    const double a = i * 2.399963, r = 0.9 * std::sqrt((i + 0.5) / 40);
+                    sim_->terrain().deposit_at(40 + k * 2.6 + r * std::cos(a), 144 + (k % 2 ? 2.6 : -2.6) + r * std::sin(a), 0.035);
+                }
+        }
         if (opt_.smoke_frames && opt_.drive && opt_.machine == "rock handler" && boulders_ && frames_ >= 120 && frames_ < 134) {  // what it is to take
             const auto& x = *driven_->active().excavator;
             const auto& at = x.rig.rig.at(x.rig.tool_node()).world;
@@ -1061,6 +1069,15 @@ void App::read_keys() {
             handling_ = true;
             controls_.aux1 = 1;
         }
+        return;
+    }
+    if (opt_.drive && driven_->active().name == "walker") {  // over the heaps, its arm lifted clear of them
+        help_ = false;
+        const auto& x = *driven_->active().excavator;
+        auto lever = [](double to, double rad) { return std::clamp((to - rad * 180 / std::numbers::pi) / 4, -1.0, 1.0); };
+        controls_ = {};
+        controls_.boom = lever(35, x.boom_j.angle);
+        controls_.throttle = frames_ > 60 ? 1 : 0;
         return;
     }
     if (opt_.drive && driven_->active().name == "dozer BZ-72") {  // it works: ripper and blade into the ground, then ahead
@@ -1632,14 +1649,14 @@ void App::world_overlay() {
             ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  gear %s  ramps %s (K/I)  deck %.1f of %.0f t  hauled %.1f t", a.name.c_str(), n,
                         driven_->size(), x.speed() * 3.6, x.gear() >= 0 ? "D" : "R", x.ramps_down ? "down" : "up", x.load(), x.bucket_capacity(),
                         x.moved());
-        } else if (a.excavator && a.excavator->legs) {
+        } else if (a.excavator && a.excavator->modules) {
             const auto& x = *a.excavator;
-            int planted = 0;
-            for (const auto& l : x.legs->feet()) planted += l.planted ? 1 : 0;
-            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h on its legs (%d feet down)  swing %.0f  boom %.0f  stick %.0f  bucket %.0f  "
-                        "load %.2f of %.2f m3%s",
-                        a.name.c_str(), n, driven_->size(), x.legs->speed * 3.6, planted, x.swing.angle * RAD, x.boom_j.angle * RAD,
-                        x.stick_j.angle * RAD, x.bucket_j.angle * RAD, x.load(), x.bucket_capacity(), x.cutting ? "  cutting" : "");
+            const auto& m = x.modules->modules;
+            ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  modules up FL %.0f FR %.0f RL %.0f RR %.0f cm, bearing %.0f %.0f %.0f %.0f t  swing %.0f  boom %.0f  "
+                        "stick %.0f  bucket %.0f  load %.2f of %.2f m3%s",
+                        a.name.c_str(), n, driven_->size(), x.speed() * 3.6, m[0].h * 100, m[1].h * 100, m[2].h * 100, m[3].h * 100, m[0].load / 9810,
+                        m[1].load / 9810, m[2].load / 9810, m[3].load / 9810, x.swing.angle * RAD, x.boom_j.angle * RAD, x.stick_j.angle * RAD,
+                        x.bucket_j.angle * RAD, x.load(), x.bucket_capacity(), x.cutting ? "  cutting" : "");
         } else if (a.chassis) {
             const auto& c = *a.chassis;
             ImGui::Text("Driving: %s (%zu of %zu)  %.1f km/h  gear %s  %s%s", a.name.c_str(), n, driven_->size(), c.speed() * 3.6,
@@ -1749,6 +1766,11 @@ void App::smoke_checks() {
                 const auto& x = *driven_->active().excavator;
                 expect(x.grip->load() > (opt_.sorting ? 200 : 3000) && x.grip->held.size() >= (opt_.sorting ? 4u : 1u),
                        std::format("the rock handler holds {} rocks, {:.2f} t", x.grip->held.size(), x.grip->load() / 1000));
+            } else if (driven_->active().name == "walker") {
+                const auto& x = *driven_->active().excavator;
+                double low = 1e9, high = -1e9;
+                for (const auto& m : x.modules->modules) { low = std::min(low, m.h); high = std::max(high, m.h); }
+                expect(d > 8 && high - low > 0.03, std::format("the walker went {:.1f} m over the heaps, its modules {:.2f} m apart", d, high - low));
             } else if (driven_->active().name == "dozer BZ-72") {
                 const auto& z = *driven_->active().dozer;
                 expect(d > 4 && z.moved > 2 && z.ripped > 1, std::format("the heavy bulldozer went {:.1f} m, cut {:.1f} m3, ripped {:.1f} m3", d, z.moved, z.ripped));

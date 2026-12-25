@@ -46,7 +46,7 @@ jobs:
       - name: Smoke report
         if: always()
         shell: bash
-        run: cat native/build/smoke_report.json native/build/smoke_machines.json native/build/smoke_drive.json native/build/smoke_garage.json native/build/smoke_low.json native/build/smoke_lake.json native/build/smoke_map.json native/build/smoke_mission.json native/build/smoke_save.json native/build/smoke_dozer72.json native/build/smoke_breaker.json native/build/smoke_handler.json native/build/smoke_sorting.json native/build/smoke_fall.json native/build/smoke_fullscreen.json native/build/smoke_net_host.json native/build/smoke_net_guest.json native/build/slump_bench.json native/build/water_bench.json native/build/bench_native_ci.json || true
+        run: cat native/build/smoke_report.json native/build/smoke_machines.json native/build/smoke_drive.json native/build/smoke_garage.json native/build/smoke_low.json native/build/smoke_lake.json native/build/smoke_map.json native/build/smoke_mission.json native/build/smoke_save.json native/build/smoke_dozer72.json native/build/smoke_breaker.json native/build/smoke_handler.json native/build/smoke_sorting.json native/build/smoke_walker.json native/build/smoke_fall.json native/build/smoke_fullscreen.json native/build/smoke_net_host.json native/build/smoke_net_guest.json native/build/slump_bench.json native/build/water_bench.json native/build/bench_native_ci.json || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -71,6 +71,8 @@ jobs:
             native/build/smoke_handler.json
             native/build/smoke_handler.bmp
             native/build/smoke_sorting.json
+            native/build/smoke_walker.json
+            native/build/smoke_walker.bmp
             native/build/smoke_sorting.bmp
             native/build/smoke_fall.bmp
             native/build/smoke_ridge.bmp
@@ -123,6 +125,7 @@ jobs:
           cp native/build/smoke_breaker_ui.bmp ci_breaker_ui.bmp
           cp native/build/smoke_handler_ui.bmp ci_handler_ui.bmp
           cp native/build/smoke_sorting_ui.bmp ci_sorting_ui.bmp
+          cp native/build/smoke_walker_ui.bmp ci_walker_ui.bmp
           cp native/build/smoke_fall.bmp ci_fall_frame.bmp
           cp native/build/smoke_ridge.bmp ci_ridge_frame.bmp
           cp native/build/smoke_cliffs.bmp ci_cliffs_frame.bmp
@@ -179,7 +182,7 @@ jobs:
           (boulders, one or a few at a time, up to 22 t close in) for the sorting grapple (rubble and small rocks by the handful).
           A ridge of that rock lies across every way from the lake to the river. Fallen trees fade away after a few seconds.
           Heavy bulldozer: as the dozers, and B/N ripper up/down, J/L its teeth's lean.
-          Walking excavator: W/S walk, A/D turn on its four legs; its arm as the excavator's.
+          Walker Mk II (four sprung track modules): as the excavator.
           It opens in the garage (pick a machine, DRIVE); Esc opens the menu (resume, garage, reset,
           settings, sound, controls, quit). 1-4 gears, F cruise, R reset the machine, Shift+R back to the hangar, H help, M mute.
           Sound: the browser's field recordings (sounds/: keep it beside dirt_native.exe, credits inside).
@@ -236,10 +239,10 @@ jobs:
           notes="Native engine preview from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}: the game's world and 3D view, the excavator, loaders, dozers, grader, dump trucks and cars driving (docs/NATIVE_PHASE6.md). ci_smoke_frame.bmp, ci_machines_frame.bmp and ci_driving_frame.bmp are the CI smoke runs' last frames (software GPU). Install: DirtSandboxNative-Setup.exe (for your Windows account, no administrator rights; Start menu and desktop shortcuts; uninstall from Installed apps). Or without installing: download dirt-native-windows.zip, unzip, run dirt_native.exe."
           nets=$(ls ci_net_*.bmp ci_splash.bmp 2>/dev/null || true)
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_dozer72_ui.bmp ci_breaker_ui.bmp ci_handler_ui.bmp ci_sorting_ui.bmp ci_fall_frame.bmp ci_ridge_frame.bmp ci_cliffs_frame.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp ci_save_ui.bmp $nets --clobber
+            gh release upload "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_dozer72_ui.bmp ci_breaker_ui.bmp ci_handler_ui.bmp ci_sorting_ui.bmp ci_walker_ui.bmp ci_fall_frame.bmp ci_ridge_frame.bmp ci_cliffs_frame.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp ci_save_ui.bmp $nets --clobber
             gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"
           else
-            gh release create "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_dozer72_ui.bmp ci_breaker_ui.bmp ci_handler_ui.bmp ci_sorting_ui.bmp ci_fall_frame.bmp ci_ridge_frame.bmp ci_cliffs_frame.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp ci_save_ui.bmp --prerelease --target "$GITHUB_SHA" \
+            gh release create "$tag" DirtSandboxNative-Setup.exe dirt-native-windows.zip ci_smoke_frame.bmp ci_machines_frame.bmp ci_driving_frame.bmp ci_driving_ui.bmp ci_trencher_ui.bmp ci_excavator90_ui.bmp ci_dozer72_ui.bmp ci_breaker_ui.bmp ci_handler_ui.bmp ci_sorting_ui.bmp ci_walker_ui.bmp ci_fall_frame.bmp ci_ridge_frame.bmp ci_cliffs_frame.bmp ci_garage_ui.bmp ci_lake_frame.bmp ci_map_ui.bmp ci_mission_ui.bmp ci_save_ui.bmp --prerelease --target "$GITHUB_SHA" \
               --title "Native engine preview (Windows)" --notes "$notes"
           fi
 
@@ -261,12 +264,12 @@ jobs:
       - name: Views
         shell: pwsh
         run: |
-          ctest --test-dir native/build -C Release --output-on-failure --timeout 1500 -j 2 --verbose -R "app_smoke_(breaker|handler|sorting|net)$"
+          ctest --test-dir native/build -C Release --output-on-failure --timeout 1500 -j 2 --verbose -R "app_smoke_(breaker|walker|net)$"
           Add-Type -AssemblyName System.Drawing
           $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
           $q = New-Object System.Drawing.Imaging.EncoderParameters 1
           $q.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 72L
-          foreach ($n in 'breaker', 'handler', 'sorting', 'net_host', 'net_guest') {
+          foreach ($n in 'breaker', 'walker', 'net_host', 'net_guest') {
             $f = "native/build/smoke_${n}_ui.bmp"
             if (-not (Test-Path $f)) { continue }
             $a = [System.Drawing.Image]::FromFile((Resolve-Path $f))

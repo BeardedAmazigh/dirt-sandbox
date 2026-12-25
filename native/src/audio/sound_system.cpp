@@ -226,26 +226,26 @@ struct Compressor {
 
 Voice voice_of(const std::string& n) {
     // main.ts voiceOf, by the app's machine names.
-    if (n == "walker") return {"idle", 36, false, false, true, false, 1.15};
-    if (n == "excavator") return {"idle", 43, true, false, false, false, 1};
-    if (n == "loader") return {"idle_deep", 34, false, true, false, false, 1.1};
-    if (n == "backhoe") return {"idle", 50, false, true, false, false, 0.85};
-    if (n == "grader") return {"idle_deep", 31, false, true, false, false, 1};
-    if (n == "dozer BZ-24") return {"idle_deep", 30, true, false, false, false, 1.15};
-    if (n == "dozer BZ-72") return {"idle_deep", 25, true, false, false, false, 1.25};
-    if (n == "dozer CZ-7") return {"idle", 38, true, false, false, false, 0.9};
-    if (n == "excavator90") return {"idle_deep", 28, true, false, false, false, 1.2};
-    if (n == "breaker") return {"idle", 38, true, false, false, false, 1.1};
-    if (n == "rock handler") return {"idle_deep", 32, true, false, false, false, 1.1};
-    if (n == "trencher") return {"idle_deep", 33, true, false, false, false, 1.1};
-    if (n == "truck") return {"truck_idle", 40, false, false, false, true, 1.05};
-    if (n == "hauler") return {"truck_idle", 34, false, false, false, true, 1.15};
-    if (n == "crane MC-60") return {"idle_deep", 29, false, true, false, false, 1.1};
-    if (n == "recovery") return {"idle_deep", 27, true, false, false, false, 1.2};
-    if (n == "transporter") return {"truck_idle", 30, false, false, false, true, 1.25};
-    if (n == "car") return {"truck_idle", 58, false, true, false, false, 0.7};
-    if (n == "wagon") return {"truck_idle", 50, false, true, false, false, 0.75};
-    return {"truck_idle", 45, false, true, false, false, 1};
+    if (n == "walker") return {"idle", 36, true, false, false, 1.15};
+    if (n == "excavator") return {"idle", 43, true, false, false, 1};
+    if (n == "loader") return {"idle_deep", 34, false, true, false, 1.1};
+    if (n == "backhoe") return {"idle", 50, false, true, false, 0.85};
+    if (n == "grader") return {"idle_deep", 31, false, true, false, 1};
+    if (n == "dozer BZ-24") return {"idle_deep", 30, true, false, false, 1.15};
+    if (n == "dozer BZ-72") return {"idle_deep", 25, true, false, false, 1.25};
+    if (n == "dozer CZ-7") return {"idle", 38, true, false, false, 0.9};
+    if (n == "excavator90") return {"idle_deep", 28, true, false, false, 1.2};
+    if (n == "breaker") return {"idle", 38, true, false, false, 1.1};
+    if (n == "rock handler") return {"idle_deep", 32, true, false, false, 1.1};
+    if (n == "trencher") return {"idle_deep", 33, true, false, false, 1.1};
+    if (n == "truck") return {"truck_idle", 40, false, false, true, 1.05};
+    if (n == "hauler") return {"truck_idle", 34, false, false, true, 1.15};
+    if (n == "crane MC-60") return {"idle_deep", 29, false, true, false, 1.1};
+    if (n == "recovery") return {"idle_deep", 27, true, false, false, 1.2};
+    if (n == "transporter") return {"truck_idle", 30, false, false, true, 1.25};
+    if (n == "car") return {"truck_idle", 58, false, true, false, 0.7};
+    if (n == "wagon") return {"truck_idle", 50, false, true, false, 0.75};
+    return {"truck_idle", 45, false, true, false, 1};
 }
 
 /// A one-shot: into a machine's voice (voice >= 0) or at a point through its own panner.
@@ -396,18 +396,6 @@ struct SoundSystem::Impl {
                     shot(name, vi, nullptr, 0.5 * std::min(1.0, std::fabs(bs) / 0.6), rate, 2600);
                 }
             }
-        // A walking machine: a thump as each foot comes down.
-        if (v.legs) {
-            if (mv.planted.size() < m.feet_planted.size()) mv.planted.resize(m.feet_planted.size(), -1);
-            for (size_t k = 0; k < m.feet_planted.size(); ++k) {
-                const bool on = m.feet_planted[k] != 0;
-                if (on && mv.planted[k] == 0) {
-                    shot("bodyfall", vi, nullptr, 0.7, 0.6 + rnd() * 0.1, 1800);
-                    shot("slam", vi, nullptr, 0.18, 0.45 + rnd() * 0.1, 900);
-                }
-                mv.planted[k] = on ? 1 : 0;
-            }
-        }
         // Wheels: tyres crunching over dirt.
         if (mv.has_roll) mv.roll.set(std::min(1.0, speed / 6) * 0.22, 0.6 + std::min(0.5, speed / 12), 0.15);
         if (mv.has_truck) {

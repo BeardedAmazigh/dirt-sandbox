@@ -20,11 +20,11 @@ Info info_of(Driven::Entry& e) {
     Info i;
     i.speed = e.machine->speed();
     if (auto* x = e.excavator) {
-        // excavator.ts: the spec's name, model and travel label; the walker is special and walks.
+        // excavator.ts: the spec's name, model and travel label; the walker is special.
         i.name = x->spec.name;
         i.model = x->spec.model;
-        i.travel_label = x->legs ? "LEGS" : "TRACKS";
-        i.special = bool(x->legs);
+        i.travel_label = "TRACKS";
+        i.special = bool(x->modules);
         i.load = x->load();
         i.capacity = x->bucket_capacity();
         if (x->spec.hammer) {
@@ -42,7 +42,7 @@ Info info_of(Driven::Entry& e) {
             i.capacity = x->lift_capacity() / 1000;
         }
         i.moved = x->moved;
-        i.top_speed = x->legs ? machines::Legs::top_speed() * x->legs->forward_scale : machines::excavator_detail::TRAVEL.max_speed * x->spec.travel_scale;
+        i.top_speed = machines::excavator_detail::TRAVEL.max_speed * x->spec.travel_scale;
     } else if (auto* x = e.loader) {
         i.name = "WHEEL LOADER";
         i.model = "WL-19";
@@ -181,8 +181,6 @@ void reset_machine(sim::World& world, Driven::Entry& e) {
 namespace {
 constexpr HelpRow EXCAVATOR[] = {{"WS", "drive"},           {"AD", "turn"},           {"QE", "swing house"},
                                  {"IK", "boom up / down"},  {"JL", "stick in / out"}, {"UO", "bucket curl / dump"}};
-constexpr HelpRow WALKER[] = {{"WS", "walk forward / back"}, {"AD", "turn on the spot"}, {"QE", "swing house"},
-                              {"IK", "boom up / down"},      {"JL", "stick in / out"},   {"UO", "bucket curl / dump"}};
 constexpr HelpRow LOADER[] = {{"WS", "drive forward / reverse"}, {"AD", "steer"}, {"IK", "lift arm up / down"}, {"UO", "bucket curl / dump"}};
 constexpr HelpRow BACKHOE[] = {{"C", "turn the seat: loader / backhoe"},
                                {"TG", "stabilisers down / up"},
@@ -268,7 +266,7 @@ std::span<const HelpRow> common_help() { return COMMON; }
 
 std::span<const HelpRow> help_for(const std::string& name) {
     static const std::map<std::string, std::span<const HelpRow>> help{
-        {"EXCAVATOR", EXCAVATOR},     {"HEAVY EXCAVATOR", EXCAVATOR}, {"WALKING EXCAVATOR", WALKER}, {"WHEEL LOADER", LOADER}, {"BACKHOE LOADER", BACKHOE},
+        {"EXCAVATOR", EXCAVATOR},     {"HEAVY EXCAVATOR", EXCAVATOR}, {"WALKER MK II", EXCAVATOR}, {"WHEEL LOADER", LOADER}, {"BACKHOE LOADER", BACKHOE},
         {"MOTOR GRADER", GRADER},     {"BULLDOZER", DOZER}, {"HEAVY BULLDOZER", HEAVY_DOZER},          {"CRAWLER DOZER", DOZER}, {"DUMP TRUCK", TRUCK},
         {"HAUL TRUCK", TRUCK},        {"SITE CAR", CAR},             {"CREW WAGON", CAR},      {"TRUCK CRANE", CRANE},
         {"MOBILE CRANE", CRANE},      {"RECOVERY CRANE", RECOVERY},  {"TRANSPORTER", TRANSPORTER},

@@ -31,6 +31,15 @@ void expect(bool ok, const std::string& what, double v) {
 using three::Quat;
 using three::Vec3;
 
+/// What the modules bear and how far each is pushed up (nothing for the walker on legs).
+template <class X>
+void tell(const X& x) {
+    const auto b = x.bucket_pos();
+    std::printf("        bucket at %.1f %.1f %.1f, the arm pushes back %.0f kN (%.0f up), stalled by %d\n", b.x, b.y, b.z, x.reaction.length() / 1000, x.reaction.y / 1000, x.stalled_by);
+    if constexpr (requires { x.modules->modules[0].h; })
+        for (const auto& m : x.modules->modules) std::printf("        %5.2f m %5.1f deg %5.0f kN%s wall %4.0f belt %5.2f\n", m.h, m.p * 57.3, m.load / 1000, m.prop != DIRT_NONE ? " on a thing" : "", m.wall / 1000, m.belt);
+}
+
 /// What the body did during a run.
 struct Seen {
     double least_up = 1, rise = 0, spin = 0, tumble = 0, over = 0, sunk = 0, went = 0, turned = 0, last_up = 1;
@@ -99,22 +108,30 @@ struct Game {
             (void)world->physics().read_velocities(std::span(&m().body, 1), v);
             const Vec3 p = at(), up = axis({0, 1, 0});
             const Vec3 w{v[3], v[4], v[5]};
-            const double yaw = w.dot(up), over = p.y - T().height_at(p.x, p.z);
+            const double yaw = w.dot(up);
+            // Over the highest ground under it (it may stand astride a hole), and over that right below it.
+            double top = -1e9;
+            for (double a = -4.8; a <= 4.9; a += 1.6)
+                for (double b = -3; b <= 3.1; b += 1.5) {
+                    const Vec3 r = axis({b, 0, a});
+                    top = std::max(top, T().height_at(p.x + r.x, p.z + r.z));
+                }
+            const double over = p.y - T().height_at(p.x, p.z);
             Vec3 lean = w;
             lean.add_scaled(up, -yaw);
             s.least_up = std::min(s.least_up, up.y);
             s.rise = std::max(s.rise, double(v[1]));
             s.spin = std::max(s.spin, std::fabs(yaw));
             s.tumble = std::max(s.tumble, lean.length());
-            s.over = std::max(s.over, over - stands);
+            s.over = std::max(s.over, p.y - top - stands);
             s.sunk = std::max(s.sunk, stands - over);
             s.last_up = up.y;
             fwd = axis({0, 0, 1});
             const double h = std::atan2(fwd.x, fwd.z);
             s.turned += std::remainder(h - heading, 6.283185307179586);
             heading = h;
-            if (verbose && k % 30 == 0)
-                std::printf("      %5.1f s at %6.1f %6.2f %6.1f over %.2f up %.3f v %.2f %.2f %.2f yaw %.2f lean %.2f\n", k * STEP, p.x, p.y, p.z, over, up.y, v[0], v[1], v[2], yaw, lean.length());
+            if (verbose && k % 15 == 0)
+                std::printf("      %5.1f s at %6.1f %6.2f %6.1f over %.2f up %.3f v %.2f %.2f %.2f yaw %.2f lean %.2f\n", k * STEP, p.x, p.y, p.z, over, up.y, v[0], v[1], v[2], yaw, lean.length()), tell(m());
         }
         in = {};
         s.went = std::hypot(at().x - from.x, at().z - from.z);
@@ -346,10 +363,96 @@ void arm(Game& g, const Field& f) {
     s = to(35, -80, -100, 0, 7, 0);
     g.steady("and up again", s, 0.9);
 }
+/// It digs as it did: ten seconds down and in, then up with what it has.
+void digs(Game& g, const Field& f) {
+    std::printf("digging\n");
+    auto& m = g.m();
+    g.put(f.x, f.z, f.yaw);
+    (void)g.run(1);
+    constexpr double D = 57.29578;
+    double got = 0;
+    for (int pass = 0; pass < 3; ++pass) {
+        auto to = [&](double boom, double stick, double bucket, double seconds) {
+            return g.run(seconds, [&, boom, stick, bucket](double) {
+                auto lever = [](double want, double now) { return std::clamp((want - now) / 4, -1.0, 1.0); };
+                return machines::Input{.boom = lever(boom, m.boom_j.angle * D), .stick = lever(stick, m.stick_j.angle * D), .bucket = lever(bucket, m.bucket_j.angle * D)};
+            });
+        };
+        (void)to(20, -50, -20, 6);
+        auto s = to(-20 - 5 * pass, -50, -20, 4);
+        s = to(-20 - 5 * pass, -110, -100, 6);
+        g.steady("dragging the bucket in", s, 0.93);
+        s = to(35, -110, -140, 5);
+        g.steady("up with it", s, 0.93);
+        got = std::max(got, m.load());
+        (void)to(35, -60, 40, 5);
+    }
+    expect(got > 4, "earth in the bucket (m3)", got);
+}
+/// The suspension itself: each module works alone, bears nothing in the air, and is back to work when it lands.
+template <class X>
+void springs(Game& g, const Field& f, X& m) {
+    if constexpr (requires { m.modules->modules[0].h; }) {
+        std::printf("the four modules\n");
+        auto& M = m.modules->modules;
+        auto sum = [&] { return M[0].load + M[1].load + M[2].load + M[3].load; };
+        auto most = [&] { double a = 0; for (const auto& k : M) a = std::max(a, std::fabs(k.h)); return a; };
+        g.put(f.x, f.z, f.yaw);
+        (void)g.run(4);
+        const double weight = (m.spec.mass + m.spec.arm_mass + m.spec.build.bucket_mass) * 9.81;
+        expect(std::fabs(sum() / weight - 1) < 0.06, "at rest they bear the machine (of its weight)", sum() / weight);
+        expect(most() < 0.13, "near the middle of their travel (m)", most());
+        const Field spot{f.x, f.z, f.yaw};
+        // Out of the ground's way first, then a mound under one module at a time.
+        for (size_t k = 0; k < 4; ++k) {
+            g.put(spot.x, spot.z, spot.yaw);
+            (void)g.run(1.5);
+            std::array<double, 4> before;
+            for (size_t i = 0; i < 4; ++i) before[i] = M[i].h;
+            const Vec3 pin = M[k].pin;
+            for (double a = -2; a <= 2; a += 0.5)
+                for (double b : {-0.5, 0.0, 0.5}) {
+                    const Vec3 d = g.axis({b, 0, a});
+                    g.T().deposit_at(pin.x + d.x, pin.z + d.z, 0.05);
+                }
+            const auto s = g.run(3);
+            double others = 0;
+            for (size_t i = 0; i < 4; ++i)
+                if (i != k) others = std::max(others, M[i].h - before[i]);
+            const char* name[4] = {"front left", "front right", "rear left", "rear right"};
+            expect(M[k].h - before[k] > 0.05 && others < 0.6 * (M[k].h - before[k]), std::string("a mound under the ") + name[k] + " one: it goes up alone (m)", M[k].h - before[k]);
+            g.steady("  meanwhile", s, 0.99, 0.4, 0.3);
+        }
+        // Set down over a hole under one corner: that one hangs, bears nothing; the machine stands on.
+        const Vec3 c = along(f, 30);
+        g.put(c.x, c.z, f.yaw);
+        (void)g.run(2);
+        const Vec3 pin = M[1].pin;
+        g.dig(pin.x, pin.z, f.yaw, 1.3, 3.0, g.T().height_at(pin.x, pin.z) - 1.5);
+        auto s = g.run(4);
+        g.steady("a hole under the front right one", s, 0.97, 0.6, 0.6);
+        expect(M[1].load < 1 && M[1].h < -0.2, "it hangs down (m), bears nothing", M[1].h);
+        expect(std::fabs((sum()) / weight - 1) < 0.12, "the others bear the machine", sum() / weight);
+        double lands = 0;
+        s = g.run(9, [&](double t) { if (t > 6) lands = std::max(lands, M[1].load); return machines::Input{.throttle = 1}; });
+        g.steady("driven off the hole", s, 0.9);
+        expect(lands > 0.4 * weight / 4, "it bears again (kN)", lands / 1000);
+        // Nothing under any of them.
+        g.put(f.x, f.z, f.yaw, 1.5);
+        double in_air = 0;
+        s = g.run(0.35, [&](double) { in_air = std::max(in_air, sum()); return machines::Input{.throttle = 1}; });
+        expect(in_air == 0, "all four in the air bear nothing (N)", in_air);
+        s = g.run(4);
+        expect(s.last_up > 0.99 && std::fabs(sum() / weight - 1) < 0.06, "and land", sum() / weight);
+        // Made again as in a new game, or a saved one: it stands as it stood.
+        m.restored();
+        s = g.run(2);
+        expect(s.rise < 0.35 && s.went < 0.05, "put back by a saved game, it does not jump (m/s)", s.rise);
+    } else std::printf("(no modules)\n");
+}
 /// Everything at random, long: no loop of its own making.
-void wild(Game& g, const Field& f) {
+void wild(Game& g, const Field& f, uint32_t seed) {
     std::printf("a minute and a half of anything, on bad ground\n");
-    uint32_t seed = 23;
     for (int k = 0; k < 90; ++k) {
         const Vec3 p = along(f, dice(seed) * 44, (dice(seed) - 0.5) * 24);
         if (dice(seed) < 0.6) g.heap(p.x, p.z, 0.5 + dice(seed) * 2.5);
@@ -413,7 +516,11 @@ int main(int argc, char** argv) {
         part("trench", [&] { trench(g, f); });
         part("ledge", [&] { ledge(g, f); });
         part("arm", [&] { arm(g, f); });
-        part("wild", [&] { wild(g, f); });
+        part("digs", [&] { digs(g, f); });
+        part("springs", [&] { springs(g, f, g.m()); });
+        part("wild", [&] { wild(g, f, 23); });
+        part("wild2", [&] { wild(g, f, 4711); });
+        part("wild3", [&] { wild(g, f, 90210); });
     } catch (const std::exception& e) {
         std::printf("FATAL %s\n", e.what());
         return 2;

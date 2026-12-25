@@ -3,7 +3,7 @@
  "full_name": "Walker Mk II \u2013 Four-Track Industrial Excavator",
  "asset": "Walker_MkII.glb",
  "generator": "Walker_MkII.py",
- "status": "nothing reads this file at run time; the numbers the game uses are in native/src/machines/walker2_rig.hpp and track_modules.hpp, and dirt_machines_tests compares the two",
+ "status": "nothing reads this file at run time; the numbers the game uses are in native/src/machines/walker2_rig.hpp and track_modules.hpp (keep the two in step by hand)",
  "axes": "+x the driver's left, +y up, +z forward; metres; origin on the ground under the slewing centre; the game's machine frame is GROUND higher",
  "credit": "upper works: \"Interplanetary Excavator\" by Nordban, CC BY-NC 4.0; chassis and tracks made for the game",
  "ground": 2.15,
