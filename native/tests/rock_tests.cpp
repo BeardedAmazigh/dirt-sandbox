@@ -8,6 +8,7 @@
 #include "render/model_pack.hpp"
 #include "scenery/boulders.hpp"
 #include "scenery/breaking.hpp"
+#include "scenery/props.hpp"
 #include "sim/world.hpp"
 #include "terrain/mapgen.hpp"
 
@@ -371,6 +372,15 @@ void slew(Game& g) {
             // Reaching out, the bucket kept rolled in.
             go(25, -75, roll + 5, 3);
             g.run(1);
+            // (One that fell beside it would be pushed along the ground: another matter.)
+            std::erase_if(mine, [&](DirtBody b) {
+                float c[3];
+                (void)g.world->physics().read_world_com(std::span(&b, 1), c);
+                if (machines::lies_in(m.bucket_h, {c[0], c[1], c[2]})) return false;
+                for (size_t k = 0; k < g.boulders->items.size(); ++k)
+                    if (g.boulders->items[k].body == b) { g.boulders->remove(k); break; }
+                return true;
+            });
             int in = 0;
             double mass = 0;
             for (const DirtBody b : mine) {
@@ -384,7 +394,10 @@ void slew(Game& g) {
             int stalls = 0;
             for (const double way : {1.0, -1.0}) {
                 const double from = m.swing.angle;
-                for (int k = 0; k < 25; ++k) { g.run(0.1, {.swing = way}); stalls += (m.stalled_by & 2) != 0; }
+                for (int k = 0; k < 25; ++k) {
+                    g.run(0.1, {.swing = way});
+                    stalls += (m.stalled_by & 2) != 0;
+                }
                 least = std::min(least, std::fabs(m.swing.angle - from));
                 g.run(1.5);
             }
@@ -721,14 +734,96 @@ void grapple(Game& g) {
             g.run(1);
         }
     }
-    // Into a truck's bed: the open jaws clear its sides.
+    // A boulder into each truck's bed.
+    for (const std::string name : {"truck", "hauler"}) {
+        auto& t = dynamic_cast<machines::DumpTruck&>(*g.driven->at(g.find(name)).machine);
+        h.arm(50, -80, 5, -1);
+        const auto over = h.at();
+        const auto* made = g.boulders->spawn(over.x, g.world->terrain().height_at(over.x, over.z) + 0.7, over.z, 0.7);
+        if (!made) { expect(false, "a boulder to load", 0); continue; }
+        const DirtBody rock = made->body;
+        g.run(1);
+        h.down(2.2);
+        h.grip();
+        // Up, the stick right out, tilted out till it clears the truck's side; then round over the bed.
+        const auto& s = t.rig.bed;
+        const double mid = (s.z_front + s.z_ramp) / 2;
+        double clear = 0;
+        auto lowest = [&] {
+            std::vector<machines::Vec3> feet;
+            m.grip->feet(feet);
+            double low = 1e9;
+            for (const auto& f : feet) low = std::min(low, f.y - g.world->terrain().height_at(f.x, f.z));
+            return low;
+        };
+        h.arm(52, -32, 6);
+        for (int k = 0; k < 40 && lowest() < (name == "truck" ? 3.5 : 4.6); ++k) g.run(0.1, {.bucket = 1});
+        clear = lowest();
+        machines::Vec3 load = m.grip->load_at();
+        for (int k = 0; k < 40 && m.swing.angle < 1.1; ++k) g.run(0.1, {.swing = 1});
+        g.run(1);
+        machines::Vec3 bed{0, s.wall_top, mid};
+        bed.apply_matrix4(t.rig.rig.at(t.rig.body).world).sub(machines::Vec3{t.translation()[0], 0, t.translation()[2]});
+        g.put(name, load.x - std::hypot(bed.x, bed.z) * (mid + t.rig.hinge.z > 0 ? 1 : -1), load.z, 1.5707963);  // across, its bed where the load was
+        g.run(1.5);
+        bed = machines::Vec3{0, s.wall_top, mid};
+        bed.apply_matrix4(t.rig.rig.at(t.rig.body).world);
+        const auto before = t.translation();
+        for (int k = 0; k < 60 && m.swing.angle > 0.02; ++k) g.run(0.1, {.swing = std::clamp(-m.swing.angle * 3, -1.0, -0.1)});
+        g.run(0.7);
+        load = m.grip->load_at();
+        const auto after = t.translation();
+        if (verbose) std::printf("    %s: held %d, points %.2f m up, the bed's side %.2f, bed %.2f %.2f load %.2f %.2f swing %.2f\n", name.c_str(), int(m.grip->held.size()), clear, bed.y - g.world->terrain().height_at(bed.x, bed.z), bed.x, bed.z, load.x, load.z, m.swing.angle);
+        expect(std::hypot(after[0] - before[0], after[2] - before[2]) < 0.1 && std::fabs(m.swing.angle) < 0.1, name + ": the grapple swings in over its side (m up)", clear);
+        g.run(2.5, {.aux1 = -1});
+        g.run(1);
+        machines::Vec3 v;
+        float c[3];
+        (void)ph.read_world_com(std::span(&rock, 1), c);
+        v = machines::Vec3{c[0], c[1], c[2]};
+        v.apply_matrix4(t.rig.rig.at(t.rig.body).world.inverse());
+        expect(std::fabs(v.x) < s.half_w && v.z > s.z_tail && v.z < s.z_front && v.y > s.bottom_y, name + ": loaded with a boulder (m over the bed's floor)", v.y - s.bottom_y);
+        g.put(name, -20, 40 + (name == "truck" ? 0 : 12), 0);
+        g.run(0.5);
+        for (size_t k = 0; k < g.boulders->items.size(); ++k)
+            if (g.boulders->items[k].body == rock) { g.boulders->remove(k); break; }
+    }
+    // Other large things: a container, a concrete pipe, a pallet of blocks.
     {
-        h.arm(50, -45, 5, -1);
-        std::vector<machines::Vec3> feet;
-        m.grip->feet(feet);
-        double low = 1e9;
-        for (const auto& f : feet) low = std::min(low, f.y - g.world->terrain().height_at(f.x, f.z));
-        expect(low > 3.2, "arm up: the open grapple's lowest point (m up)", low);
+        scenery::Props props(ph, g.world->terrain());
+        for (const auto& [what, kg] : {std::pair{"a container", 3800.0}, {"a concrete pipe", 2700.0}, {"a pallet", 1200.0}}) {
+            DirtBody b = DIRT_NONE;
+            for (const auto& mv : props.movers)
+                if (std::fabs((*ph.read_mass_props(mv.body))[0] - kg) < 1) { b = mv.body; break; }
+            if (b == DIRT_NONE) { expect(false, std::string(what) + ": there is one", kg); continue; }
+            h.arm(50, -70, 5, -1);
+            for (int k = 0; k < 60 && h.lean() > 3; ++k) g.run(0.1, {.bucket = -1});
+            for (int k = 0; k < 40 && std::fabs(m.swing.angle) > 0.02; ++k) g.run(0.1, {.swing = std::clamp(-m.swing.angle * 3, -1.0, 1.0)});
+            const auto over = h.at();
+            float p[7], c[3];
+            const float still[6] = {};
+            (void)ph.read_poses(std::span(&b, 1), p);
+            const double by = p[1] - g.world->terrain().height_at(p[0], p[2]);
+            (void)ph.read_world_com(std::span(&b, 1), c);
+            p[0] += float(over.x - c[0]); p[2] += float(over.z - c[2]);
+            p[1] = float(g.world->terrain().height_at(over.x, over.z) + by + 0.05);
+            (void)ph.set_poses(std::span(&b, 1), p, true);
+            (void)ph.set_velocities(std::span(&b, 1), still, true);
+            g.run(1);
+            h.down(kg > 3000 ? 3.3 : 2.2);
+            h.grip();
+            const bool got = m.grip->held.size() == 1 && m.grip->held[0].body == b;
+            (void)ph.read_world_com(std::span(&b, 1), c);
+            const float y0 = c[1];
+            h.arm(52, -40, 5);
+            (void)ph.read_world_com(std::span(&b, 1), c);
+            if (verbose) std::printf("    %s: held %d, jaws %.0f %.0f\n", what, int(m.grip->held.size()), m.rig.grapple->open[0] * h.D, m.rig.grapple->open[1] * h.D);
+            expect(got && c[1] - y0 > 0.8, std::string(what) + ": gripped and lifted (m up)", c[1] - y0);
+            h.down(3.4, 6);
+            h.open();
+            const float away[7] = {-20, float(g.world->terrain().height_at(-20, 45) + 2), 45, 0, 0, 0, 1};
+            (void)ph.set_poses(std::span(&b, 1), away, true);
+        }
     }
     // The points on hard ground do not push the machine over.
     h.arm(25, -80, 6);

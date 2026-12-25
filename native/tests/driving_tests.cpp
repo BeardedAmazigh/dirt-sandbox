@@ -80,7 +80,7 @@ int app_fleet(core::Jobs& jobs, const std::string& models) {
     auto expect = [&](bool ok, const std::string& what) {
         if (!ok) { std::printf("  FAIL %s\n", what.c_str()); ++bad; }
     };
-    expect(driven->size() == 19, "nineteen driven machines");
+    expect(driven->size() == 20, "twenty driven machines");
     machines::Input go;
     go.throttle = 1;
     go.steer = 0.25;

@@ -113,9 +113,10 @@ set(DIRT_MODEL_FILES vegetation.glb rocks.glb excavator.glb loader.glb grader.gl
     crane2.glb backhoe.glb dozer.glb crawler.glb recovery.glb transporter.glb walker.glb CREDITS.txt)
 list(TRANSFORM DIRT_MODEL_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/../public/models/)
 # The native game's own machines (made in art/trencher, art/HeavyExcavator_90T, art/HeavyBulldozer and
-# art/HydraulicBreakerExcavator).
+# art/HydraulicBreakerExcavator, art/HeavyRockHandler50T).
 list(APPEND DIRT_MODEL_FILES ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/trencher.glb ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/excavator90.glb
-     ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/dozer72.glb ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/breaker.glb)
+     ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/dozer72.glb ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/breaker.glb
+     ${CMAKE_CURRENT_SOURCE_DIR}/assets/models/rockhandler.glb)
 add_custom_command(TARGET dirt_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:dirt_native>/models
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DIRT_MODEL_FILES} $<TARGET_FILE_DIR:dirt_native>/models)

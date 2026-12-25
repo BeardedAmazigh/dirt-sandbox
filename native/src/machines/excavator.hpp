@@ -1285,6 +1285,7 @@ inline void Excavator::hang(double dt, double cmd) {
     const double was = j.angle, arm = boom_j.angle + stick_j.angle + lean;
     tilt_ += three::clamp(cmd, -1, 1) * j.speed * 0.8 * dt;
     if (cmd != 0) tilt_ = three::clamp(tilt_, arm + j.min, arm + j.max);
+    else if (std::fabs(tilt_ + excavator_detail::PI / 2) < 0.1) tilt_ = -excavator_detail::PI / 2;  // (let go near straight down: straight)
     const double want = three::clamp(tilt_ - arm, j.min, j.max);
     j.angle += three::clamp(want - j.angle, -j.speed * dt, j.speed * dt);
     j.vel = dt > 0 ? (j.angle - was) / dt : 0;

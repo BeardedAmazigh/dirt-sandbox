@@ -50,6 +50,9 @@ The eighteenth machine: a 50 t tracked excavator with a mount for one of two gra
   press on, or lies between them, is then held as it lies till the jaws open. Rock still bedded in the ground is not lifted.
 - **Rock grapple:** things from 110 kg, up to 5 at a time and 22 t. **Sorting grapple:** pieces from 7 kg, up to 40 and 6 t;
   smaller ones fall through.
+- **Other things:** both take containers, pipes, pallets and other loose things of their size and weight too.
+- **Trucks:** stick right out, tilt the grapple outwards (O) till it clears the truck's side, swing over the bed and open it.
+  Tilted back near straight down (U), it hangs straight again.
 - **Load:** the panel shows it in tonnes beside what the arm lifts at that reach (162 t m over the reach). With more than that
   the bar is red and the arm only sets the load down: bring it closer, or take less. A load slows the arm.
 - The points go 0.35 m into earth, not into rock; closing on hard ground lifts the arm a little.
