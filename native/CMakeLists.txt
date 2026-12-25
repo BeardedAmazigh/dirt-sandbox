@@ -351,6 +351,12 @@ target_link_libraries(dirt_ride_tests PRIVATE dirt_sim dirt_models)
 foreach(part 0 1 2)
   add_test(NAME ride_${part} COMMAND dirt_ride_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --part ${part}/3)
 endforeach()
+# The walker over bad ground: heaps, slopes, boulders, trenches, drops, its arm out and loaded.
+add_executable(dirt_walker_ground_tests tests/walker_ground_tests.cpp)
+target_link_libraries(dirt_walker_ground_tests PRIVATE dirt_sim dirt_models)
+foreach(part flat rough slope rocks trench ledge arm wild)  # one test each, so they run side by side
+  add_test(NAME walker_${part} COMMAND dirt_walker_ground_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --only ${part})
+endforeach()
 # Hard rock: broken by the rock breaker, scooped up, carried and tipped; and the machines' way back to the hangar.
 add_executable(dirt_rock_tests tests/rock_tests.cpp)
 target_link_libraries(dirt_rock_tests PRIVATE dirt_sim dirt_models)
