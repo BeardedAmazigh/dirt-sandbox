@@ -694,10 +694,6 @@ std::expected<void, std::string> App::finish_world() {
         for (size_t i = 0; i < c.size(); ++i) c[i] = uint8_t(settings_.room[i] - '0');
         if (machines::fits(c)) menu_.room = c;
     }
-    if (opt_.room) {
-        menu_.show(screens::Page::room);
-        menu_.playing = false;
-    }
     if (driven_ && !bench_ && (opt_.host || !opt_.join.empty())) {
         if (garage_.open) drive_selected();  // straight into the game
         net_later_ = true;  // once the vehicles' pictures are taken: from then on a guest's machines stand where the host has them
@@ -921,6 +917,9 @@ int App::run() {
             }
             continue;
         }
+        // Both games drawn by one processor: Windows gave the guest nearly all of it (its window is in front), and the host,
+        // whose world it is, a frame in seven seconds. So the guest leaves it alone half of the time.
+        if (opt_.smoke_frames && guest() && dev_->info().software) SDL_Delay(uint32_t(std::min(wall_ms, 3000.0)));
         // A slow host's world has hardly moved in as many frames (two fixed steps each at most): the guest's last frames wait
         // until its machine has had the time to drive there, 5 minutes at most.
         if (opt_.smoke_frames > 60 && guest() && frames_ + 30 == opt_.smoke_frames && net_stats_.mine_moved <= 2.5 && net_wait_s_ < 300) net_wait_s_ += wall_ms / 1000.0;
@@ -1147,6 +1146,11 @@ gpu::Result<> App::frame(double dt) {
         }
     } else {
         // The game's loop: its fixed steps (at most two a frame, as the browser), then the terrain's frame half.
+        if (opt_.room && !room_shown_ && !loading()) {  // over the garage, its pictures taken (the menu holds the game)
+            room_shown_ = true;
+            menu_.show(screens::Page::room);
+            menu_.playing = false;
+        }
         if (net_later_ && !loading()) {
             net_later_ = false;
             start_net(opt_.host, opt_.host ? opt_.host_code : opt_.join, opt_.load.empty());
@@ -1835,7 +1839,8 @@ void App::smoke_checks() {
     // the water ran and came back, and the frame shows ground, water and grains.
     const auto& s = sim_->stats();
     // A multiplayer run plays fewer frames than asked when the other player leaves first.
-    const uint64_t ran = net_run ? std::min<uint64_t>(frames_, opt_.smoke_frames) : opt_.smoke_frames;
+    // --room: until the menu opened over it.
+    const uint64_t ran = net_run ? std::min<uint64_t>(frames_, opt_.smoke_frames) : opt_.room ? 20 : opt_.smoke_frames;
     expect(s.steps + 2 >= ran, std::format("only {} fixed steps", s.steps));
     expect(!opt_.load.empty() || s.steps < sim::RiverbankDemo::STEPS || demo_.spilled == sim::RiverbankDemo::GRAINS,
            std::format("{} grains poured", demo_.spilled));
@@ -2438,6 +2443,7 @@ std::pair<render::Vec3, double> App::bounds_of(size_t i) {
     // Box3().setFromObject(root): the world box of the model as posed; its centre and half its diagonal.
     auto& e = driven_->at(i);
     auto& rig = e.machine->model();
+    rig.update_world(&renderer_->fleet()->placed[e.placed].root);  // (the car's and the wagon's parts are not kept up to date)
     const auto tris = machines::subtree_tris(rig, 0);
     const auto& w = rig.at(0).world.e;
     double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};

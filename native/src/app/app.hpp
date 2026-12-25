@@ -218,6 +218,7 @@ private:
     bool shooting_ = false;
     size_t next_shot_ = 0;
     uint32_t shot_wait_ = 0;     // frames drawn before the first picture: the world settles
+    bool room_shown_ = false;    // --room: its page has been opened
     bool net_later_ = false;     // --host, --join: once the pictures are taken
     std::vector<double> radii_;     // each machine's size (half its box's diagonal), once measured
     bool loading() const { return shooting_ && driven_ && next_shot_ < cards_.size(); }
