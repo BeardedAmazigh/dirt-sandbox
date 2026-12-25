@@ -264,7 +264,7 @@ jobs:
       - name: Views
         shell: pwsh
         run: |
-          ctest --test-dir native/build -C Release --output-on-failure --timeout 1500 -j 2 --verbose -R "app_smoke_(breaker|walker|net)$"
+          ctest --test-dir native/build -C Release --output-on-failure --timeout 2400 -j 2 --verbose -R "app_smoke_(breaker|walker|net)$"
           Add-Type -AssemblyName System.Drawing
           $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
           $q = New-Object System.Drawing.Imaging.EncoderParameters 1

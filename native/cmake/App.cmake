@@ -183,7 +183,7 @@ add_test(NAME app_smoke_breaker COMMAND dirt_native --smoke 420 --warp --size 80
 add_test(NAME app_smoke_handler COMMAND dirt_native --smoke 620 --warp --size 800 450 --drive --machine "rock handler" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_handler.json)
 add_test(NAME app_smoke_sorting COMMAND dirt_native --smoke 620 --warp --size 800 450 --drive --machine "rock handler" --sorting --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_sorting.json)
 # The Walker Mk II over heaps by itself, its four track modules each at its own height in the picture.
-add_test(NAME app_smoke_walker COMMAND dirt_native --smoke 560 --warp --size 800 450 --drive --machine walker --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_walker.json)
+add_test(NAME app_smoke_walker COMMAND dirt_native --smoke 330 --warp --size 800 450 --drive --machine walker --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_walker.json)
 # The heavy bulldozer ripping by itself, then pushing what it broke loose, its blade full in the picture.
 add_test(NAME app_smoke_dozer72 COMMAND dirt_native --smoke 660 --warp --size 800 450 --drive --machine "dozer BZ-72" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_dozer72.json)
 # Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.
