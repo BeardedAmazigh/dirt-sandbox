@@ -21,8 +21,12 @@ if (Test-Path $Dir) { Remove-Item -Recurse -Force $Dir }
 Write-Host "==== install (silent) into $Dir"
 Check ((Run $Setup @('/S', "/D=$Dir")) -eq 0) 'setup exits with 0'
 $files = 'dirt_native.exe', 'dirt_slump_bench.exe', 'dirt_water_bench.exe', 'bench_compare.html', 'README.txt', 'Uninstall.exe',
-         'models\vegetation.glb', 'models\walker.glb', 'models\CREDITS.txt', 'sounds\sounds.json', 'sounds\CREDITS.txt',
+         'models\vegetation.glb', 'models\CREDITS.txt', 'sounds\sounds.json', 'sounds\CREDITS.txt',
          'checks\check_this_pc.bat', 'checks\dirt_gpu_grains_tests.exe', 'checks\data\grains_gpu_ref.f32'
+# The native game's own models, as the source has them: a model added, renamed or dropped there needs no change here.
+$own = @(Get-ChildItem (Join-Path $PSScriptRoot '..\assets\models') -Filter *.glb | ForEach-Object { "models\$($_.Name)" })
+Check ($own.Count -gt 0) "the source folder has the game's own models ($($own.Count))"
+$files += $own
 foreach ($f in $files) { Check (Test-Path (Join-Path $Dir $f)) "installed: $f" }
 Check ((Get-ChildItem (Join-Path $Dir 'sounds') -Filter *.mp3).Count -gt 0) 'installed: the sound recordings'
 Check (-not (Test-Path (Join-Path $Dir 'ci_smoke_report.json'))) 'the CI report is not installed'

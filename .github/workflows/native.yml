@@ -154,7 +154,7 @@ jobs:
           tail -n 8 preview/checks/checks_report.txt
           rm preview/checks/checks_report.txt
           cat > preview/README.txt <<'TXT'
-          Dirt Sandbox native engine - preview (the game's world and 3D view; all 16 machines drive)
+          Dirt Sandbox native engine - preview (the game's world and 3D view; all 18 machines drive)
 
           Double-click dirt_native.exe. Needs Windows 10/11 64-bit and a Direct3D 12 GPU.
           (Or install it: DirtSandboxNative-Setup.exe on the release page puts this same folder in
@@ -164,7 +164,7 @@ jobs:
           Rapier) on a scripted scene: a trench dug into the river, its spoil heaped and grains poured,
           shown in 3D as the browser draws it (ground colours, levels of detail, sky, fog, sunlight).
           Trees, boulders and rocks from the browser's model packs (models/: keep it beside dirt_native.exe), the land beyond the map, ink outlines.
-          The 16 machines start in a line on the asphalt before the hangar and all drive as in the
+          The 18 machines start in a line on the asphalt before the hangar and all drive as in the
           browser: W/S throttle and brake, A/D steer, V or Tab next machine (the camera follows it).
           Excavator: E/Q swing, I/K boom, J/L stick, U/O bucket; it digs and can load a dump truck.
           Wheel loader: I/K arm, U/O bucket. Backhoe loader: C turns the seat round; facing the loader it
@@ -192,6 +192,8 @@ jobs:
           are kept in %APPDATA%\DirtSandbox\DirtSandbox (save1.dirtsave ...). Not kept: a load hanging on a crane hook
           (it is let go) and the tyre marks drawn on the ground. --load FILE starts from one.
           --drive: the excavator drives itself.
+          Multiplayer: in the garage, MULTIPLAYER. Create a room (choose which vehicles it has and how many of each, up to 24)
+          and give its code to your friends, or join one with its code. Every player needs this same version.
           Options: --cpu-grains (grains on the CPU threads), --diag (the earlier Phase 2 test scene).
 
           Performance report (open a terminal in this folder), about 20 seconds:
