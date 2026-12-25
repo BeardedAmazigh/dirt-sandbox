@@ -133,27 +133,35 @@ add_custom_command(TARGET dirt_native POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DIRT_SOUND_FILES} $<TARGET_FILE_DIR:dirt_native>/sounds)
 set_target_properties(dirt_native PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
-# ---- GPU tests (WARP in CI; a hardware adapter with --hardware)
+# ---- GPU tests: on WARP, the software GPU (CI), or on this PC's graphics card (DIRT_TEST_HARDWARE, tools/build_on_pc.ps1)
+option(DIRT_TEST_HARDWARE "Run the GPU tests and the app's smoke runs on the graphics card, not on WARP" OFF)
+if(DIRT_TEST_HARDWARE)
+  set(DIRT_TEST_GPU --hardware)  # the GPU tests, relay/duo.js
+  set(DIRT_APP_GPU "")           # the app and the benchmarks: the card they pick by themselves
+else()
+  set(DIRT_TEST_GPU --warp)
+  set(DIRT_APP_GPU --warp)
+endif()
 add_executable(dirt_gpu_tests tests/gpu_tests.cpp)
 target_link_libraries(dirt_gpu_tests PRIVATE dirt_gpu)
-add_test(NAME gpu COMMAND dirt_gpu_tests --warp)
+add_test(NAME gpu COMMAND dirt_gpu_tests ${DIRT_TEST_GPU})
 add_executable(dirt_gpu_slump_tests tests/gpu_slump_tests.cpp)
 target_include_directories(dirt_gpu_slump_tests PRIVATE tests)
 target_link_libraries(dirt_gpu_slump_tests PRIVATE dirt_gpu)
-add_test(NAME gpu_slump COMMAND dirt_gpu_slump_tests --warp)
+add_test(NAME gpu_slump COMMAND dirt_gpu_slump_tests ${DIRT_TEST_GPU})
 add_executable(dirt_gpu_water_tests tests/gpu_water_tests.cpp)
 target_include_directories(dirt_gpu_water_tests PRIVATE tests)
 target_link_libraries(dirt_gpu_water_tests PRIVATE dirt_gpu)
-add_test(NAME gpu_water COMMAND dirt_gpu_water_tests --warp ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+add_test(NAME gpu_water COMMAND dirt_gpu_water_tests ${DIRT_TEST_GPU} ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 add_executable(dirt_gpu_grains_tests tests/gpu_grains_tests.cpp)
 target_compile_definitions(dirt_gpu_grains_tests PRIVATE DIRT_GPU_GRAINS)
 target_compile_options(dirt_gpu_grains_tests PRIVATE /fp:precise)
 target_link_libraries(dirt_gpu_grains_tests PRIVATE dirt_gpu dirt_sim)
-add_test(NAME gpu_grains COMMAND dirt_gpu_grains_tests --warp ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+add_test(NAME gpu_grains COMMAND dirt_gpu_grains_tests ${DIRT_TEST_GPU} ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 # The game loop with its GPU half: sim::World with GPU grains, the ground mirror and the GPU water.
 add_executable(dirt_gpu_world_tests tests/gpu_world_tests.cpp)
 target_link_libraries(dirt_gpu_world_tests PRIVATE dirt_gpu_world)
-add_test(NAME gpu_world COMMAND dirt_gpu_world_tests --warp ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+add_test(NAME gpu_world COMMAND dirt_gpu_world_tests ${DIRT_TEST_GPU} ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
 # The slumping benchmark (CPU reference, flux 1 thread / all threads, GPU). CI runs it once on WARP
 # to see that it works; its numbers only mean something on real hardware.
 add_executable(dirt_slump_bench tools/slump_bench.cpp)
@@ -162,65 +170,65 @@ target_link_libraries(dirt_slump_bench PRIVATE dirt_gpu)
 add_executable(dirt_water_bench tools/water_bench.cpp)
 target_include_directories(dirt_water_bench PRIVATE tests)
 target_link_libraries(dirt_water_bench PRIVATE dirt_gpu)
-add_test(NAME water_bench COMMAND dirt_water_bench --warp --ticks 30 --json ${CMAKE_CURRENT_BINARY_DIR}/water_bench.json)
-add_test(NAME slump_bench COMMAND dirt_slump_bench --warp --repeat 1 --json ${CMAKE_CURRENT_BINARY_DIR}/slump_bench.json)
+add_test(NAME water_bench COMMAND dirt_water_bench ${DIRT_APP_GPU} --ticks 30 --json ${CMAKE_CURRENT_BINARY_DIR}/water_bench.json)
+add_test(NAME slump_bench COMMAND dirt_slump_bench ${DIRT_APP_GPU} --repeat 1 --json ${CMAKE_CURRENT_BINARY_DIR}/slump_bench.json)
 # The application, headless-ish: a few hundred frames on WARP, writing a JSON report (the game's world by
 # default; the Phase 2 scene with --diag).
-add_test(NAME app_smoke COMMAND dirt_native --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report.json
+add_test(NAME app_smoke COMMAND dirt_native --smoke 300 ${DIRT_APP_GPU} --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report.json
   --trace ${CMAKE_CURRENT_BINARY_DIR}/smoke_trace.csv)
 # The hangar's apron with the machines in their line, from farther away: the machines drawn, cast shadows, show up in the picture.
-add_test(NAME app_smoke_machines COMMAND dirt_native --smoke 120 --warp --look 56 26 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_machines.json)
+add_test(NAME app_smoke_machines COMMAND dirt_native --smoke 120 ${DIRT_APP_GPU} --look 56 26 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_machines.json)
 # Phase 6.5b/c: the active machine (the excavator, as in the browser) drives itself (--drive), the camera on it;
 # it must get somewhere, the others stay put.
-add_test(NAME app_smoke_drive COMMAND dirt_native --smoke 300 --warp --drive --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_drive.json)
+add_test(NAME app_smoke_drive COMMAND dirt_native --smoke 300 ${DIRT_APP_GPU} --drive --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_drive.json)
 # The chain trencher digging by itself: the boom down, then backing away from it, the trench in the picture.
-add_test(NAME app_smoke_trencher COMMAND dirt_native --smoke 600 --warp --size 800 450 --drive --machine trencher --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_trencher.json)
+add_test(NAME app_smoke_trencher COMMAND dirt_native --smoke 600 ${DIRT_APP_GPU} --size 800 450 --drive --machine trencher --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_trencher.json)
 # The heavy excavator filling its bucket by itself, lifted out full in the picture.
-add_test(NAME app_smoke_excavator90 COMMAND dirt_native --smoke 660 --warp --size 800 450 --drive --machine excavator90 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_excavator90.json)
+add_test(NAME app_smoke_excavator90 COMMAND dirt_native --smoke 660 ${DIRT_APP_GPU} --size 800 450 --drive --machine excavator90 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_excavator90.json)
 # The rock breaker at work on bare rock by itself, the broken pieces in the picture.
-add_test(NAME app_smoke_breaker COMMAND dirt_native --smoke 420 --warp --size 800 450 --drive --machine breaker --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_breaker.json)
+add_test(NAME app_smoke_breaker COMMAND dirt_native --smoke 420 ${DIRT_APP_GPU} --size 800 450 --drive --machine breaker --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_breaker.json)
 # The rock handler taking a boulder with its rock grapple, and rubble with its sorting grapple, lifted in the picture.
-add_test(NAME app_smoke_handler COMMAND dirt_native --smoke 620 --warp --size 800 450 --drive --machine "rock handler" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_handler.json)
-add_test(NAME app_smoke_sorting COMMAND dirt_native --smoke 620 --warp --size 800 450 --drive --machine "rock handler" --sorting --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_sorting.json)
+add_test(NAME app_smoke_handler COMMAND dirt_native --smoke 620 ${DIRT_APP_GPU} --size 800 450 --drive --machine "rock handler" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_handler.json)
+add_test(NAME app_smoke_sorting COMMAND dirt_native --smoke 620 ${DIRT_APP_GPU} --size 800 450 --drive --machine "rock handler" --sorting --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_sorting.json)
 # The Walker Mk II over heaps by itself, its four track modules each at its own height in the picture.
-add_test(NAME app_smoke_walker COMMAND dirt_native --smoke 330 --warp --size 800 450 --drive --machine walker --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_walker.json)
+add_test(NAME app_smoke_walker COMMAND dirt_native --smoke 330 ${DIRT_APP_GPU} --size 800 450 --drive --machine walker --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_walker.json)
 # The heavy bulldozer ripping by itself, then pushing what it broke loose, its blade full in the picture.
-add_test(NAME app_smoke_dozer72 COMMAND dirt_native --smoke 660 --warp --size 800 450 --drive --machine "dozer BZ-72" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_dozer72.json)
+add_test(NAME app_smoke_dozer72 COMMAND dirt_native --smoke 660 ${DIRT_APP_GPU} --size 800 450 --drive --machine "dozer BZ-72" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_dozer72.json)
 # Phase 6.8b: a normal start: the machines' pictures taken behind the loading screen, then the garage.
-add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 --warp --garage --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_garage.json)
+add_test(NAME app_smoke_garage COMMAND dirt_native --smoke 120 ${DIRT_APP_GPU} --garage --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_garage.json)
 # CREATE A ROOM (docs/NATIVE_MULTIPLAYER.md): its vehicles with their pictures, some left out and some several times.
-add_test(NAME app_smoke_room COMMAND dirt_native --smoke 60 --warp --garage --room --fleet "excavator=2,loader,dozer BZ-72=3,truck=2,haul truck,site car,breaker,rock handler,walker=2" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_room.json)
+add_test(NAME app_smoke_room COMMAND dirt_native --smoke 60 ${DIRT_APP_GPU} --garage --room --fleet "excavator=2,loader,dozer BZ-72=3,truck=2,haul truck,site car,breaker,rock handler,walker=2" --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_room.json)
 # INTERFACE SIZE: the garage laid out at 150% (as on a 1440p screen at AUTO), drawn up to the window.
-add_test(NAME app_smoke_ui_scale COMMAND dirt_native --smoke 120 --warp --garage --ui-scale 1.5 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_ui_scale.json)
+add_test(NAME app_smoke_ui_scale COMMAND dirt_native --smoke 120 ${DIRT_APP_GPU} --garage --ui-scale 1.5 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_ui_scale.json)
 # FULL SCREEN: the window over the whole desktop, drawn at its size.
-add_test(NAME app_smoke_fullscreen COMMAND dirt_native --smoke 90 --warp --garage --fullscreen --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_fullscreen.json)
+add_test(NAME app_smoke_fullscreen COMMAND dirt_native --smoke 90 ${DIRT_APP_GPU} --garage --fullscreen --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_fullscreen.json)
 # Phase 7.3b: the same at GRAPHICS LOW: the scene drawn at 80% and filtered up, a 1024 shadow map, no outlines,
 # fewer tufts, shorter shadow distances; the capture checks must still see every kind of thing.
-add_test(NAME app_smoke_low COMMAND dirt_native --smoke 120 --warp --look 56 26 --graphics low --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_low.json)
+add_test(NAME app_smoke_low COMMAND dirt_native --smoke 120 ${DIRT_APP_GPU} --look 56 26 --graphics low --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_low.json)
 # The first mission (docs/NATIVE_MISSION.md, M3): its briefing over the game.
-add_test(NAME app_smoke_mission COMMAND dirt_native --smoke 120 --warp --mission --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_mission.json)
+add_test(NAME app_smoke_mission COMMAND dirt_native --smoke 120 ${DIRT_APP_GPU} --mission --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_mission.json)
 # Multiplayer (docs/NATIVE_MULTIPLAYER.md): a host and a guest on this machine through the local relay; the guest's
 # game takes the host's machines and ground, and its machine drives on the host.
 find_program(DIRT_NODE node)
 if(DIRT_NODE)
-  add_test(NAME app_smoke_net COMMAND ${DIRT_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/../relay/duo.js $<TARGET_FILE:dirt_native> ${CMAKE_CURRENT_BINARY_DIR})
+  add_test(NAME app_smoke_net COMMAND ${DIRT_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/../relay/duo.js $<TARGET_FILE:dirt_native> ${CMAKE_CURRENT_BINARY_DIR} ${DIRT_TEST_GPU})
   set_tests_properties(app_smoke_net PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
 endif()
 # Saved games (docs/NATIVE_SAVES.md): the excavator drives off, the game is saved, taken down and loaded in the same
 # process, as LOAD GAME does; the report and the picture are the loaded game's.
-add_test(NAME app_smoke_save COMMAND dirt_native --smoke 300 --warp --size 800 450 --drive --save-load ${CMAKE_CURRENT_BINARY_DIR}/smoke_save.dirtsave
+add_test(NAME app_smoke_save COMMAND dirt_native --smoke 300 ${DIRT_APP_GPU} --size 800 450 --drive --save-load ${CMAKE_CURRENT_BINARY_DIR}/smoke_save.dirtsave
   --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_save.json)
 # The map view (docs/NATIVE_MISSION.md, M2): the full map open over the game, with the machines on it.
-add_test(NAME app_smoke_map COMMAND dirt_native --smoke 120 --warp --map --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_map.json)
+add_test(NAME app_smoke_map COMMAND dirt_native --smoke 120 ${DIRT_APP_GPU} --map --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_map.json)
 # The highland lake (docs/NATIVE_MISSION.md) from afar: its water held up in the basin, the ridge and the slope to
 # the river, drawn.
-add_test(NAME app_smoke_fall COMMAND dirt_native --smoke 150 --warp --look -185 -207 --look-dist 38 --look-from 8 14 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_fall.json)
+add_test(NAME app_smoke_fall COMMAND dirt_native --smoke 150 ${DIRT_APP_GPU} --look -185 -207 --look-dist 38 --look-from 8 14 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_fall.json)
 # The ridge of rock across the canal's way, some of the trees by it felled and half faded out.
-add_test(NAME app_smoke_ridge COMMAND dirt_native --smoke 150 --warp --look -104 -100 --look-dist 34 --look-from 20 26 --fell 26 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_ridge.json)
-add_test(NAME app_smoke_cliffs COMMAND dirt_native --smoke 150 --warp --look -190 -225 --look-dist 120 --look-from 35 16 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_cliffs.json)
-add_test(NAME app_smoke_lake COMMAND dirt_native --smoke 150 --warp --look -150 -95 --look-dist 140 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_lake.json)
+add_test(NAME app_smoke_ridge COMMAND dirt_native --smoke 150 ${DIRT_APP_GPU} --look -104 -100 --look-dist 34 --look-from 20 26 --fell 26 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_ridge.json)
+add_test(NAME app_smoke_cliffs COMMAND dirt_native --smoke 150 ${DIRT_APP_GPU} --look -190 -225 --look-dist 120 --look-from 35 16 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_cliffs.json)
+add_test(NAME app_smoke_lake COMMAND dirt_native --smoke 150 ${DIRT_APP_GPU} --look -150 -95 --look-dist 140 --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_lake.json)
 # Phase 7.2: the benchmark's nine scenarios, shortened (their scripts run and the report is written; WARP timings
 # mean nothing).
-add_test(NAME app_bench COMMAND dirt_native --bench all --bench-scale 0.03 --warp --size 640 360
+add_test(NAME app_bench COMMAND dirt_native --bench all --bench-scale 0.03 ${DIRT_APP_GPU} --size 640 360
   --bench-out ${CMAKE_CURRENT_BINARY_DIR}/bench_native_ci.json)
-add_test(NAME app_smoke_diag COMMAND dirt_native --diag --smoke 300 --warp --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report_diag.json)
+add_test(NAME app_smoke_diag COMMAND dirt_native --diag --smoke 300 ${DIRT_APP_GPU} --report ${CMAKE_CURRENT_BINARY_DIR}/smoke_report_diag.json)
