@@ -58,6 +58,7 @@ public:
     Quat rotation() const { return Quat{pose_[3], pose_[4], pose_[5], pose_[6]}; }
     double speed() const override { return js::hypot({vel_[0], vel_[2]}); }
     double top_speed() const { return travel_.max_speed; }
+    double pull() const { return travel_load_.pull; }  // of its weight, what the tracks pull now (with feels_)
 
     /// The body, with the track frames' solids (`frame_mass` between them) and the tracks' contacts. `mass` is
     /// the whole machine's: the subclass adds its own solids to make it up.
@@ -132,6 +133,7 @@ public:
         belt = {0, 0};
         belt_cmd_ = {0, 0};
         belt_hold_ = {0, 0};
+        travel_load_.pull = 0;
     }
 
 protected:
@@ -198,6 +200,8 @@ protected:
     bool off_ground_ = false;
     std::optional<Vec3> lean_;  // the ground's normal under the tracks, eased (plant)
     std::array<double, 2> belt_cmd_{0, 0}, belt_target_{0, 0}, pl_{0, 0}, belt_hold_{0, 0};
+    bool feels_ = false;  // its speed gives to slopes, soft ground and water (tracks.hpp TravelLoad; not in the browser)
+    TravelLoad travel_load_;
     double turn_ease_ = 1, belly_w_ = 0.62, belly_y_ = -0.15;
     std::array<double, 5> belly_z_{-1.6, -0.8, 0, 0.8, 1.6};
     sim::grain::Rng r_;
@@ -230,7 +234,7 @@ private:
 inline void Crawler::tracks(double dt, const Input& in) {
     using namespace crawler_detail;
     const bool travelling = std::fabs(in.throttle) > 0.02 || std::fabs(in.steer) > 0.02;
-    std::array<double, 2> target = belt_targets(in, travel_.max_speed, travel_.turn_speed, belt_target_);
+    std::array<double, 2> target = belt_targets(feels_ ? travel_load_.limited(in) : in, travel_.max_speed, travel_.turn_speed, belt_target_);
     if (game_ride_) {
         // Hold the heading the machine had when the steering was let go: its error and the yaw rate trim the belts.
         Vec3 u{0, 1, 0}, f{0, 0, 1};
@@ -342,8 +346,15 @@ inline void Crawler::tracks(double dt, const Input& in) {
     }
     constexpr int SUB = 8;
     const double h = dt / SUB;
-    std::array<double, 2> side_load{0, 0};
+    std::array<double, 2> side_load{0, 0}, side_drag{0, 0};
     for (const auto& c : st) side_load[c.ct->side > 0 ? 0 : 1] += c.normal;
+    if (feels_)
+        for (const auto& c : st)
+            if (c.normal > 0 && Terrain::in_bounds(c.point.x, c.point.z, 1) && !on_deck(phys_, c.prop)) {
+                const size_t i = cell(c.point.x, c.point.z);
+                side_drag[c.ct->side > 0 ? 0 : 1] += c.normal * track_drag(terrain_.loose(i), terrain_.soil(i), world_.depth_at(c.point.x, c.point.z));
+            }
+    double motors = 0;
     for (int sub = 0; sub < SUB; ++sub) {
         std::array<double, 2> ground{0, 0};
         for (auto& c : st) {
@@ -385,15 +396,17 @@ inline void Crawler::tracks(double dt, const Input& in) {
         for (int si = 0; si < 2; ++si) {
             const double v = belt[si];
             const double f_max =
-                travelling ? three::jmin(travel_.motor_force, travel_.power / three::jmax(std::fabs(v), 0.4)) : travel_.brake_force;
+                travelling && !(feels_ && (belt_cmd_[si] - v) * v < -0.02) ? three::jmin(travel_.motor_force, travel_.power / three::jmax(std::fabs(v), 0.4)) : travel_.brake_force;
             const double e = belt_cmd_[si] - v;
             belt_hold_[si] = three::clamp(belt_hold_[si] + e * h, -f_max / travel_.hold, f_max / travel_.hold);
             const double motor = three::clamp(travel_.stiffness * e + travel_.hold * belt_hold_[si], -f_max, f_max);
-            const double internal = travel_.internal * side_load[si] * js::tanh(v / 0.05);
+            const double internal = (travel_.internal * side_load[si] + side_drag[si]) * js::tanh(v / 0.05);
+            motors += motor / SUB;
             belt[si] += ((motor - internal - ground[si]) / travel_.belt_mass) * h;
         }
     }
     for (int si = 0; si < 2; ++si) belt_travel[si] += belt[si] * dt;
+    if (feels_) travel_load_.feel(motors, total_mass * 9.81, dt);
 
     // The machine pushed (the impulses in the browser's order, in one call), and the ground worked.
     std::array<double, 2> slip_sum{0, 0}, slip_n{0, 0};

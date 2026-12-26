@@ -18,7 +18,7 @@ not have it. It starts at (38, 27). Same keys as the excavator.
 | Mass with arm and bucket | 26 t | 90 t |
 | Arm's force | 150 kN | 460 kN |
 | Bucket, level | 2.1 m³ | 3.9 m³ |
-| Travel | 1.95 m/s | 1.65 m/s |
+| Travel, at most | 9.1 km/h | 9 km/h (docs/NATIVE_TRAVEL.md) |
 | Swing | 24 °/s | 20 °/s |
 | Reach | 12.1 m | 12.7 m |
 

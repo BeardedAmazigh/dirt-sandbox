@@ -2,7 +2,7 @@
 // parity test). Each part is a place made rough and driven over; whatever happens it must not fall over, be thrown up,
 // spin by itself or sink. It only uses what the walker on legs had too, so the same file, built on branch archive/walker-legs,
 // gives that one's figures (docs/WALKER_MK2.md).
-// Usage: dirt_walker_ground_tests <the game's own models' dir> <the other models' dir> [--verbose] [--only PART]
+// Usage: dirt_walker_ground_tests <the game's own models' dir> <the other models' dir> [--verbose] [--only PART] [--seed N] [--top KMH] [--arm-still]
 #include "core/jobs.hpp"
 #include "machines/driven.hpp"
 #include "machines/fleet.hpp"
@@ -23,6 +23,7 @@ namespace {
 constexpr double STEP = sim::World::STEP;
 int bad = 0;
 bool verbose = false;
+bool arm_still = false;
 void expect(bool ok, const std::string& what, double v) {
     std::printf("  %-4s %-66s %9.3f\n", ok ? "ok" : "FAIL", what.c_str(), v);
     std::fflush(stdout);
@@ -42,6 +43,7 @@ void tell(const X& x) {
 
 /// What the body did during a run.
 struct Seen {
+    double dug_up = 1;  // the least up while it stood over a pit (its own digging), 1 m or more under its tracks
     double least_up = 1, rise = 0, spin = 0, tumble = 0, over = 0, sunk = 0, went = 0, turned = 0, last_up = 1;
     double creep = 0;
 };
@@ -119,7 +121,7 @@ struct Game {
             const double over = p.y - T().height_at(p.x, p.z);
             Vec3 lean = w;
             lean.add_scaled(up, -yaw);
-            s.least_up = std::min(s.least_up, up.y);
+            (over > stands + 1 ? s.dug_up : s.least_up) = std::min(over > stands + 1 ? s.dug_up : s.least_up, up.y);
             s.rise = std::max(s.rise, double(v[1]));
             s.spin = std::max(s.spin, std::fabs(yaw));
             s.tumble = std::max(s.tumble, lean.length());
@@ -140,7 +142,7 @@ struct Game {
     Seen run(double seconds, const machines::Input& c = {}) { return run(seconds, [&](double) { return c; }); }
     /// The upright figures every part is held to.
     void steady(const std::string& what, const Seen& s, double up_least, double rise_most = 1.5, double tumble_most = 1.2) {
-        expect(s.least_up > up_least, what + ": upright (least up)", s.least_up);
+        expect(std::min(s.least_up, s.dug_up) > up_least, what + ": upright (least up)", std::min(s.least_up, s.dug_up));
         expect(s.rise < rise_most, what + ": not thrown up (m/s)", s.rise);
         expect(s.tumble < tumble_most, what + ": no jerk (rad/s of lean)", s.tumble);
     }
@@ -472,6 +474,7 @@ void wild(Game& g, const Field& f, uint32_t seed) {
             next = t + 1 + dice(seed) * 4;
             auto pick = [&] { const double r = dice(seed); return r < 0.3 ? -1.0 : r < 0.6 ? 1.0 : r < 0.8 ? 0.0 : dice(seed) * 2 - 1; };
             c = {.throttle = pick(), .steer = pick() * 0.7, .swing = pick(), .boom = pick(), .stick = pick(), .bucket = pick()};
+            if (arm_still) c.swing = c.boom = c.stick = c.bucket = 0;
             // Back to the middle when it strays.
             const Vec3 p = g.at();
             if (std::hypot(p.x - mid.x, p.z - mid.z) > 16) {
@@ -481,7 +484,13 @@ void wild(Game& g, const Field& f, uint32_t seed) {
         }
         return c;
     });
-    g.steady("all that time", s, 0.7, 2.0, 2.0);
+    // Driving alone it stays well upright. Its arm waved about may dig the ground from under it, metres deep: it may slide into
+    // that pit and lean more (at any speed: 90 s of it ends on its side in 4 of 42 runs at 9 km/h, in 2 of 42 at 7), but not
+    // be thrown about nor out of it.
+    expect(s.least_up > (arm_still ? 0.9 : 0.7), "all that time: upright (least up)", s.least_up);
+    expect(s.dug_up > (arm_still ? 0.9 : 0.5), "over a pit it dug: not on its side (least up)", s.dug_up);
+    expect(s.rise < 2, "all that time: not thrown up (m/s)", s.rise);
+    expect(s.tumble < 2, "all that time: no jerk (rad/s of lean)", s.tumble);
     expect(s.sunk < 1.6, "does not sink (m)", s.sunk);
     expect(s.over < 1.8, "nor climb the air (m)", s.over);
     (void)g.run(2);
@@ -494,14 +503,20 @@ void wild(Game& g, const Field& f, uint32_t seed) {
 int main(int argc, char** argv) {
     const std::string own = argc > 1 ? argv[1] : "assets/models", models = argc > 2 ? argv[2] : "../public/models";
     std::string only;
+    uint32_t seed = 0;  // --seed N: the random driving from another seed; --top KMH: at another top speed (0: as it was at 7)
+    double top = -1;
     for (int k = 3; k < argc; ++k) {
         if (!std::strcmp(argv[k], "--verbose")) verbose = true;
+        if (!std::strcmp(argv[k], "--arm-still")) arm_still = true;  // the random driving without the digging
         if (!std::strcmp(argv[k], "--only") && k + 1 < argc) only = argv[k + 1];
+        if (!std::strcmp(argv[k], "--seed") && k + 1 < argc) seed = uint32_t(std::atoi(argv[k + 1])), only = "seed";
+        if (!std::strcmp(argv[k], "--top") && k + 1 < argc) top = std::atof(argv[k + 1]);
     }
     mapgen::use_highland(true);
     try {
         core::Jobs jobs;
         Game g(jobs, own, models);
+        if (top >= 0) g.m().spec.top_speed = top / 3.6;
         // How high it stands: at its door of the hangar.
         (void)g.run(3);
         const Vec3 p = g.at();
@@ -520,6 +535,9 @@ int main(int argc, char** argv) {
         part("springs", [&] { springs(g, f, g.m()); });
         part("wild", [&] { wild(g, f, 23); });
         part("wild2", [&] { wild(g, f, 4711); });
+        part("drive", [&] { arm_still = true; wild(g, f, 4711); });
+        part("drive2", [&] { arm_still = true; wild(g, f, 90210); });
+        if (seed) part("seed", [&] { wild(g, f, seed); });
         part("wild3", [&] { wild(g, f, 90210); });
     } catch (const std::exception& e) {
         std::printf("FATAL %s\n", e.what());

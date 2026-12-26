@@ -54,6 +54,38 @@ inline void ramp_belts(const std::array<double, 2>& target, std::array<double, 2
         if (target[s] * cmd[s] < 0 && target[s] * target[1 - s] >= 0) cmd[s] = 0;
 }
 
+/// What the ground costs the game's heavy tracked machines over firm soil (the native game only; the wheeled machines have
+/// theirs, Chassis::ground_at): the share of the weight on a shoe that it takes more to roll there. Fill gives way under it,
+/// more the deeper it is; water drags; bare rock is a little easier.
+inline double track_drag(double loose, double soil, double water) {
+    const double wet = water > 0.03 ? 0.045 + 0.12 * three::jmin(water, 1.5) : 0;
+    if (loose + soil < 0.03) return wet - 0.01;
+    if (loose > 0.12) return three::jmax(wet, 0.085 + 0.08 * three::jmin(1, (loose - 0.12) / 0.6));
+    return wet;
+}
+
+/// How hard the tracks have to pull, and the speed the engine has left for it (the same machines). The pull is measured at the
+/// motors, so all that holds the machine back is in it: a climb, soft ground, water, what it pushes or carries.
+struct TravelLoad {
+    static constexpr double HALF = 0.18;   // of the weight, over `firm`: down to 71 % of the top speed
+    static constexpr double TIME = 0.4;    // s
+    /// Of the weight: rolling on firm, level ground, forwards and back, where it reaches its top speed. (More for a machine that
+    /// leans on one end of its tracks, or noses into the ground.)
+    std::array<double, 2> firm{0.06, 0.06};
+    double pull = 0;                       // of the weight, forwards
+    /// The most throttle it can follow now. (A lower gear goes on at its own speed until the engine cannot hold that either.)
+    double most(double throttle) const {
+        const double more = three::jmax(0, (throttle < 0 ? -pull - firm[1] : pull - firm[0])) / HALF;
+        return 1 / std::sqrt(1 + more * more);
+    }
+    Input limited(Input in) const {
+        const double m = most(in.throttle);
+        in.throttle = three::jmax(-m, three::jmin(m, in.throttle));
+        return in;
+    }
+    void feel(double force, double weight, double dt) { pull += (force / weight - pull) * (1 - std::exp(-dt / TIME)); }
+};
+
 /// plough: the grousers' resistance [along, across] when a shoe slides over the soil.
 inline std::array<double, 2>& plough(double normal, double slip_along, double slip_across, std::array<double, 2>& out) {
     using namespace tracks_detail;

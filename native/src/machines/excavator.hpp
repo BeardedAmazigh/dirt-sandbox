@@ -67,6 +67,10 @@ struct ExcavatorSpec {
     /// tests; the native game's excavator runs at 1.3 (a tuning the player asked for).
     double travel_scale = 1;
     double reverse_scale = 0;  // the same, backing up: 0: as forwards
+    /// m/s forwards, in place of what travel_scale makes it (0: that). Backing up it is slower by reverse_scale over travel_scale.
+    /// A machine with one also feels what it drives on and up (TravelLoad, track_drag), and is held to its speed downhill.
+    double top_speed = 0;
+    std::array<double, 2> firm = TravelLoad{}.firm;  // its rolling on firm ground
     /// The game's own: the bucket always comes up out of the ground. The browser slows the boom by how full the bucket is,
     /// counting all the earth over it: deep down that is several bucketfuls, the speed turns negative and the arm sinks when
     /// told up; and whatever stalls the arm holds it down too. And a leaning machine is not thrown over by its arm (arm_forces).
@@ -112,6 +116,11 @@ class Excavator : public Machine {
 
 public:
     double swing_speed() const override { return swing.vel; }
+    double pull() const { return travel_load_.pull; }  // of its weight, what the tracks pull now
+    double top_speed(bool back = false) const {
+        const double k = back && spec.reverse_scale > 0 ? spec.reverse_scale : spec.travel_scale;
+        return spec.top_speed > 0 ? spec.top_speed * k / spec.travel_scale : excavator_detail::TRAVEL.max_speed * k;
+    }
     std::vector<sim::Bucket*> tools() override {
         if (!spec.holds_earth()) return {};
         return {&bucket_h};
@@ -180,6 +189,7 @@ private:
           terrain_(world.terrain()), grains_(world.grains()) {
         using namespace excavator_detail;
         const ExcavatorBuild& B = spec.build;
+        travel_load_.firm = spec.firm;
         random = [rng = sim::grain::Rng(0x5eed)]() mutable { return rng(); };
         tip_local_ = r.tip_local;
         mouth_local_ = r.mouth_local;
@@ -386,6 +396,7 @@ public:
         belt = {0, 0}; belt_cmd_ = {0, 0}; belt_hold_ = {0, 0};
         if (grip) grip->release();
         if (modules) modules->reset();
+        travel_load_.pull = 0;
     }
 
     void state(StateIo& io) override {
@@ -408,6 +419,7 @@ public:
     void restored() override {
         must(read_body());
         if (modules) modules->reset();
+        travel_load_.pull = 0;
         update_visual();
         bucket_h.world = rig.rig.at(rig.tool_node()).world;
         place_tool(phys_, bucket_body, bucket_h.world);
@@ -607,6 +619,14 @@ private:
         return {COMPACT, loose};
     }
 
+    /// All of it (the body's mass is without the arm's and the bucket's, which arm_forces puts on it).
+    double weight() { return (must(phys_.read_mass_props(body))[0] + spec.arm_mass + spec.build.bucket_mass) * 9.81; }
+    double drag_at(const Vec3& p) const {
+        const auto i = cell_of(p.x, p.z);
+        return i ? track_drag(terrain_.loose(*i), terrain_.soil(*i), world_.depth_at(p.x, p.z)) : 0;
+    }
+    TravelLoad travel_load_;
+
     void ride_modules(double dt, const Input& in);
     void tracks(double dt, const Input& in);
     void belly(const Vec3& pos, const Quat& rot, const Vec3& fwd, const Vec3& right, const Vec3& up);
@@ -668,7 +688,7 @@ inline void Excavator::ride_modules(double dt, const Input& in) {
     using namespace excavator_detail;
     using M = TrackModules;
     const double travel_k = in.throttle < 0 && spec.reverse_scale > 0 ? spec.reverse_scale : spec.travel_scale;
-    const auto& target = belt_targets(in, TRAVEL.max_speed * travel_k, TRAVEL.turn_speed * travel_k, belt_target_);
+    const auto& target = belt_targets(spec.top_speed > 0 ? travel_load_.limited(in) : in, top_speed(in.throttle < 0), TRAVEL.turn_speed * travel_k, belt_target_);
     const bool travelling = std::fabs(in.throttle) > 0.02 || std::fabs(in.steer) > 0.02;
     ramp_belts(target, belt_cmd_, belt, TRAVEL.ramp * travel_k, TRAVEL.decel, dt);
     const Vec3 pos{pose_[0], pose_[1], pose_[2]};
@@ -687,6 +707,7 @@ inline void Excavator::ride_modules(double dt, const Input& in) {
     constexpr int SUB = 8;
     const double h = dt / SUB;
     std::array<double, 2> sums{0, 0};
+    double motors = 0;
     std::vector<DirtBody> ib;
     std::vector<float> imp;
     Bearing b;
@@ -699,7 +720,7 @@ inline void Excavator::ride_modules(double dt, const Input& in) {
         if (m.prop != DIRT_NONE) v.sub(surface_vel(phys_, m.prop, m.pin));
         const double vf = v.dot(m.along), vl = v.dot(right);
         // The soil under it, over the stations that touch.
-        double cohesion = 0, tan_phi = 0, K = 0;
+        double cohesion = 0, tan_phi = 0, K = 0, drag = 0;
         int on = 0;
         std::array<Ground, M::STATIONS> soils;
         for (size_t i = 0; i < size_t(M::STATIONS); ++i) {
@@ -708,8 +729,10 @@ inline void Excavator::ride_modules(double dt, const Input& in) {
             if (i < size_t(M::BOTTOM)) cohesion += soils[i].s.c;
             tan_phi += soils[i].s.tan_phi;
             K += soils[i].s.K;
+            if (spec.top_speed > 0 && m.prop == DIRT_NONE) drag += drag_at(m.st[i].point);
             ++on;
         }
+        if (on > 0) drag /= on;
         const double area = shoe_width_ * M::SEG;
         const bool bears = m.load > 0 && on > 0;
         const double fmax = bears ? cohesion * area + m.load * tan_phi / on : 0;
@@ -747,7 +770,8 @@ inline void Excavator::ride_modules(double dt, const Input& in) {
             const double f_max = drives ? three::jmin(TRAVEL.motor_force * drive, TRAVEL.power * drive * travel_k / three::jmax(std::fabs(m.belt), 0.4)) : TRAVEL.brake_force * drive;
             m.held = three::clamp(m.held + e * h, -f_max / (TRAVEL.hold * drive), f_max / (TRAVEL.hold * drive));
             const double motor = three::clamp(TRAVEL.stiffness * drive * e + TRAVEL.hold * drive * m.held, -f_max, f_max);
-            const double internal = TRAVEL.internal * m.load * js::tanh(m.belt / 0.05);
+            const double internal = (TRAVEL.internal + drag) * m.load * js::tanh(m.belt / 0.05);
+            motors += motor / SUB;
             m.belt += ((motor - internal - pull) / (TRAVEL.belt_mass * drive)) * h;
         }
         m.travel += m.belt * dt;
@@ -778,6 +802,7 @@ inline void Excavator::ride_modules(double dt, const Input& in) {
         if (n) track_print(terrain_, traces, track_key(body, int(k)), px / n, pz / n, shoe_width_);
     }
     belt = sums;
+    if (spec.top_speed > 0) travel_load_.feel(motors, weight(), dt);
     for (size_t s = 0; s < 2; ++s) belt_travel[s] += belt[s] * dt;
     if (!ib.empty()) must(phys_.apply_impulses(ib, imp, true));
     if (planted && b.load > 0) {
@@ -800,7 +825,7 @@ inline void Excavator::ride_modules(double dt, const Input& in) {
 inline void Excavator::tracks(double dt, const Input& in) {
     using namespace excavator_detail;
     const double travel_k = in.throttle < 0 && spec.reverse_scale > 0 ? spec.reverse_scale : spec.travel_scale;
-    const auto& target = belt_targets(in, TRAVEL.max_speed * travel_k, TRAVEL.turn_speed * travel_k, belt_target_);
+    const auto& target = belt_targets(spec.top_speed > 0 ? travel_load_.limited(in) : in, top_speed(in.throttle < 0), TRAVEL.turn_speed * travel_k, belt_target_);
     const bool travelling = std::fabs(in.throttle) > 0.02 || std::fabs(in.steer) > 0.02;
     ramp_belts(target, belt_cmd_, belt, TRAVEL.ramp * travel_k, TRAVEL.decel, dt);
     const Vec3 pos{pose_[0], pose_[1], pose_[2]};
@@ -879,8 +904,12 @@ inline void Excavator::tracks(double dt, const Input& in) {
     // 2. Belts and soil shear, sub-stepped (stiff hydraulic drive against stiff soil).
     constexpr int SUB = 8;
     const double h = dt / SUB;
-    std::array<double, 2> side_load{0, 0};
+    std::array<double, 2> side_load{0, 0}, side_drag{0, 0};
     for (const auto& c : st) side_load[c.ct->side > 0 ? 0 : 1] += c.normal;
+    const bool feels = spec.top_speed > 0;
+    if (feels)
+        for (const auto& c : st) side_drag[c.ct->side > 0 ? 0 : 1] += on_deck(phys_, c.prop) ? 0 : c.normal * drag_at(c.point);
+    double motors = 0;
     for (int sub = 0; sub < SUB; ++sub) {
         std::array<double, 2> ground{0, 0};
         for (auto& c : st) {
@@ -921,16 +950,19 @@ inline void Excavator::tracks(double dt, const Input& in) {
         }
         for (int si = 0; si < 2; ++si) {
             const double v = belt[si];
+            // (Run away with downhill, the motor holds the belt back as its brake does.)
             const double f_max =
-                travelling ? three::jmin(TRAVEL.motor_force * drive, TRAVEL.power * drive * travel_k / three::jmax(std::fabs(v), 0.4)) : TRAVEL.brake_force * drive;
+                travelling && !(feels && (belt_cmd_[si] - v) * v < -0.02) ? three::jmin(TRAVEL.motor_force * drive, TRAVEL.power * drive * travel_k / three::jmax(std::fabs(v), 0.4)) : TRAVEL.brake_force * drive;
             const double e = belt_cmd_[si] - v;
             belt_hold_[si] = three::clamp(belt_hold_[si] + e * h, -f_max / (TRAVEL.hold * drive), f_max / (TRAVEL.hold * drive));
             const double motor = three::clamp(TRAVEL.stiffness * drive * e + TRAVEL.hold * drive * belt_hold_[si], -f_max, f_max);
-            const double internal = TRAVEL.internal * side_load[si] * js::tanh(v / 0.05);
+            const double internal = (TRAVEL.internal * side_load[si] + side_drag[si]) * js::tanh(v / 0.05);
+            motors += motor / SUB;
             belt[si] += ((motor - internal - ground[si]) / (TRAVEL.belt_mass * drive)) * h;
         }
     }
     for (int si = 0; si < 2; ++si) belt_travel[si] += belt[si] * dt;
+    if (feels) travel_load_.feel(motors, weight(), dt);
 
     // 3. Push the machine, and let the tracks work the ground.
     std::array<double, 2> slip_sum{0, 0}, slip_n{0, 0};

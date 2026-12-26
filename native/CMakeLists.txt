@@ -347,10 +347,17 @@ target_link_libraries(dirt_ride_tests PRIVATE dirt_sim dirt_models)
 foreach(part 0 1 2)
   add_test(NAME ride_${part} COMMAND dirt_ride_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --part ${part}/3)
 endforeach()
+# How fast the heavy tracked machines go, and what the ground, slopes, water and the trencher's boom make of it.
+add_executable(dirt_travel_tests tests/travel_tests.cpp)
+target_link_libraries(dirt_travel_tests PRIVATE dirt_sim dirt_models)
+foreach(machine walker trencher excavator90 breaker "rock handler")
+  string(REPLACE " " "_" _name "${machine}")
+  add_test(NAME travel_${_name} COMMAND dirt_travel_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --machine ${machine})
+endforeach()
 # The walker over bad ground: heaps, slopes, boulders, trenches, drops, its arm out and loaded.
 add_executable(dirt_walker_ground_tests tests/walker_ground_tests.cpp)
 target_link_libraries(dirt_walker_ground_tests PRIVATE dirt_sim dirt_models)
-foreach(part flat rough slope rocks trench ledge arm digs springs wild wild2 wild3)  # one test each, so they run side by side
+foreach(part flat rough slope rocks trench ledge arm digs springs wild wild2 wild3 drive drive2)  # one test each, so they run side by side
   add_test(NAME walker_${part} COMMAND dirt_walker_ground_tests ${CMAKE_CURRENT_SOURCE_DIR}/assets/models ${CMAKE_CURRENT_SOURCE_DIR}/../public/models --only ${part})
 endforeach()
 # Hard rock: broken by the rock breaker, scooped up, carried and tipped; and the machines' way back to the hangar.
@@ -475,7 +482,7 @@ set(_dirt_labels
   "water_init:parity" "ground_colour:parity" "forest:parity" "js_pow:parity" "js_math:parity" "machines:parity"
   "rocks:parity" "render:unit" "metrics:unit" "colliders:parity" "audio:unit" "grains:parity|invariants"
   "grains_mirror:parity|invariants" "driving:parity" "excavator:parity" "boulders:parity" "trees:parity" "props:parity"
-  "walker_flat:invariants" "walker_rough:invariants" "walker_slope:invariants" "walker_rocks:invariants" "walker_trench:invariants" "walker_ledge:invariants" "walker_arm:invariants" "walker_digs:invariants" "walker_springs:invariants" "walker_wild:invariants" "walker_wild2:invariants" "walker_wild3:invariants" "dozer:parity" "dozer_ride_trench:invariants" "dozer_ride_work:invariants" "dozer_ride_pit:invariants" "trencher:invariants" "excavator90:invariants" "arms_ex22:invariants" "arms_ex90:invariants" "rock_breaker:invariants" "rock_ridge:invariants" "rock_scoop:invariants" "rock_haul:invariants" "rock_hangar:invariants" "rock_grapple:invariants" "rock_sorting:invariants" "dozer72:invariants" "loader:parity|invariants" "grader:parity" "backhoe:parity" "crane:parity"
+  "travel_walker:invariants" "travel_trencher:invariants" "travel_excavator90:invariants" "travel_breaker:invariants" "travel_rock_handler:invariants" "walker_flat:invariants" "walker_rough:invariants" "walker_slope:invariants" "walker_rocks:invariants" "walker_trench:invariants" "walker_ledge:invariants" "walker_arm:invariants" "walker_digs:invariants" "walker_springs:invariants" "walker_wild:invariants" "walker_wild2:invariants" "walker_wild3:invariants" "walker_drive:invariants" "walker_drive2:invariants" "dozer:parity" "dozer_ride_trench:invariants" "dozer_ride_work:invariants" "dozer_ride_pit:invariants" "trencher:invariants" "excavator90:invariants" "arms_ex22:invariants" "arms_ex90:invariants" "rock_breaker:invariants" "rock_ridge:invariants" "rock_scoop:invariants" "rock_haul:invariants" "rock_hangar:invariants" "rock_grapple:invariants" "rock_sorting:invariants" "dozer72:invariants" "loader:parity|invariants" "grader:parity" "backhoe:parity" "crane:parity"
   "recovery:parity" "transporter:parity" "sim_world:parity|invariants" "world:unit" "bench_scenarios:bench|unit" "gpu_requirements:unit" "quality:unit" "loading:unit"
   "gpu:gpu|unit" "gpu_slump:gpu|invariants" "gpu_water:gpu|parity|invariants" "gpu_grains:gpu|parity|invariants"
   "gpu_world:gpu|invariants" "water_bench:bench|gpu" "slump_bench:bench|gpu" "app_smoke:app" "app_smoke_machines:app"

@@ -17,7 +17,8 @@ machine is `native/src/machines/trencher.hpp` on the dozers' crawler tracks (`cr
 
 - Every step, the ground under the boom's outline (the drive shaft, the nose wheel and the teeth round them) is taken
   out, 0.62 m wide, at most 0.36 m³/s with the chain at full speed. The travel and the plunge slow down to that rate, so
-  the full 1.9 m goes at about 0.3 m/s and a shallow cut faster. The terrain rules are the game's own, unchanged: native
+  the full 1.9 m goes at about 0.3 m/s and a shallow cut faster (10 km/h with the boom up, docs/NATIVE_TRAVEL.md). Depth and
+  cut are measured from the ground plane the machine stands on, so a hillside trench goes no faster than a level one. The terrain rules are the game's own, unchanged: native
   walls steeper than 72° crumble, so a deep trench opens to about 1.4 m at the top.
 - Nothing is made or lost: the earth comes out in two rows beside the trench, 15% of it flying as grains, with the stones
   the other machines turn up. Behind the boom the crumber's shoe takes what fell back in.

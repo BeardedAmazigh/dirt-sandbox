@@ -34,7 +34,7 @@ Info info_of(Driven::Entry& e) {
             i.capacity = x->lift_capacity() / 1000;
         }
         i.moved = x->moved;
-        i.top_speed = machines::excavator_detail::TRAVEL.max_speed * x->spec.travel_scale;
+        i.top_speed = x->top_speed();
     } else if (auto* x = e.loader) {
         i.name = "WHEEL LOADER";
         i.model = "WL-19";

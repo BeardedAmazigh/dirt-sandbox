@@ -28,6 +28,7 @@ public:
     static constexpr double HALF_W = 0.31;        // half the trench: the widest teeth
     static constexpr double RATE = 0.36;          // m³/s the chain cuts and carries, at full speed
     static constexpr double CHAIN_SPEED = 2.6;    // m/s
+    static constexpr double TOP = 10 / 3.6;       // m/s, the boom up
     static constexpr double BOOM_RATE = 9 * DEG, SLIDE_RATE = 0.2;
     static constexpr double DOWN = 0;             // rad: below this the boom is at work (level: its teeth just clear the ground)
     static constexpr double DEPTH = 1.9;          // m: the deepest trench (the figure in the garage)
@@ -44,7 +45,7 @@ public:
     double relief = 0;
 
     Trencher(sim::World& world, Stones& stones_src, TrencherRig& r, double x, double z, double yaw = 0)
-        : Crawler(world, layout(), {1.7, 0.7, 120000, 90000}, MASS, FRAMES, x, z, yaw), rig(r), grains_(world.grains()), stone_src_(stones_src) {
+        : Crawler(world, layout(), {TOP, 0.7, 120000, 90000}, MASS, FRAMES, x, z, yaw), rig(r), grains_(world.grains()), stone_src_(stones_src) {
         using X = TrencherRig;
         struct Solid { double half[3], at[3], mass; };
         for (const Solid& s : {Solid{{0.75, 0.35, 1.9}, {0, 0.95, -0.2}, 5200}, Solid{{0.85, 0.6, 1.35}, {0, 1.65, -1.45}, 4600},
@@ -69,6 +70,8 @@ public:
         // Its own rides under the machine's belly: tracks further apart than the dozers'.
         belly_w_ = 0.75;
         game_ride();
+        feels_ = true;
+        travel_load_.firm = {0.09, 0.13};  // it bobs on its short tracks
         must(read_body());
         sync_visual();
         move_boom_body();
@@ -94,7 +97,6 @@ public:
         auger_turn_ += chain / CHAIN_SPEED * 9 * dt;
 
         // The boom: I raises it, K lowers it, no faster than the chain clears its way.
-        const double ground = ground_line();
         double target = -in.boom * BOOM_RATE;
         if (target > 0) {
             const double step_a = 0.6 * DEG, need = volume(boom + step_a) / step_a;  // m³ for each radian more
@@ -112,13 +114,15 @@ public:
         crumber(dt);
 
         // The tracks: as fast as the chain can cut what lies in the boom's way.
-        depth = std::max(0.0, ground - lowest());
+        depth = std::max(0.0, -bottom(outline(boom)));
         Input drive = in;
         section_ = 0;
         if (std::fabs(in.throttle) > 0.02 && boom > DOWN) {
-            section_ = 2 * HALF_W * face(in.throttle > 0 ? 1 : -1, ground);
-            if (section_ > 0.03) {
-                const double top = RATE * share / section_ / travel_.max_speed;
+            section_ = 2 * HALF_W * face(in.throttle > 0 ? 1 : -1);
+            if (section_ > 0) {
+                // The chain's own pace and the tracks' together: a scratch hardly slows it, a deep trench goes at the chain's.
+                const double free = travel_load_.most(in.throttle), chain_top = RATE * share / section_ / TOP;
+                const double top = free * chain_top / std::hypot(free, chain_top);
                 drive.throttle = std::clamp(in.throttle, -top, top);
             }
         }
@@ -158,6 +162,7 @@ public:
         update_visual();
         place_tool(phys_, boom_body, rig.rig.at(rig.boom).world);
     }
+    double section() const { return section_; }  // m² of earth the boom cuts through now
     /// Earth on the chain and augers, not yet laid down (m³).
     double carried() const { return spoil_; }
 
@@ -186,8 +191,11 @@ private:
         Vec3 p{pose_[0], pose_[1], pose_[2]};
         return p.add_scaled(up_, y).add_scaled(ahead_, z);
     }
-    /// The height of the machine's own ground plane at the middle of the digging end: what the depth is measured from.
-    double ground_line() const { return at(-TrencherRig::RIDE, 2.4).y; }
+    /// The height of the machine's own ground plane `a` ahead of the drive shaft: what the depth is measured from.
+    double plane(double a) const {
+        const double level = std::hypot(ahead_.x, ahead_.z);
+        return at(-TrencherRig::RIDE, TrencherRig::HEAD[1]).y + a * (level > 0.3 ? ahead_.y / level : 0);
+    }
 
     /// The boom's outline at an angle: its two ends as (distance ahead of the shaft along the ground, height), with the radius
     /// the teeth reach.
@@ -213,6 +221,8 @@ private:
         const Outline o = outline(boom);
         return std::min(o.y[0] - o.r[0], o.y[1] - o.r[1]);
     }
+    /// Its deepest point, over that plane (m; under it: less than 0).
+    double bottom(const Outline& o) const { return std::min(o.y[0] - o.r[0] - plane(o.a[0]), o.y[1] - o.r[1] - plane(o.a[1])); }
     /// Every ground vertex in the trench's width under the outline: f(ix, iz, floor, distance ahead).
     template <class F>
     void under_boom(const Outline& o, F&& f) const {
@@ -256,24 +266,28 @@ private:
         under_boom(outline(angle), [&](int ix, int iz, double floor, double) { most = std::max(most, double(terrain_.rock(terrain_.index(ix, iz))) - floor); });
         return most;
     }
-    /// The height of earth the boom has to cut through going `dir` along the machine (m): from its lowest point up to the
-    /// ground where its outline comes out of it, on that side.
-    double face(int dir, double ground) const {
+    /// The height of earth the boom has to cut through going `dir` along the machine (m): from the trench's floor up to the
+    /// ground where its outline comes out of it, on that side. Both over the machine's own ground plane, so a slope is no cut.
+    double face(int dir) const {
         const Outline o = outline(boom);
-        const double low = std::min(o.y[0] - o.r[0], o.y[1] - o.r[1]);
-        if (low > ground + 1.5) return 0;
+        const double low = bottom(o);
+        if (low > 1.5) return 0;
         auto height = [&](double a) {
             double h = 0;
             for (double s : {-0.2, 0.0, 0.2}) {
                 const double x = head_.x + fwd_.x * a - fwd_.z * s, z = head_.z + fwd_.z * a + fwd_.x * s;
-                h += Terrain::in_bounds(x, z, 2) ? terrain_.height_at(x, z) : low;
+                h += Terrain::in_bounds(x, z, 2) ? terrain_.height_at(x, z) : low + plane(a);
             }
             return h / 3;
         };
-        if (dir > 0) return std::max(0.0, height(o.a[1] + o.r[1] + 0.3) - low);
-        for (double a = o.a[1]; a > o.a[0] - 0.7; a -= 0.125)
-            if (const double h = height(a - 0.25); under(o, a - 0.25) > h) return std::max(0.0, h - low);
-        return std::max(0.0, ground - low);
+        if (dir > 0) {
+            const double a = o.a[1] + o.r[1] + 0.3;
+            return std::max(0.0, height(a) - plane(a) - low);
+        }
+        // From the machine outwards: behind the first of it that is in the ground, the trench is dug.
+        for (double a = o.a[0] - 0.7; a < o.a[1] + o.r[1]; a += 0.125)
+            if (under(o, a) < height(a)) return std::max(0.0, height(a - 0.125) - plane(a - 0.125) - low);
+        return 0;
     }
 
     /// The crumber: its shoe rides at the height of the chain's lowest point, unless the player holds it up.

@@ -401,6 +401,7 @@ public:
     /// track modules of 6.5 t. The chassis carries the engine's and the counterweight's mass low: 2.3 m up in all.
     static ExcavatorSpec walker_spec() {
         ExcavatorSpec s{"WALKER MK II", "FOUR-TRACK", 100000, 12000, 640000, 480000, 65};
+        s.top_speed = 9 / 3.6;
         ExcavatorBuild& b = s.build;
         b.drive = 114.0 / 26 / 2;  // of each module's motor: as strong for the weight as the EX-22's two
         b.grip_ease = 4;
@@ -432,6 +433,7 @@ public:
         s.swing_torque = 420000;
         s.travel_scale = 1.1;
         s.joints = {{{0, 0, 20, 14}, {-42, 58, 14, 24}, {-125, -32, 18, 32}, {-150, 3, 32, 60}}};
+        s.top_speed = 9 / 3.6;
         ExcavatorBuild& b = s.build;
         b.drive = 90.0 / 26;  // the weight on the tracks over the EX-22's
         b.grip_ease = 4;
@@ -470,6 +472,8 @@ public:
         s.joints = {{{0, 0, 23, 20}, {-42, 58, 17, 32}, {-125, -32, 22, 40}, {-92, 40, 36, 70}}};
         s.start = {{28, -100, -30}};
         s.hammer = ExcavatorSpec::Hammer{};
+        s.top_speed = 11 / 3.6;
+        s.firm = {0.11, 0.22};  // the hammer's weight leans it onto the front of its tracks
         ExcavatorBuild& b = s.build;
         b.drive = 36.0 / 26;
         b.grip_ease = 1.6;
@@ -506,6 +510,7 @@ public:
         s.joints = {{{0, 0, 21, 18}, {-30, 52, 15, 26}, {-125, -32, 19, 34}, {-92, 20, 32, 60}}};
         s.start = {{28, -62, -56}};
         s.handler = ExcavatorSpec::Handler{};
+        s.top_speed = 10 / 3.6;
         ExcavatorBuild& b = s.build;
         b.drive = 50.0 / 26;
         b.grip_ease = 2.2;
